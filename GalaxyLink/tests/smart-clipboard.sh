@@ -9,5 +9,5 @@ out=$(mktemp -d "$PWD/build/smart-clipboard.XXXXXX")
     sed -n '/^private let maxText =/p; /^private enum ClipboardFilter {/,/^}/p' mac/Agent.swift
     cat mac/SmartClipboard.swift tests/smart-clipboard.swift
 } > "$out/Checks.swift"
-swiftc -parse-as-library -warnings-as-errors -O "$out/Checks.swift" -o "$out/check"
+swiftc -parse-as-library -warnings-as-errors -O mac/Lime.swift "$out/Checks.swift" -o "$out/check"
 "$out/check" "$out"

@@ -14,6 +14,7 @@ import android.content.Context;
 import org.json.JSONObject;
 class Alerts extends android.service.notification.NotificationListenerService {}
 class Bridge {
+    static void retrySnapshot(Context c,String kind){}
     static boolean enabled(Context c, String key) { return true; }
     static JSONObject message(String kind, Object... fields) { return null; }
     static boolean allowed(String text) { return true; }

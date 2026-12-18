@@ -25,7 +25,7 @@ public final class HandoffShare extends HandoffDialog {
             Bridge.start(this);
             Link.retry();
         }
-        showPage(page,"Continue on Mac","Send","Cancel",error);
+        showPage(page,"Continue on Mac","Send webpage","Cancel",error);
     }
     @Override void confirm(HandoffLink shown) {
         Handoff.send(this,shown);

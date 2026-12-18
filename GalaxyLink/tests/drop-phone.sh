@@ -33,7 +33,7 @@ class Link {
     }
 }
 JAVA
-javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$out/sdk" "$out/Api.java" "$src"/{DropProtocol,DropShare,UniversalDrop,PhonePhotos,PhotoActivity,PhotoRequests,PhotoOutput}.java
+javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$out/sdk" "$out/Api.java" "$src"/{Lime,DropProtocol,DropShare,UniversalDrop,PhonePhotos,PhotoActivity,PhotoRequests,PhotoOutput}.java
 echo "Android transfer, share activity and MediaStore bindings compiled against SDK 34"
 sed '/^import org.json.JSONObject;/d' "$src/DropProtocol.java" > "$out/DropProtocol.java"
 # Replace Android surfaces with inert UI stand-ins and fake storage for the host.

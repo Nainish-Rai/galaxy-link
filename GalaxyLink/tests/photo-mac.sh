@@ -4,5 +4,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 out=$(mktemp -d "$PWD/build/photo-mac.XXXXXX")
-swiftc -warnings-as-errors mac/UniversalDrop.swift mac/GalaxyPhotos.swift tests/photo-mac.swift -o "$out/check"
+swiftc -warnings-as-errors mac/Lime.swift mac/UniversalDrop.swift mac/GalaxyPhotos.swift tests/photo-mac.swift -o "$out/check"
 "$out/check" "$out"

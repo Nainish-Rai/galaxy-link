@@ -162,41 +162,42 @@ final class ProximityLock: NSObject {
         counter = nil
     }
 
+    private func makeWarning(in area: NSRect) -> NSPanel {
+        let frame = NSRect(x: area.maxX - 400, y: area.maxY - 176, width: 384, height: 160)
+        let box = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                          backing: .buffered, defer: false)
+        box.level = .floating
+        box.hasShadow = true
+        box.hidesOnDeactivate = false
+        box.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        box.isOpaque = false
+        box.backgroundColor = .clear
+        let view = LimeSurface(Lime.raised, radius: 16)
+        let title = NSTextField(labelWithString: "")
+        title.font = Lime.font(18, .semibold)
+        title.textColor = Lime.fg
+        title.frame = NSRect(x: 24, y: 112, width: 336, height: 24)
+        view.addSubview(title)
+        let hint = NSTextField(labelWithString: "Your Galaxy’s Bluetooth signal was lost.")
+        hint.font = Lime.font(14)
+        hint.textColor = Lime.fg2
+        hint.frame = NSRect(x: 24, y: 84, width: 336, height: 20)
+        view.addSubview(hint)
+        let button = LimeButton("Keep Mac unlocked", target: self, action: #selector(cancel))
+        button.frame = NSRect(x: 24, y: 24, width: 336, height: 40)
+        view.addSubview(button)
+        box.contentView = view
+        counter = title
+        return box
+    }
+
     private func showWarning(seconds: Int) {
         if panel == nil, let screen = NSScreen.main {
-            let area = screen.visibleFrame
-            let frame = NSRect(x: area.maxX - 366, y: area.maxY - 144, width: 350, height: 128)
-            let box = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                              backing: .buffered, defer: false)
-            box.level = .floating
-            box.hasShadow = true
-            box.hidesOnDeactivate = false
-            box.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-            box.isOpaque = false
-            box.backgroundColor = .clear
-            let view = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
-            view.material = .popover
-            view.state = .active
-            view.wantsLayer = true
-            view.layer?.cornerRadius = 16
-            view.layer?.masksToBounds = true
-            let title = NSTextField(labelWithString: "")
-            title.font = .boldSystemFont(ofSize: 15)
-            title.frame = NSRect(x: 18, y: 88, width: 314, height: 22)
-            view.addSubview(title)
-            let hint = NSTextField(labelWithString: "Galaxy Link lost your phone’s Bluetooth signal.")
-            hint.textColor = .secondaryLabelColor
-            hint.frame = NSRect(x: 18, y: 62, width: 316, height: 22)
-            view.addSubview(hint)
-            let button = NSButton(title: "Keep Mac Unlocked", target: self, action: #selector(cancel))
-            button.frame = NSRect(x: 12, y: 14, width: 326, height: 32)
-            view.addSubview(button)
-            box.contentView = view
-            counter = title
-            panel = box
-            box.orderFrontRegardless()
+            panel = makeWarning(in: screen.visibleFrame)
+            panel?.orderFrontRegardless()
         }
-        counter?.stringValue = "Locking Mac in \(seconds) second\(seconds == 1 ? "" : "s")"
+        let message = "Locking Mac in \(seconds) second\(seconds == 1 ? "" : "s")"
+        if counter?.stringValue != message { counter?.stringValue = message }
     }
 
     @objc private func cancel() {

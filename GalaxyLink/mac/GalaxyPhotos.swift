@@ -19,7 +19,7 @@ final class GalaxyPhotos: NSObject {
     private var pending: Request?
     private var previews: [PhotoPreview] = []
     private var expires: Date?
-    private var feedback = ""
+    private(set) var feedback = ""
     private var browser: PhotoBrowser?
     private var saved = 0
 
@@ -153,7 +153,7 @@ final class GalaxyPhotos: NSObject {
             guard !previews.isEmpty else { update("No readable previews. Refresh to try again."); return }
             expires = Date().addingTimeInterval(300)
             DispatchQueue.main.asyncAfter(deadline: .now() + 301) { [weak self] in self?.expire() }
-            update("Select a photo to save the original in Downloads/Galaxy Link.")
+            update("Choose a photo to save in Downloads/Galaxy Link.")
         case "sending":
             guard request.action != .recent else { return }
             update("Receiving photo from Galaxy…")
@@ -197,7 +197,7 @@ final class GalaxyPhotos: NSObject {
 
     @objc private func camera() { takePhoto() }
 
-    @objc private func browse() {
+    @objc func browse() {
         guard enabled, pending == nil || browser != nil else { return }
         expire()
         if let browser { browser.show(); return }
@@ -237,6 +237,50 @@ private struct PhotoPreview {
     }
 }
 
+/// Fit the complete thumbnail, with a selection mark that also reads on high-contrast photos.
+private final class PhotoTile: NSButton {
+    var chosen = false {
+        didSet {
+            setAccessibilitySelected(chosen)
+            needsDisplay = true
+        }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let area = bounds.insetBy(dx: 1, dy: 1)
+        let shape = NSBezierPath(roundedRect: area, xRadius: 16, yRadius: 16)
+        Lime.surface.setFill()
+        shape.fill()
+        if let image, image.size.width > 0, image.size.height > 0 {
+            let scale = min(area.width / image.size.width, area.height / image.size.height)
+            let w = image.size.width * scale, h = image.size.height * scale
+            NSGraphicsContext.saveGraphicsState()
+            shape.addClip()
+            let rect = NSRect(x: area.midX - w/2, y: area.midY - h/2, width: w, height: h)
+            image.draw(in: rect, from: .zero, operation: .sourceOver,
+                       fraction: isHighlighted ? 0.7 : 1, respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        guard chosen else { return }
+        Lime.accentLine.setStroke()
+        shape.lineWidth = 2
+        shape.stroke()
+        let mark = NSRect(x: area.maxX - 32, y: isFlipped ? area.minY + 8 : area.maxY - 32,
+                          width: 24, height: 24)
+        Lime.accent.setFill()
+        NSBezierPath(ovalIn: mark).fill()
+        let check = NSBezierPath()
+        let direction: CGFloat = isFlipped ? 1 : -1
+        check.move(to: NSPoint(x: mark.midX - 5, y: mark.midY))
+        check.line(to: NSPoint(x: mark.midX - 1, y: mark.midY + 4 * direction))
+        check.line(to: NSPoint(x: mark.midX + 6, y: mark.midY - 4 * direction))
+        check.lineCapStyle = .round
+        check.lineJoinStyle = .round
+        check.lineWidth = 2
+        Lime.onAccent.setStroke()
+        check.stroke()
+    }
+}
+
 /// A single short-lived photo picker. No document URLs, recent-items entries,
 /// thumbnail cache, or pasteboard copies are created while browsing.
 private final class PhotoBrowser: NSObject, NSWindowDelegate {
@@ -244,55 +288,58 @@ private final class PhotoBrowser: NSObject, NSWindowDelegate {
     var save: ((String) -> Void)?
     var dismissed: (() -> Void)?
 
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 604, height: 538),
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 600),
                                 styleMask: [.titled, .closable], backing: .buffered, defer: true)
-    private let heading = NSTextField(labelWithString: "From your Galaxy")
     private let detail = NSTextField(wrappingLabelWithString: "")
-    private let reload = NSButton()
-    private let download = NSButton()
+    private let reload = LimeButton("Refresh", style: .secondary, target: nil, action: nil)
+    private let download = LimeButton("Save original", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
-    private let placeholder = NSImageView()
-    private var tiles: [NSButton] = []
+    private let placeholder = NSTextField(labelWithString: "")
+    private var tiles: [PhotoTile] = []
     private var tokens: [String] = []
     private var selected: String?
 
     override init() {
         super.init()
         panel.title = "Recent Photos"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.backgroundColor = Lime.raised
+        panel.isRestorable = false
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.sharingType = .none
         panel.center()
-        let content = panel.contentView!
-        heading.font = .systemFont(ofSize: 18, weight: .semibold)
-        heading.frame = NSRect(x: 20, y: 491, width: 380, height: 26)
+
+        let content = LimeSurface(Lime.raised)
+        panel.contentView = content
+        let heading = NSTextField(labelWithString: "Recent photos")
+        heading.font = Lime.font(22, .semibold)
+        heading.textColor = Lime.fg
+        heading.frame = NSRect(x: 24, y: 550, width: 380, height: 28)
         content.addSubview(heading)
-        detail.font = .systemFont(ofSize: 13)
-        detail.textColor = .secondaryLabelColor
+        detail.font = Lime.font(14)
+        detail.textColor = Lime.fg2
         content.addSubview(detail)
-        reload.title = "Refresh"
+
         reload.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         reload.imagePosition = .imageLeading
         reload.action = #selector(refreshPressed)
         reload.target = self
-        reload.bezelStyle = .rounded
-        reload.frame = NSRect(x: 480, y: 488, width: 104, height: 34)
         content.addSubview(reload)
-        download.title = "Save Original"
         download.action = #selector(savePressed)
         download.target = self
-        download.bezelStyle = .rounded
-        download.frame = NSRect(x: 450, y: 10, width: 134, height: 34)
-        panel.defaultButtonCell = download.cell as? NSButtonCell
+        download.frame = NSRect(x: 464, y: 24, width: 152, height: 40)
+        download.keyEquivalent = "\r"
         content.addSubview(download)
+
         spinner.style = .spinning
         spinner.isDisplayedWhenStopped = false
-        spinner.frame = NSRect(x: 445, y: 495, width: 21, height: 21)
         content.addSubview(spinner)
-        placeholder.image = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: nil)
-        placeholder.contentTintColor = .tertiaryLabelColor
-        placeholder.imageScaling = .scaleProportionallyUpOrDown
-        placeholder.frame = NSRect(x: 266, y: 264, width: 72, height: 72)
+        placeholder.alignment = .center
+        placeholder.font = Lime.font(18, .semibold)
+        placeholder.textColor = Lime.fg
+        placeholder.frame = NSRect(x: 80, y: 320, width: 480, height: 24)
         content.addSubview(placeholder)
         let center = NSWorkspace.shared.notificationCenter
         for event in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
@@ -314,31 +361,35 @@ private final class PhotoBrowser: NSObject, NSWindowDelegate {
     }
 
     func render(_ previews: [PhotoPreview], busy: Bool, message: String) {
+        let empty = previews.isEmpty
         detail.stringValue = message
-        detail.alignment = previews.isEmpty ? .center : .left
-        detail.frame = previews.isEmpty ? NSRect(x: 52, y: 211, width: 500, height: 40)
-                                        : NSRect(x: 20, y: 15, width: 420, height: 22)
-        download.isHidden = previews.isEmpty
+        detail.alignment = empty ? .center : .left
+        let width: CGFloat = empty ? 400 : 420
+        let height = ceil(detail.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 64)).height)
+        detail.frame = NSRect(x: empty ? 120 : 24, y: empty ? 312 - height : 44 - height / 2,
+                              width: width, height: height)
+        download.isHidden = empty
         reload.isEnabled = !busy
+        reload.isHidden = empty && busy
+        reload.style = empty ? .primary : .secondary
+        reload.frame = NSRect(x: empty ? 260 : 496, y: empty ? 216 : 544, width: 120, height: 40)
+        spinner.frame = empty ? NSRect(x: 308, y: 360, width: 24, height: 24)
+                              : NSRect(x: 460, y: 552, width: 24, height: 24)
         if busy { spinner.startAnimation(nil) }
         else { spinner.stopAnimation(nil) }
-        placeholder.isHidden = !previews.isEmpty
+        placeholder.isHidden = !empty
+        placeholder.stringValue = busy ? "Waiting for your Galaxy" : "No photos to show"
         tiles.forEach { $0.removeFromSuperview() }
         tiles.removeAll()
         tokens = previews.map(\.token)
         if let selected, !tokens.contains(selected) { self.selected = nil }
 
         for (index, photo) in previews.enumerated() {
-            let tile = NSButton(image: photo.image, target: self, action: #selector(selectPhoto(_:)))
+            let tile = PhotoTile(image: photo.image, target: self, action: #selector(selectPhoto(_:)))
             tile.tag = index
             tile.setAccessibilityLabel("Galaxy photo \(index + 1) of \(previews.count)")
-            tile.frame = NSRect(x: 20 + 143 * (index % 4), y: 340 - 143 * (index / 4), width: 135, height: 135)
-            tile.wantsLayer = true
+            tile.frame = NSRect(x: 24 + 151 * (index % 4), y: 393 - 151 * (index / 4), width: 139, height: 139)
             tile.isBordered = false
-            tile.layer?.masksToBounds = true
-            tile.layer?.cornerRadius = 10
-            tile.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-            tile.imageScaling = .scaleProportionallyUpOrDown
             tile.isEnabled = !busy
             panel.contentView?.addSubview(tile)
             tiles.append(tile)
@@ -347,12 +398,7 @@ private final class PhotoBrowser: NSObject, NSWindowDelegate {
     }
 
     private func updateSelection() {
-        for tile in tiles {
-            let chosen = tokens[tile.tag] == selected
-            tile.layer?.borderColor = NSColor.controlAccentColor.cgColor
-            tile.layer?.borderWidth = chosen ? 3 : 0
-            tile.setAccessibilitySelected(chosen)
-        }
+        for tile in tiles { tile.chosen = tokens[tile.tag] == selected }
         download.isEnabled = selected != nil && reload.isEnabled
     }
 

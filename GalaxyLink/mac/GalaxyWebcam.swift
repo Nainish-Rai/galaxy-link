@@ -2,6 +2,13 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Keep the window at the user's chosen size when the phone changes orientation.
+private final class WebcamImageView: NSImageView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+}
+
 /// A local Wi-Fi preview. The user's Mac request and a fresh, on-phone
 /// approval both precede the first frame. No resumable sessions or recording.
 final class GalaxyWebcam: NSObject, NSWindowDelegate {
@@ -22,6 +29,8 @@ final class GalaxyWebcam: NSObject, NSWindowDelegate {
     private weak var image: NSImageView?
     private weak var detail: NSTextField?
     private weak var instructions: NSTextField?
+    private weak var instructionTitle: NSTextField?
+    private weak var stopButton: NSButton?
 
     private var available: Bool { enabled && wifi }
     var status: Frame {
@@ -116,7 +125,9 @@ final class GalaxyWebcam: NSObject, NSWindowDelegate {
                 guard !live else { return }
                 live = true
                 deadline = ProcessInfo.processInfo.systemUptime + 12
-                instructions?.stringValue = "Starting the camera…"
+                instructionTitle?.stringValue = "Starting camera…"
+                instructions?.stringValue = "Keep the webcam screen open on your Galaxy."
+                stopButton?.title = "Stop webcam"
                 changed?()
             case "expired": finish("Webcam request expired", tellPhone: false)
             case "denied": finish("Webcam request declined", tellPhone: false)
@@ -149,7 +160,10 @@ final class GalaxyWebcam: NSObject, NSWindowDelegate {
                     }
                     self.deadline = ProcessInfo.processInfo.systemUptime + 12
                     self.image?.image = NSImage(cgImage: pixels, size: .zero)
-                    self.instructions?.isHidden = true
+                    if self.sequence == 1 {
+                        self.instructions?.isHidden = true
+                        self.instructionTitle?.isHidden = true
+                    }
                     CameraBridge.shared.publish(jpeg)
                     self.updateDetail()
                 }
@@ -190,59 +204,90 @@ final class GalaxyWebcam: NSObject, NSWindowDelegate {
     }
 
     private func updateDetail() {
-        let status = live && sequence > 0 ? "Live  ·  " + CameraBridge.shared.statusText : "Wi-Fi  ·  Video only"
+        let status = live && sequence > 0 ? "Live · " + CameraBridge.shared.statusText : "Wi-Fi · Video only"
         if detail?.stringValue != status { detail?.stringValue = status }
     }
 
-    @objc private func showPreview() {
+    private func makePreview() -> NSWindow {
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 588),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+        panel.title = "Galaxy Webcam"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.backgroundColor = Lime.raised
+        panel.isRestorable = false
+        panel.isReleasedWhenClosed = false
+        panel.contentMinSize = NSSize(width: 440, height: 300)
+        panel.delegate = self
+
+        let root = LimeSurface(Lime.raised)
+        panel.contentView = root
+        let title = NSTextField(labelWithString: "Galaxy Webcam")
+        title.font = Lime.font(22, .semibold)
+        title.textColor = Lime.fg
+
+        let stage = LimeSurface(Lime.surface, radius: 24)
+        let view = WebcamImageView()
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 24
+        view.layer?.masksToBounds = true
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.setAccessibilityLabel("Galaxy camera preview")
+        let prompt = NSTextField(labelWithString: "Choose a camera on your Galaxy")
+        prompt.font = Lime.font(18, .semibold)
+        prompt.textColor = Lime.fg
+        let label = NSTextField(wrappingLabelWithString:
+            "Open the webcam request in Galaxy Link on your phone and select the front or rear camera.")
+        label.textColor = Lime.fg2
+        label.alignment = .center
+        label.font = Lime.font(14)
+        let status = NSTextField(wrappingLabelWithString: "")
+        status.font = Lime.font(14)
+        status.textColor = Lime.fg2
+        let button = LimeButton("Cancel request", target: self, action: #selector(stop))
+        button.keyEquivalent = "\u{1b}"
+        for control in [title, stage, view, prompt, label, status, button] as [NSView] {
+            control.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(control)
+        }
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            title.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            stage.topAnchor.constraint(equalTo: root.topAnchor, constant: 56),
+            stage.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            stage.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            stage.bottomAnchor.constraint(equalTo: button.topAnchor, constant: -24),
+            view.topAnchor.constraint(equalTo: stage.topAnchor),
+            view.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
+            prompt.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            prompt.centerYAnchor.constraint(equalTo: stage.centerYAnchor, constant: -24),
+            label.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            label.topAnchor.constraint(equalTo: prompt.bottomAnchor, constant: 8),
+            label.widthAnchor.constraint(equalToConstant: 320),
+            status.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            status.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -16),
+            status.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            button.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24),
+            button.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
+            button.widthAnchor.constraint(equalToConstant: 144)
+        ])
+        image = view
+        instructions = label
+        instructionTitle = prompt
+        stopButton = button
+        detail = status
+        updateDetail()
+        return panel
+    }
+
+    @objc func showPreview() {
         guard pending != nil || request() else { return }
         if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 584,height: 446),
-                                 styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
-            panel.title = "Galaxy Webcam"
-            panel.isReleasedWhenClosed = false
-            panel.contentMinSize = NSSize(width: 440,height: 285)
-            panel.delegate = self
-            let root = panel.contentView!
-            let view = NSImageView()
-            view.wantsLayer = true
-            view.layer?.backgroundColor = NSColor.black.cgColor
-            view.imageScaling = .scaleProportionallyUpOrDown
-            let label = NSTextField(wrappingLabelWithString:
-                "Open the webcam request in Galaxy Link on your phone. Choose the front or rear camera to begin.")
-            label.textColor = .white
-            label.alignment = .center
-            label.font = .systemFont(ofSize: 16, weight: .medium)
-            let status = NSTextField(wrappingLabelWithString: "")
-            status.textColor = .secondaryLabelColor
-            let button = NSButton(title: "Stop", target: self, action: #selector(stop))
-            button.bezelStyle = .rounded
-            button.keyEquivalent = "\u{1b}"
-            for control in [view,label,status,button] as [NSView] {
-                control.translatesAutoresizingMaskIntoConstraints = false
-                root.addSubview(control)
-            }
-            NSLayoutConstraint.activate([
-                view.topAnchor.constraint(equalTo:root.topAnchor),
-                view.leadingAnchor.constraint(equalTo:root.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo:root.trailingAnchor),
-                view.bottomAnchor.constraint(equalTo:root.bottomAnchor,constant:-62),
-                label.centerXAnchor.constraint(equalTo:view.centerXAnchor),
-                label.centerYAnchor.constraint(equalTo:view.centerYAnchor),
-                label.widthAnchor.constraint(equalToConstant:340),
-                status.leadingAnchor.constraint(equalTo:root.leadingAnchor,constant:16),
-                status.trailingAnchor.constraint(equalTo:button.leadingAnchor,constant:-12),
-                status.centerYAnchor.constraint(equalTo:button.centerYAnchor),
-                button.centerYAnchor.constraint(equalTo:root.bottomAnchor,constant:-31),
-                button.trailingAnchor.constraint(equalTo:root.trailingAnchor,constant:-16),
-                button.widthAnchor.constraint(equalToConstant:80)
-            ])
-            image = view
-            instructions = label
-            detail = status
-            updateDetail()
-            panel.center()
-            window = panel
+            window = makePreview()
+            window?.center()
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

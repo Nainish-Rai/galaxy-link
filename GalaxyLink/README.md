@@ -6,6 +6,20 @@ Galaxy Link connects one Samsung phone to one Mac over shared Wi-Fi, Bluetooth L
 
 Update both helpers to unlock the new phone actions. Open the Galaxy Link icon in the Mac menu bar to find them. On Android, **Allow Galaxy Link notifications** lets you tap a request without first opening the helper. If notifications are off, open Galaxy Link on the phone and use its pending request button. A request alone never starts the camera, shares library images or turns on tethering.
 
+### Home and settings
+
+On the Mac, click the menu bar icon to see the current connection. The main action changes when a call, transfer, ring or pending request needs attention. Click the gear to change sync, fallback routes or automations. Right-click the icon or choose **All controls** to use the full menus named below. Dragging a file onto the menu bar icon still starts Universal Drop.
+
+On the Galaxy, **Send a file** opens the system picker. **Send clipboard**, **Send a photo** and **Continue a document** are separate actions. Incoming requests appear above the Mac connection. Use the gear to manage access, sharing, notifications and calls.
+
+The native panels use [Lime](https://design.how/systems/lime) for spacing, type and controls. The palette uses [Samsung One UI](https://developer.samsung.com/one-ui/color/system.html) contained buttons and switches, [Apple system colors](https://developer.apple.com/design/human-interface-guidelines/color) and native macOS semantic colors. The icon combines One UI blue with Apple cyan and white. Both builds include [Hanken Grotesk](https://github.com/google/fonts/tree/main/ofl/hankengrotesk) with its [Open Font License](brand/HankenGrotesk-OFL.txt).
+
+### Battery use
+
+The Galaxy waits for Android to report network, Bluetooth and battery changes. When a local route works, mobile fallback unregisters its network listener. When Wi-Fi is carrying the traffic, the phone asks Android to use low-power Bluetooth standby. Bluetooth returns to balanced priority on promotion. Android and the controller decide which request to honor. Connection failures, missing callbacks and pairing errors still use bounded retries.
+
+With build 12 on both devices, the helpers align Wi-Fi and Bluetooth heartbeats every 18 seconds. Older helpers keep the six-second interval. Wi-Fi loss and Bluetooth disconnection callbacks still trigger immediate recovery. A silent failure can take longer to detect, up to 30 seconds on the Mac or 34 seconds on the Galaxy after the last heartbeat. A heartbeat never delays a user action. Direct cellular traffic keeps its existing connection checks. See [measured limits](VERIFICATION.md#build-12).
+
 ### Continuity Camera
 
 1. In Finder, right-click a single destination folder and choose **Services → Take Photo with Galaxy**. Confirm the destination. macOS may ask for folder access. To save in **Downloads/Galaxy Link** instead, use **Camera & Photos → Take Photo with Galaxy** in the Mac menu.
@@ -184,6 +198,12 @@ bash install-phone.sh
 bash install-mac.sh
 bash tests/filter.sh
 bash tests/route.sh
+bash tests/link-panel.sh
+bash tests/home-phone.sh
+bash tests/ble-power.sh
+bash tests/mobile.sh
+bash tests/status-events.sh
+bash tests/frames.sh
 bash tests/photo-mac.sh
 bash tests/smart-clipboard.sh
 bash tests/mac-automation.sh
@@ -210,6 +230,8 @@ python3 tests/shortcuts.py
 (cd transport && go test -race ./... && go vet ./...)
 (cd direct && go mod verify && go test -race ./... && go vet ./...)
 ```
+
+To render the seven synthetic test screens offscreen on the paired Galaxy, use `PHONE_UI=1 bash tests/home-phone.sh`. By default this check only compiles the fixture.
 
 For a local build without installation, use `bash build-phone.sh` and `BUILD_ONLY=1 bash install-mac.sh`. The checks following `tests/route.sh` through `tests/share-manifest.py` run without a connected phone. Omit `--installed` from the Finder check to skip checking the installed Mac app’s service registration. The interoperability test verifies the SHA-256 of a test-only Android JSON jar downloaded from Maven Central. For offline runs, set `ANDROID_JSON_JAR` to the path of that jar. The optional `PHONE_REPLIES=1` check runs on the connected Galaxy. It uses Android’s native reply format with a simulated notification and recipient. No messaging app is contacted.
 

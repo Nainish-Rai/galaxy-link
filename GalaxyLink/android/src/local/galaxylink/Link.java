@@ -29,6 +29,9 @@ import java.util.concurrent.TimeUnit;
 @SuppressWarnings("deprecation")
 final class Link implements Runnable {
     private static final int PORT = 49387, LIMIT = 128 * 1024;
+    // Only enable longer heartbeat deadlines if both ends speak this version.
+    private static final String IDLE_PROTOCOL = "galaxylink-idle/1";
+    private static final byte[] PONG = "{\"kind\":\"pong\"}\n".getBytes(StandardCharsets.UTF_8);
     private static final String ALIAS = "galaxylink.phone.tls";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Link active;
@@ -110,6 +113,22 @@ final class Link implements Runnable {
 
     static boolean connected() {
         return sessionKey()!=null;
+    }
+
+    static boolean nearby() {
+        Link link = active;
+        return link != null && link.nearby;
+    }
+
+    static String transportName() {
+        Link link = active;
+        Channel route = link == null ? null : link.selected;
+        if (route == null) return "";
+        switch (route.medium) {
+            case MOBILE: return "Mobile data";
+            case BLE: return "Bluetooth";
+            default: return "Wi-Fi";
+        }
     }
 
     // Identity only. Even a reconnect on the same medium gets a new channel.
@@ -205,7 +224,10 @@ final class Link implements Runnable {
         Link link = active;
         Channel route = link == null ? null : link.selected;
         byte[] bytes = frame(message);
-        return route != null && bytes != null && route.queue.offer(bytes);
+        if (route == null || bytes == null) return false;
+        if (route.queue.offer(bytes)) return true;
+        Bridge.retrySnapshot(link.app, message.optString("kind"));
+        return false;
     }
 
     private static byte[] frame(JSONObject message) {
@@ -238,9 +260,7 @@ final class Link implements Runnable {
     }
 
     private void setState(String next) {
-        if (next.equals(state)) return;
         state = next;
-        MAIN.post(() -> { if (this == active) Bridge.stateChanged(app); });
     }
 
     private static void close(Socket s) {
@@ -274,7 +294,7 @@ final class Link implements Runnable {
         }
         byte[] pin;
         try (InputStream in = app.getResources().openRawResource(R.raw.mac)) {
-            pin = readBounded(in, false);
+            pin = readPin(in);
         }
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(pin);
         StringBuilder label = new StringBuilder("GalaxyLink-");
@@ -377,17 +397,21 @@ final class Link implements Runnable {
     @Override public void run() {
         int delay = 1;
         mobile.start();
+        boolean watching = false;
         try {
             networks.registerNetworkCallback(new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), watch);
+            watching = true;
         } catch (RuntimeException ignored) { /* Timed retries still work. */ }
         try {
             while (active == this) {
+                boolean noNetwork = false;
                 try {
                     if (tls == null) { prepare(); mobile.refresh(); }
                     refreshRadio();
                     Network network = wifi();
                     if (network == null) {
+                        noNetwork = true;
                         stopDiscovery();
                         setState("Waiting for your Mac");
                     } else {
@@ -423,7 +447,10 @@ final class Link implements Runnable {
                     setState(tls == null ? "Could not prepare device identity" : "Waiting for local network access");
                 }
                 if (active != this) break;
-                delay = wake.poll(delay, TimeUnit.SECONDS) != null ? 1 : Math.min(15, delay * 2);
+                // Network callbacks, Retry and stop all wake this wait. Keep a
+                // safety check in case the OS loses a callback after sleep.
+                int wait = watching && noNetwork ? 300 : delay;
+                delay = wake.poll(wait, TimeUnit.SECONDS) != null ? 1 : Math.min(15, delay * 2);
             }
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         finally {
@@ -482,7 +509,11 @@ final class Link implements Runnable {
         for (Channel channel : primary) {
             if (channel != null) { next = channel; break; }
         }
+        Channel previous = selected;
         selected = next;
+        BlePipe pipe = radio;
+        if (pipe != null && nearby) pipe.setStandby(bluetooth, next != null && next.medium == Medium.WIFI);
+        if (previous == next) return;
         MAIN.post(() -> { if (active == this) Bridge.stateChanged(app); });
     }
 
@@ -491,9 +522,15 @@ final class Link implements Runnable {
         raw.setSoTimeout(ble || cellular ? 16000 : 6000);
         try (SSLSocket stream = (SSLSocket)tls.createSocket(raw, raw.getInetAddress().getHostAddress(), raw.getPort(), true)) {
             stream.setEnabledProtocols(new String[]{"TLSv1.3"});
+            if (!cellular) {
+                SSLParameters params = stream.getSSLParameters();
+                params.setApplicationProtocols(new String[]{IDLE_PROTOCOL});
+                stream.setSSLParameters(params);
+            }
             stream.startHandshake();
             if (active != this) return;
-            stream.setSoTimeout(cellular ? 35000 : ble ? 23000 : 18000);
+            boolean idle = !cellular && IDLE_PROTOCOL.equals(stream.getApplicationProtocol());
+            stream.setSoTimeout(cellular ? 35000 : idle ? 34000 : ble ? 23000 : 18000);
             Channel channel = new Channel(medium);
             OutputStream output = stream.getOutputStream();
             Thread writer = new Thread(() -> {
@@ -507,12 +544,12 @@ final class Link implements Runnable {
             }, "GalaxyLink-" + medium + "-Write");
             writer.start();
             try {
-                InputStream input = new BufferedInputStream(stream.getInputStream());
+                BoundedFrameReader input = new BoundedFrameReader(stream.getInputStream(), LIMIT);
                 while (active == this && (!ble || bluetooth == raw)) {
-                    JSONObject message = new JSONObject(new String(readBounded(input, true), StandardCharsets.UTF_8));
+                    JSONObject message = new JSONObject(input.read());
                     switch (message.optString("kind")) {
                         case "ping":
-                            if (!channel.queue.offer("{\"kind\":\"pong\"}\n".getBytes(StandardCharsets.UTF_8))) throw new IOException();
+                            if (!channel.queue.offer(PONG)) throw new IOException();
                             break;
                         case "route":
                             if (ble) {
@@ -547,14 +584,13 @@ final class Link implements Runnable {
         }
     }
 
-    private static byte[] readBounded(InputStream in, boolean line) throws IOException {
+    private static byte[] readPin(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        while (true) {
-            int ch = in.read();
-            if ((line && ch == '\n') || (!line && ch == -1)) return out.toByteArray();
-            if (ch == -1) throw new EOFException();
-            if (out.size() == LIMIT) throw new IOException("Frame too large");
-            out.write(ch);
+        byte[] buffer = new byte[4096];
+        for (int n; (n = in.read(buffer)) != -1; ) {
+            if (out.size() + n > LIMIT) throw new IOException("Pin too large");
+            out.write(buffer, 0, n);
         }
+        return out.toByteArray();
     }
 }

@@ -1,6 +1,30 @@
 # Galaxy Link 2.0 verification
 
-## On the paired Mac and Galaxy S25
+## Build 12
+
+The signed ARM64 APK passed signature and manifest checks. Its signer matched the saved build 11 APK. The Mac bundle passed strict ad hoc code signature verification. The update package and paired-device guards were exercised with a wrong digest, a simulated mismatched phone and a simulated matching phone.
+
+- **Mac UI** — AppKit rendered [light](docs/mac.png) and [dark](docs/mac-dark.png) views using synthetic state. Button checks covered offline, file sharing, photo requests, history setup, ringing, toggles and access to the full menu. The clipboard, photo, webcam and proximity panels ran with isolated inputs.
+- **Android UI** — The Android SDK compiled the home and review fixtures. A local Robolectric 4.14.1 run with native graphics, SDK 34 and the packaged font rendered [light](docs/galaxy.png), [dark](docs/galaxy-dark.png), disconnected, incoming request, settings, enlarged text and Handoff review states. The host harness used an application context in place of the phone's system context. The checks exercised file and photo actions, all 17 switches being present, alert and reply dependencies, navigation and the full left-to-right URL. These are synthetic previews. The S25 remains on the previous build pending installation.
+
+### Idle work
+
+Each row counts a different operation. A virtual hour assumes stable routes, battery percentage and capabilities. The mobile scenarios are alternatives.
+
+| Operation per hour | Build 11 | Build 12 | Evidence |
+| --- | ---: | ---: | --- |
+| Mobile supervisor timed checks during local sync | 120 | 0 | Simulated clock in `tests/mobile.sh` |
+| Mobile supervisor timed checks during a stable direct session | 1,800 | 0 | Same test with a simulated child process |
+| Healthy Bluetooth watchdog polls | 360 | 0 | Previous ten-second interval and blocked worker in `tests/ble-power.sh` |
+| Recurring call notification scans | 60 | 0 | Virtual clock in `tests/status-events.sh` |
+| Periodic status, finder, media and call frames | 240 | 0 | Same idle listener test |
+| Combined Wi-Fi and Bluetooth ping exchanges | 1,200 | 400 | Six- and 18-second schedules on two local channels |
+
+A loopback test with synthetic TLS identities measured 6.00 seconds between legacy pings and 18.00 seconds between negotiated pings. The production transport tests cover negotiation, unchanged legacy and mobile deadlines, route priority and reconnects. Bluetooth tests used fake Android services to check standby priority, promotion, duplex traffic, loss and recovery. The handset controller's actual connection interval was not measured.
+
+These counts cannot establish a battery-life multiplier. Radio traffic, actual transfers, network changes, scans, calls and Android scheduling still consume energy. The short pre-update device sample measured CPU activity with USB attached. There is no post-update device sample or matched battery discharge test. To compare energy, use equal unplugged intervals on the same phone with matching route, signal, screen, charge range and traffic. Report each route separately.
+
+## Earlier 2.0 builds on the paired Mac and Galaxy S25
 
 - The Mac passed strict code signature verification and the installed icon matched the repository asset. macOS registered one Finder file service for **Send to Galaxy** and one folder service for **Take Photo with Galaxy**. The updated Mac connected to the older Android 1.7 helper with the new features unavailable.
 - Before the Android update, the previous installation matched the backed-up APK, the signing certificate matched the update, and the phone’s public keys matched the original pairing. After installation, the 2.0 APK matched the local signed file byte for byte. The keys still matched. Android camera and photo permissions remained ungranted.

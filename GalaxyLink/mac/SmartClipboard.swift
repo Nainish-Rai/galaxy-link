@@ -269,7 +269,7 @@ final class SmartClipboard: NSObject {
         }
     }
 
-    @objc private func toggleHistory() {
+    @objc func toggleHistory() {
         if !enabled {
             let alert = NSAlert()
             alert.messageText = "Keep recent copies on this Mac?"
@@ -284,7 +284,7 @@ final class SmartClipboard: NSObject {
         changed?()
     }
 
-    @objc private func openBrowser() {
+    @objc func openBrowser() {
         guard active else { return }
         poll()
         if let browser { browser.close(); return }
@@ -320,16 +320,30 @@ final class SmartClipboard: NSObject {
     deinit { unregister() }
 }
 
+/// Draw selection even while the field editor owns keyboard focus.
+private final class ClipboardRow: NSTableRowView {
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+    override func drawSelection(in dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 10, yRadius: 10)
+        Lime.wash.setFill()
+        shape.fill()
+        Lime.accentLine.setStroke()
+        shape.stroke()
+    }
+}
+
 /// A short-lived native picker. Search runs entirely against the in-memory list.
 private final class ClipboardBrowser: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     let history: SmartClipboard
     var dismissed: (() -> Void)?
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 410),
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 448),
                                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
     private let search = NSSearchField()
     private let table = NSTableView()
-    private let empty = NSTextField(wrappingLabelWithString: "")
-    private let copy = NSButton(title: "Copy", target: nil, action: nil)
+    private let empty = NSTextField(labelWithString: "")
+    private let help = NSTextField(wrappingLabelWithString: "")
+    private let copy = LimeButton("Copy", target: nil, action: nil)
+    private let reset = LimeButton("Clear search", target: nil, action: nil)
     private var previous: NSRunningApplication?
     private var results = [SmartClipboard.Clip]()
 
@@ -337,25 +351,48 @@ private final class ClipboardBrowser: NSObject, NSWindowDelegate, NSTableViewDat
         self.history = history
         super.init()
         panel.title = "Smart Clipboard"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.backgroundColor = Lime.raised
+        panel.sharingType = .none
         panel.isRestorable = false
         panel.isReleasedWhenClosed = false
         panel.level = .floating
         panel.collectionBehavior = [.moveToActiveSpace, .transient]
         panel.delegate = self
-        let content = panel.contentView!
+
+        let content = LimeSurface(Lime.raised)
+        panel.contentView = content
+        let heading = NSTextField(labelWithString: "Smart Clipboard")
+        heading.font = Lime.font(22, .semibold)
+        heading.textColor = Lime.fg
+        let lifetime = NSTextField(labelWithString: "Last hour")
+        lifetime.font = Lime.font(14)
+        lifetime.textColor = Lime.fg3
+
+        let well = LimeSurface(Lime.surface, radius: 12)
         search.placeholderString = "Search text, images or devices"
+        search.setAccessibilityLabel("Search clipboard history")
         search.maximumRecents = 0
         search.recentsAutosaveName = nil
         search.delegate = self
         search.controlSize = .large
+        search.isBezeled = false
+        search.drawsBackground = false
+        search.font = Lime.font(14)
+        search.textColor = Lime.fg
+        search.translatesAutoresizingMaskIntoConstraints = false
+        well.addSubview(search)
+
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         table.headerView = nil
         table.backgroundColor = .clear
-        table.style = .inset
-        table.rowHeight = 54
+        table.style = .plain
+        table.rowHeight = 60
+        table.intercellSpacing = .zero
         table.selectionHighlightStyle = .regular
         table.addTableColumn(NSTableColumn(identifier: .init("copy")))
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
@@ -365,36 +402,61 @@ private final class ClipboardBrowser: NSObject, NSWindowDelegate, NSTableViewDat
         table.doubleAction = #selector(choose)
         table.setAccessibilityLabel("Recent copies")
         scroll.documentView = table
+
         empty.alignment = .center
-        empty.textColor = .secondaryLabelColor
-        empty.maximumNumberOfLines = 3
-        let hint = NSTextField(labelWithString: "↑↓ Select     ↩ Copy     ⌘V Paste in your app")
-        hint.font = .systemFont(ofSize: 12)
-        hint.textColor = .secondaryLabelColor
+        empty.textColor = Lime.fg
+        empty.font = Lime.font(18, .semibold)
+        help.alignment = .center
+        help.textColor = Lime.fg2
+        help.font = Lime.font(14)
+        let hint = NSTextField(labelWithString: "↑↓ Choose     ↩ Copy     ⌘V Paste in your app")
+        hint.font = Lime.font(12)
+        hint.textColor = Lime.fg2
         copy.target = self
         copy.action = #selector(choose)
         copy.keyEquivalent = "\r"
-        for view in [search, scroll, empty, hint, copy] {
+        reset.target = self
+        reset.action = #selector(clearSearch)
+        for view in [heading, lifetime, well, scroll, empty, help, hint, copy, reset] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
-            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 10),
-            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
-            scroll.bottomAnchor.constraint(equalTo: copy.topAnchor, constant: -10),
+            heading.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            heading.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+            lifetime.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
+            lifetime.trailingAnchor.constraint(equalTo: well.trailingAnchor),
+            well.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+            well.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            well.topAnchor.constraint(equalTo: content.topAnchor, constant: 52),
+            well.heightAnchor.constraint(equalToConstant: 40),
+            search.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 8),
+            search.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -8),
+            search.centerYAnchor.constraint(equalTo: well.centerYAnchor),
+            scroll.topAnchor.constraint(equalTo: well.bottomAnchor, constant: 16),
+            scroll.leadingAnchor.constraint(equalTo: well.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: well.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: copy.topAnchor, constant: -16),
             empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-            empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-            empty.widthAnchor.constraint(equalToConstant: 340),
-            hint.leadingAnchor.constraint(equalTo: search.leadingAnchor),
+            empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -24),
+            help.centerXAnchor.constraint(equalTo: empty.centerXAnchor),
+            help.topAnchor.constraint(equalTo: empty.bottomAnchor, constant: 8),
+            help.widthAnchor.constraint(equalToConstant: 320),
+            hint.leadingAnchor.constraint(equalTo: well.leadingAnchor),
             hint.centerYAnchor.constraint(equalTo: copy.centerYAnchor),
-            copy.trailingAnchor.constraint(equalTo: search.trailingAnchor),
-            copy.widthAnchor.constraint(equalToConstant: 76),
-            copy.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12)
+            copy.trailingAnchor.constraint(equalTo: well.trailingAnchor),
+            copy.widthAnchor.constraint(equalToConstant: 96),
+            copy.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
+            reset.trailingAnchor.constraint(equalTo: copy.trailingAnchor),
+            reset.centerYAnchor.constraint(equalTo: copy.centerYAnchor),
+            reset.widthAnchor.constraint(equalToConstant: 120)
         ])
+    }
+
+    @objc private func clearSearch() {
+        search.stringValue = ""
+        reload()
+        panel.makeFirstResponder(search)
     }
 
     func show() {
@@ -423,9 +485,13 @@ private final class ClipboardBrowser: NSObject, NSWindowDelegate, NSTableViewDat
         table.reloadData()
         copy.isEnabled = !results.isEmpty
         empty.isHidden = !results.isEmpty
-        empty.stringValue = history.clips.isEmpty ?
-            "New copies will appear here. Copy text or an image on your Mac or send one from your Galaxy." :
-            "No matching copies"
+        help.isHidden = empty.isHidden
+        let noMatch = results.isEmpty && !query.isEmpty
+        empty.stringValue = noMatch ? "No matching copies" : "No copies yet"
+        help.stringValue = noMatch ? "Try a different word or device name." :
+            "Copy text or an image on this Mac or send one from your Galaxy."
+        reset.isHidden = !noMatch
+        copy.isHidden = noMatch
         if !results.isEmpty { select(results.firstIndex { $0.id == selected } ?? 0) }
     }
 
@@ -457,6 +523,7 @@ private final class ClipboardBrowser: NSObject, NSWindowDelegate, NSTableViewDat
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { results.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ClipboardRow() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let clip = results[row]
         let icon = NSImageView()
@@ -464,18 +531,24 @@ private final class ClipboardBrowser: NSObject, NSWindowDelegate, NSTableViewDat
         switch clip.content {
         case .text:
             icon.image = NSImage(systemSymbolName: "text.alignleft", accessibilityDescription: "Text")
-            icon.contentTintColor = .secondaryLabelColor
+            icon.contentTintColor = Lime.fg3
+            icon.imageScaling = .scaleProportionallyDown
+            icon.symbolConfiguration = .init(pointSize: 18, weight: .regular)
         case .image(_, let image, _, _):
             icon.image = NSImage(cgImage: image, size: .zero)
+            icon.wantsLayer = true
+            icon.layer?.masksToBounds = true
+            icon.layer?.cornerRadius = 6
         }
         let title = NSTextField(labelWithString: clip.title.replacingOccurrences(of: "\n", with: " "))
-        title.font = .systemFont(ofSize: 13, weight: .medium)
+        title.font = Lime.font(16, .medium)
+        title.textColor = Lime.fg
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let time = DateFormatter.localizedString(from: clip.date, dateStyle: .none, timeStyle: .short)
         let detail = NSTextField(labelWithString: "\(clip.origin.rawValue) · \(time)")
-        detail.font = .systemFont(ofSize: 11)
-        detail.textColor = .secondaryLabelColor
+        detail.font = Lime.font(12)
+        detail.textColor = Lime.fg2
         let cell = NSTableCellView()
         for view in [icon, title, detail] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -483,13 +556,13 @@ private final class ClipboardBrowser: NSObject, NSWindowDelegate, NSTableViewDat
         }
         NSLayoutConstraint.activate([
             icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5),
-            icon.widthAnchor.constraint(equalToConstant: 34), icon.heightAnchor.constraint(equalToConstant: 34),
+            icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+            icon.widthAnchor.constraint(equalToConstant: 32), icon.heightAnchor.constraint(equalToConstant: 32),
             title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
-            title.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
-            title.bottomAnchor.constraint(equalTo: cell.centerYAnchor),
+            title.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+            title.bottomAnchor.constraint(equalTo: cell.centerYAnchor, constant: 1),
             detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            detail.topAnchor.constraint(equalTo: cell.centerYAnchor, constant: 3)
+            detail.topAnchor.constraint(equalTo: cell.centerYAnchor, constant: 4)
         ])
         return cell
     }

@@ -23,6 +23,8 @@ import (
 const (
 	maxLine          = 128 * 1024
 	pingPeriod       = 6 * time.Second
+	idleProtocol     = "galaxylink-idle/1"
+	idleTicks        = 3
 	mobilePingPeriod = 20 * time.Second
 )
 
@@ -81,6 +83,7 @@ func pinnedTLS(identity tls.Certificate, pin []byte) (*tls.Config, error) {
 	return &tls.Config{
 		Certificates:           []tls.Certificate{identity},
 		MinVersion:             tls.VersionTLS13,
+		NextProtos:             []string{idleProtocol},
 		ClientAuth:             tls.RequireAnyClientCert,
 		SessionTicketsDisabled: true,
 		VerifyConnection: func(s tls.ConnectionState) error {
@@ -285,6 +288,7 @@ func serve(listener, proxy, direct net.Listener, config *tls.Config, permit func
 	defer mobileTick.Stop()
 	ping := []byte("{\"kind\":\"ping\"}\n")
 	var peers routes
+	var ticks uint64
 	defer peers.drop(wifi)
 	defer peers.drop(bluetooth)
 	defer peers.drop(mobile)
@@ -295,8 +299,14 @@ func serve(listener, proxy, direct net.Listener, config *tls.Config, permit func
 		before := peers
 		select {
 		case <-tick.C:
-			peers.send(wifi, ping)
-			peers.send(bluetooth, ping)
+			// Align the two local heartbeats so an idle phone can sleep
+			// between them. Legacy peers retain their six-second cadence.
+			ticks++
+			for _, m := range []int{wifi, bluetooth} {
+				if c := peers[m]; c != nil && pingDue(c.ConnectionState().NegotiatedProtocol, ticks) {
+					peers.send(m, ping)
+				}
+			}
 		case <-mobileTick.C:
 			peers.send(mobile, ping)
 		case e := <-events:
@@ -403,15 +413,27 @@ func acceptPeers(l net.Listener, medium int, config *tls.Config, permit func(net
 	}
 }
 
-func readFrames(r io.Reader, peer *tls.Conn, medium int, emit func(event) bool) {
-	pongLimit := 16 * time.Second
-	switch medium {
-	case bluetooth:
-		pongLimit = 21 * time.Second
-	case mobile:
-		pongLimit = 60 * time.Second
+func pingDue(protocol string, ticks uint64) bool {
+	return protocol != idleProtocol || ticks%idleTicks == 0
+}
+
+func pongTimeout(medium int, protocol string) time.Duration {
+	switch {
+	case medium == mobile:
+		return 60 * time.Second
+	case protocol == idleProtocol:
+		return idleTicks*pingPeriod + 12*time.Second
+	case medium == bluetooth:
+		return 21 * time.Second
+	default:
+		return 16 * time.Second
 	}
+}
+
+func readFrames(r io.Reader, peer *tls.Conn, medium int, emit func(event) bool) {
+	var pongLimit time.Duration
 	if peer != nil {
+		pongLimit = pongTimeout(medium, peer.ConnectionState().NegotiatedProtocol)
 		peer.SetReadDeadline(time.Now().Add(pongLimit))
 	}
 	buf := bufio.NewReaderSize(r, maxLine+1)

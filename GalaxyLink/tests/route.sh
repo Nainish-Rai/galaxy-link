@@ -10,6 +10,16 @@ import java.util.concurrent.ArrayBlockingQueue;
 class Link {
     static Link active = new Link();
     private volatile Channel selected;
+    private final Object bluetooth = new Object();
+    private boolean nearby = true;
+    private final BlePipe radio = new BlePipe();
+    private class BlePipe {
+        boolean standby;
+        void setStandby(Object socket, boolean value) {
+            if (socket != bluetooth) throw new AssertionError("Wrong BLE pipe");
+            standby = value;
+        }
+    }
 JAVA
 sed -n '/private volatile boolean hadWiFi;/,/^    private void session(/p' android/src/local/galaxylink/Link.java | sed '/MAIN.post/d; /private void session(/d' >> "$out/Link.java"
 cat >> "$out/Link.java" <<'JAVA'
@@ -17,6 +27,7 @@ cat >> "$out/Link.java" <<'JAVA'
         Channel wifi=new Channel(Medium.WIFI), ble=new Channel(Medium.BLE), replacement=new Channel(Medium.BLE);
         active.route(wifi,true);
         active.route(ble,true);
+        if (!active.radio.standby) throw new AssertionError("BLE not in standby with Wi-Fi");
         active.route(ble,false);
         if(active.selected!=wifi) throw new AssertionError("Late standby message lost Wi-Fi");
         active.route(ble,true);
@@ -24,6 +35,7 @@ cat >> "$out/Link.java" <<'JAVA'
         if(supportsContinuity() || supportsV2()) throw new AssertionError("Standby negotiation leaked to Wi-Fi");
         active.route(wifi,false);
         if(active.selected!=ble) throw new AssertionError("Bluetooth must take over");
+        if (active.radio.standby) throw new AssertionError("BLE remained in standby after promotion");
         if(!supportsContinuity() || !supportsV2() || !"test-address".equals(pairingAddress()))
             throw new AssertionError("Probe lost during promotion");
         active.route(replacement,true);

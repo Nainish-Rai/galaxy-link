@@ -27,7 +27,7 @@ class Link {
 }
 class R { static class drawable { static int tile=1; } }
 JAVA
-javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$out/sdk" "$out/Stubs.java" "$src"/{PhoneWebcam,WebcamActivity}.java
+javac --release 8 -encoding UTF-8 -cp "$sdk" -d "$out/sdk" "$out/Stubs.java" "$src"/{Lime,PhoneWebcam,WebcamActivity}.java
 echo "Webcam camera, notification and activity bindings compiled against Android SDK 34"
 # Strip just the Android notification and UI bindings for JVM execution.
 sed '/^import android\./d; /^import org\.json/d; /    private static Intent intent(/,$d' "$src/PhoneWebcam.java" > "$out/PhoneWebcam.java"
@@ -41,5 +41,6 @@ echo 'package local.galaxylink; import java.nio.ByteBuffer;' > "$out/WebcamPixel
 sed -n '/^final class WebcamPixels/,$p' "$src/WebcamActivity.java" >> "$out/WebcamPixels.java"
 javac --release 8 -encoding UTF-8 -d "$out/host" "$out"/{PhoneWebcam,WebcamPixels}.java tests/webcam.java
 java -ea -cp "$out/host" local.galaxylink.WebcamChecks
-swiftc -warnings-as-errors mac/GalaxyWebcam.swift tests/webcam.swift -o "$out/check"
+cat mac/GalaxyWebcam.swift tests/webcam.swift > "$out/WebcamChecks.swift"
+swiftc -warnings-as-errors -parse-as-library mac/Lime.swift "$out/WebcamChecks.swift" -o "$out/check"
 "$out/check"

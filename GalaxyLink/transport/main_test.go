@@ -294,11 +294,15 @@ func TestTransport(t *testing.T) {
 	const primary = `{"kind":"route","active":true}`
 	const standby = `{"kind":"route","active":false}`
 	const probe = `{"kind":"probe"}`
-	client, err := dial(listener, phone)
+	client, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", listener.Addr().String(),
+		&tls.Config{RootCAs: roots, Certificates: []tls.Certificate{phone}, MinVersion: tls.VersionTLS13, NextProtos: []string{"galaxylink-idle/1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	if client.ConnectionState().NegotiatedProtocol != idleProtocol {
+		t.Fatal("Updated client failed to negotiate idle protocol")
+	}
 	expect("connected wifi false")
 	line(client, primary)
 	client.SetDeadline(time.Now().Add(2 * time.Second))
@@ -580,6 +584,28 @@ func TestSameLAN(t *testing.T) {
 	} {
 		if sameLAN(net.ParseIP(tc.local), net.ParseIP(tc.remote), interfaces) != tc.allowed {
 			t.Errorf("unexpected LAN result for %s -> %s", tc.remote, tc.local)
+		}
+	}
+}
+
+func TestLocalHeartbeat(t *testing.T) {
+	for _, tc := range []struct {
+		protocol            string
+		period              int
+		wifiLimit, bleLimit time.Duration
+	}{
+		{"", 1, 16 * time.Second, 21 * time.Second},
+		{"galaxylink-idle/1", 3, 30 * time.Second, 30 * time.Second},
+	} {
+		for tick := 1; tick <= 600; tick++ {
+			if pingDue(tc.protocol, uint64(tick)) != (tick%tc.period == 0) {
+				t.Fatalf("%s heartbeat missed its schedule at tick %d", tc.protocol, tick)
+			}
+		}
+		for m, limit := range []time.Duration{tc.wifiLimit, tc.bleLimit, 60 * time.Second} {
+			if pongTimeout(m, tc.protocol) != limit {
+				t.Fatalf("deadline changed on medium %d", m)
+			}
 		}
 	}
 }

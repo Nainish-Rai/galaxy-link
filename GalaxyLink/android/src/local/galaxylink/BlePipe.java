@@ -2,7 +2,10 @@ package local.galaxylink;
 
 import android.bluetooth.*;
 import android.bluetooth.le.*;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
@@ -35,6 +38,7 @@ final class BlePipe {
     private final Listener listener;
     private volatile Thread worker;
     private volatile long nextScan;
+    private volatile Session live;
 
     BlePipe(Context app, UUID service, Listener listener) {
         this.app = app.getApplicationContext();
@@ -55,10 +59,56 @@ final class BlePipe {
         if (current != null) current.interrupt();
     }
 
+    // Only the authenticated socket can change priority. Don't block Link's route lock
+    // on a binder call, or let a delayed handoff affect a replacement connection.
+    void setStandby(Socket socket, boolean standby) {
+        Session session = live;
+        if (session == null || session.client != socket) return;
+        session.handler.post(() -> {
+            if (session != live || session.ended.getCount() == 0 || session.standby == standby) return;
+            try {
+                int priority = standby ? BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+                                       : BluetoothGatt.CONNECTION_PRIORITY_BALANCED;
+                if (session.gatt.requestConnectionPriority(priority)) session.standby = standby;
+            } catch (RuntimeException ignored) { /* Optional controller hint. */ }
+        });
+    }
+
     private boolean permitted() {
         return Build.VERSION.SDK_INT < 31 ||
                 (app.checkSelfPermission("android.permission.BLUETOOTH_SCAN") == PackageManager.PERMISSION_GRANTED
                 && app.checkSelfPermission("android.permission.BLUETOOTH_CONNECT") == PackageManager.PERMISSION_GRANTED);
+    }
+
+    private BluetoothAdapter adapter() {
+        BluetoothManager manager = app.getSystemService(BluetoothManager.class);
+        return manager == null ? null : manager.getAdapter();
+    }
+
+    private final class RadioEvents extends BroadcastReceiver {
+        final Thread owner = Thread.currentThread();
+        final ArrayBlockingQueue<Boolean> ready = new ArrayBlockingQueue<>(1);
+
+        boolean register(Handler handler) {
+            IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+            try {
+                // The Bluetooth service can run outside the system UID. Treat its
+                // broadcast as a hint only and always check actual adapter state.
+                if (Build.VERSION.SDK_INT >= 33)
+                    app.registerReceiver(this, filter, null, handler, Context.RECEIVER_EXPORTED);
+                else app.registerReceiver(this, filter, null, handler);
+                return true;
+            } catch (RuntimeException unavailable) { return false; }
+        }
+
+        @Override public void onReceive(Context context, Intent intent) {
+            if (worker != owner || !BluetoothAdapter.ACTION_STATE_CHANGED.equals(intent.getAction())) return;
+            try {
+                BluetoothAdapter adapter = adapter();
+                if (adapter != null && permitted() && adapter.isEnabled()) ready.offer(true);
+                else owner.interrupt(); // Abort discovery, setup or session even if GATT misses disconnect.
+            } catch (RuntimeException unavailable) { ready.offer(true); }
+        }
     }
 
     private void run() {
@@ -66,49 +116,56 @@ final class BlePipe {
         HandlerThread callbacks = new HandlerThread("GalaxyLink-GATT");
         callbacks.start();
         Handler handler = new Handler(callbacks.getLooper());
+        RadioEvents events = new RadioEvents();
+        boolean registered = false;
         int backoff = 2;
         try {
             while (worker == owner) {
                 try {
-                    BluetoothManager manager = app.getSystemService(BluetoothManager.class);
-                    BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
-                    if (!permitted() || adapter == null || !adapter.isEnabled()) {
-                        listener.onState(!permitted() ? "Allow Nearby devices" : "Waiting for Bluetooth");
-                        SECONDS.sleep(5);
+                    if (!registered) registered = events.register(handler);
+                    events.ready.clear(); // Before the state check so a concurrent enable can't be lost.
+                    BluetoothAdapter adapter = adapter();
+                    boolean allowed = permitted();
+                    if (!allowed || adapter == null || !adapter.isEnabled()) {
+                        listener.onState(!allowed ? "Allow Nearby devices" : "Waiting for Bluetooth");
+                        if (registered && allowed && adapter != null) events.ready.take();
+                        else events.ready.poll(15, SECONDS);
+                        backoff = 2;
                         continue;
                     }
                     long delay = nextScan - SystemClock.elapsedRealtime();
                     if (delay > 0) Thread.sleep(delay);
                     if (worker != owner) return;
                     listener.onState("Looking for your Mac over Bluetooth");
-                    BluetoothDevice mac = find(adapter);
+                    BluetoothDevice mac = find(adapter, registered);
                     if (worker != owner) return;
                     listener.onState("Connecting over Bluetooth");
                     long started = SystemClock.elapsedRealtime();
-                    try (Session session = new Session()) {
-                        session.connect(mac, handler, adapter);
+                    try (Session session = new Session(handler)) {
+                        session.connect(mac);
                     } finally {
                         if (SystemClock.elapsedRealtime() - started >= 30000) backoff = 2;
                     }
-                } catch (InterruptedException stopped) {
-                    return;
+                } catch (InterruptedException stoppedOrRadioOff) {
+                    backoff = 2;
+                    continue;
                 } catch (Exception unavailable) {
                     // Adapter resets, expired scans, failed operations and closed streams all retry.
                 }
                 if (worker != owner) return;
                 listener.onState("Reconnecting over Bluetooth");
-                SECONDS.sleep(backoff);
-                backoff = Math.min(30, backoff * 2);
+                try {
+                    backoff = events.ready.poll(backoff, SECONDS) == null ? Math.min(30, backoff * 2) : 2;
+                } catch (InterruptedException stoppedOrRadioOff) { backoff = 2; }
             }
-        } catch (InterruptedException stopped) {
-            // stop() interrupts every wait, including discovery and pending GATT operations.
         } finally {
+            if (registered) try { app.unregisterReceiver(events); } catch (RuntimeException ignored) {}
             callbacks.quitSafely();
             synchronized (this) { if (worker == owner) worker = null; }
         }
     }
 
-    private BluetoothDevice find(BluetoothAdapter adapter) throws Exception {
+    private BluetoothDevice find(BluetoothAdapter adapter, boolean watchingPower) throws Exception {
         BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) throw new IOException();
         CompletableFuture<BluetoothDevice> result = new CompletableFuture<>();
@@ -125,11 +182,7 @@ final class BlePipe {
         nextScan = SystemClock.elapsedRealtime() + 7500;
         try {
             scanner.startScan(Collections.singletonList(filter), settings, scan);
-            for (int i = 0; i < 24 && adapter.isEnabled(); i++) {
-                try { return result.get(5, SECONDS); }
-                catch (TimeoutException waiting) { /* Check for Bluetooth cycling. */ }
-            }
-            throw new IOException();
+            return result.get(watchingPower ? 120 : 15, SECONDS);
         } finally {
             try { scanner.stopScan(scan); } catch (RuntimeException ignored) {}
         }
@@ -137,6 +190,8 @@ final class BlePipe {
 
     /** A fresh callback per attempt keeps late callbacks out of subsequent sessions. */
     private final class Session extends BluetoothGattCallback implements AutoCloseable {
+        final Handler handler;
+        boolean standby;
         final CompletableFuture<Void> connected = new CompletableFuture<>();
         final CompletableFuture<Integer> mtu = new CompletableFuture<>();
         final CompletableFuture<Void> discovered = new CompletableFuture<>();
@@ -147,6 +202,8 @@ final class BlePipe {
         BluetoothGatt gatt;
         Socket client, pump;
         Thread reader, writer;
+
+        Session(Handler handler) { this.handler = handler; }
 
         private void fail() {
             if (ended.getCount() == 0) return;
@@ -194,7 +251,7 @@ final class BlePipe {
             if (bytes == null || bytes.length > 512 || !notifications.offer(bytes.clone())) fail();
         }
 
-        void connect(BluetoothDevice mac, Handler handler, BluetoothAdapter adapter) throws Exception {
+        void connect(BluetoothDevice mac) throws Exception {
             gatt = mac.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE,
                     BluetoothDevice.PHY_LE_1M_MASK, handler);
             if (gatt == null) throw new IOException();
@@ -226,10 +283,11 @@ final class BlePipe {
                 writer = new Thread(this::fromMac, "GalaxyLink-BLE-Read");
                 reader.start();
                 writer.start();
+                live = this;
                 listener.onReady(client);
-                while (!ended.await(10, SECONDS)) {
-                    if (client.isClosed() || !permitted() || !adapter.isEnabled()) return;
-                }
+                // GATT disconnect, pump EOF (including TLS timeouts), radio off and
+                // stop() all end this wait. A healthy link needs no watchdog poll.
+                ended.await();
             }
         }
 
@@ -276,6 +334,7 @@ final class BlePipe {
         }
 
         @Override public void close() {
+            if (live == this) live = null;
             fail();
             if (reader != null) reader.interrupt();
             if (writer != null) writer.interrupt();

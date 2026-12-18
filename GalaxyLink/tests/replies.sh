@@ -16,6 +16,8 @@ class Bridge {
     static boolean continuity,listening,v2;
     static void start(Context c){}
     static void stateChanged(Context c){}
+    static void listenerChanged(Context c){}
+    static void retrySnapshot(Context c,String kind){}
     static boolean enabled(Context c,String name){return false;}
     static String digest(String s){return s;}
     static boolean allowed(String s){return false;}

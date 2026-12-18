@@ -23,62 +23,76 @@ public final class WebcamActivity extends Activity {
     private Capture capture;
     private ImageView preview;
     private TextView description;
-    private Button front, back, stop;
+    private View consent, stream;
+    private Button switchCamera;
     private boolean live, asking, closing;
 
     boolean hasPermission() { return checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
-    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density*n); }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         // A recreated screen must never inherit a previous camera approval.
         if (!PhoneWebcam.attach(this,getIntent().getStringExtra("id"))) { finish(); return; }
-        LinearLayout column = new LinearLayout(this);
-        column.setBackgroundColor(0xff11151c);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(18),dp(12),dp(18),dp(12));
-        TextView title = new TextView(this);
-        title.setText("Galaxy Webcam");
-        title.setTextSize(23);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(Color.WHITE);
-        column.addView(title);
-        description = new TextView(this);
-        description.setTextColor(0xffd5dfed);
-        description.setTextSize(15);
-        description.setPadding(0,dp(8),0,dp(8));
-        describe();
-        column.addView(description);
+        Lime ui = new Lime(this);
+        getWindow().setStatusBarColor(ui.page);
+        getWindow().setNavigationBarColor(ui.page);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(ui.page);
+        consent = cameraConsent(ui);
+        stream = livePreview(ui);
+        stream.setVisibility(View.GONE);
+        root.addView(consent,-1,-1);
+        root.addView(stream,-1,-1);
+        setContentView(root);
+        int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars != null) bars.setSystemBarsAppearance(ui.dark ? 0 : lightBars,lightBars);
+    }
+
+    private View cameraConsent(Lime ui) {
+        LinearLayout body = ui.panel("Galaxy Webcam");
+        body.setGravity(Gravity.CENTER_VERTICAL);
+        ui.append(body,ui.text("Choose a camera to share live video with your paired Mac and its camera apps over Wi-Fi.",
+                16,ui.fg2,400),16);
+        ui.append(body,ui.text("No audio is sent. Leaving this screen or locking your Galaxy stops the stream.",
+                16,ui.fg2,400),12);
+        ui.append(body,ui.button("Use front camera",true,v -> start(true)),24);
+        ui.append(body,ui.button("Use rear camera",false,v -> start(false)),8);
+        ui.append(body,ui.button("Cancel",false,v -> end("denied")),8);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(body,-1,-2);
+        return scroll;
+    }
+
+    private View livePreview(Lime ui) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int inset = ui.dp(16);
+        panel.setPadding(inset,inset,inset,inset);
+        description = ui.append(panel,ui.text("",16,ui.fg,500),0);
+        description.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         preview = new ImageView(this);
         preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        preview.setBackgroundColor(Color.BLACK);
-        preview.setVisibility(View.INVISIBLE);
-        column.addView(preview,new LinearLayout.LayoutParams(-1,0,1f));
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        front = button("Front camera",v -> start(true));
-        back = button("Rear camera",v -> start(false));
-        buttons.addView(front,new LinearLayout.LayoutParams(0,-2,1f));
-        buttons.addView(back,new LinearLayout.LayoutParams(0,-2,1f));
-        column.addView(buttons,-1,-2);
-        stop = button("Cancel",v -> end(live ? "stopped" : "denied"));
-        column.addView(stop,-1,-2);
-        setContentView(column);
-    }
+        preview.setClipToOutline(true);
+        preview.setBackground(ui.round(ui.surface,24));
+        preview.setContentDescription("Live camera preview");
+        LinearLayout.LayoutParams image = new LinearLayout.LayoutParams(-1,0,1f);
+        image.topMargin = inset;
+        panel.addView(preview,image);
 
-    private void describe() {
-        description.setText("Share live video with your paired Mac and its camera apps over Wi-Fi? Choose a camera to start. " +
-                "No audio is sent. Leaving this screen or locking your Galaxy stops the stream.");
-    }
-
-    private Button button(String title, View.OnClickListener action) {
-        Button button = new Button(this);
-        button.setText(title);
-        button.setAllCaps(false);
-        button.setFilterTouchesWhenObscured(true);
-        button.setOnClickListener(action);
-        return button;
+        LinearLayout actions = ui.append(panel,new LinearLayout(this),16);
+        switchCamera = ui.button("Switch camera",false,v -> {
+            if (live && capture != null) start(!capture.frontFacing);
+        });
+        actions.addView(switchCamera,new LinearLayout.LayoutParams(0,-2,1f));
+        LinearLayout.LayoutParams trailing = new LinearLayout.LayoutParams(0,-2,1f);
+        trailing.setMarginStart(ui.dp(8));
+        actions.addView(ui.button("Stop sharing",true,v -> end("stopped")),trailing);
+        return panel;
     }
 
     private void start(boolean frontFacing) {
@@ -96,14 +110,13 @@ public final class WebcamActivity extends Activity {
             cameraThread = new HandlerThread("GalaxyLink-Webcam");
             cameraThread.start();
             encoding = new Handler(cameraThread.getLooper());
-            stop.setText("Stop sharing");
-            preview.setVisibility(View.VISIBLE);
+            consent.setVisibility(View.GONE);
+            stream.setVisibility(View.VISIBLE);
         }
         if (capture != null) capture.close();
         preview.setImageDrawable(null);
         preview.setScaleX(frontFacing ? -1 : 1);
-        front.setEnabled(!frontFacing);
-        back.setEnabled(frontFacing);
+        switchCamera.setText(frontFacing ? "Use rear camera" : "Use front camera");
         description.setText("Starting camera…");
         capture = new Capture(frontFacing);
         try { capture.open(); }
@@ -114,8 +127,8 @@ public final class WebcamActivity extends Activity {
         super.onRequestPermissionsResult(request,permissions,results);
         if (request != 1 || closing) return;
         asking = false;
-        if (hasPermission()) describe(); // Require a tap on the unlocked, visible screen.
-        else {
+        // Approval still requires a fresh tap on the unlocked, visible screen.
+        if (!hasPermission()) {
             Toast.makeText(this,"Allow camera access in Settings to use Galaxy Webcam.",Toast.LENGTH_LONG).show();
             end("denied");
         }
@@ -274,7 +287,7 @@ public final class WebcamActivity extends Activity {
                     if (released || !live || capture != this) return;
                     if (!showing) {
                         showing = true;
-                        description.setText("Live on your paired Mac  ·  Wi-Fi  ·  Video only");
+                        description.setText("Live on your Mac · Wi-Fi · Video only");
                     }
                     preview.setImageBitmap(bitmap);
                     PhoneWebcam.publish(WebcamActivity.this,jpeg,encoding);

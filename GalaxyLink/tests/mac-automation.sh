@@ -4,5 +4,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 out=$(mktemp -d "$PWD/build/mac-automation.XXXXXX")
-swiftc -warnings-as-errors mac/ProximityLock.swift mac/CallPause.swift tests/macAutomation.swift -o "$out/check"
+swiftc -warnings-as-errors mac/Lime.swift mac/ProximityLock.swift mac/CallPause.swift tests/macAutomation.swift -o "$out/check"
 "$out/check"

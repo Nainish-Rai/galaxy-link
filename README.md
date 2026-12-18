@@ -13,6 +13,24 @@
 
 Galaxy Link pairs a Samsung Galaxy with a Mac menu bar helper. After the initial USB setup it switches automatically between **shared Wi-Fi → nearby Bluetooth → direct mobile data**. The first two work without internet. No Galaxy Link account or content relay is required.
 
+## Quick actions
+
+Click the menu bar icon to see the connected Galaxy, battery and route. Choose **Send files** or one of the quick actions. The gear opens settings. Right-click the icon or choose **All controls** for the full menu. On the Galaxy, open **Galaxy Link** to send a file, photo or clipboard item, review a request or change sync settings.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="GalaxyLink/docs/mac-dark.png">
+    <img src="GalaxyLink/docs/mac.png" width="316" alt="Mac panel with Send files, Recent photos and quick actions">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="GalaxyLink/docs/galaxy-dark.png">
+    <img src="GalaxyLink/docs/galaxy.png" width="243" alt="Galaxy panel with a Mac connection, Send a file, quick actions and sync settings">
+  </picture>
+</p>
+
+Both previews show sample connections. The Android helper waits for system events while idle and requests low-power Bluetooth standby on Wi-Fi. [Battery changes and test results](GalaxyLink/VERIFICATION.md#build-12)
+
 ## New in 2.0
 
 | Feature | How to use it |

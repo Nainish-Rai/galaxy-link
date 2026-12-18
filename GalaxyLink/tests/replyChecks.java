@@ -204,6 +204,8 @@ class Bridge {
     static boolean continuity=true,listening,v2;
     static String off="";
     static void start(Context c){}
+    static void listenerChanged(Context c){stateChanged(c);}
+    static void retrySnapshot(Context c,String kind){}
     static void stateChanged(Context c){PhoneReplies.stateChanged(c);PhoneDismiss.stateChanged(c);}
     static boolean enabled(Context c,String name){return !name.equals(off);}
     static String digest(String s){return Integer.toHexString(s.hashCode());}

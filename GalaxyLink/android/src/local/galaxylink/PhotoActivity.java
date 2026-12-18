@@ -34,8 +34,6 @@ public final class PhotoActivity extends Activity {
         return camera ? checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED : access(this);
     }
 
-    private int dp(int amount) { return Math.round(getResources().getDisplayMetrics().density*amount); }
-
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -48,38 +46,21 @@ public final class PhotoActivity extends Activity {
         }
         camera="camera".equals(action);
         if (state!=null) stage=state.getInt("stage");
-        setTitle(camera ? "Take photo for Mac" : "Share recent photos?");
-        LinearLayout panel=new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(20),dp(14),dp(20),dp(12));
-        TextView description=new TextView(this);
-        String explanation=camera ?
-                "Open the camera and confirm a photo to send its original file to your paired Mac. Galaxy Link keeps only a temporary copy." :
-                "Your paired Mac can preview and save up to 12 recent photos that Galaxy Link can access. Access on your Mac ends in five minutes or when the connection changes.";
-        description.setText(explanation+"\n\nOriginal files may include location and other metadata.\n"+Link.status());
-        description.setTextSize(16);
-        description.setPadding(0,0,0,dp(12));
-        panel.addView(description);
-        allow=button(panel,camera?"Open camera":"Share photos");
-        allow.setOnClickListener(v->approve(false));
+        Lime ui = new Lime(this);
+        LinearLayout panel = ui.panel(camera ? "Take a photo for Mac" : "Share recent photos");
+        String explanation = camera
+                ? "Confirm a photo in Camera to send the original to your Mac. Galaxy Link only keeps a temporary copy."
+                : "Your Mac can preview and save up to 12 recent photos you allow. Access ends after five minutes or when the connection changes.";
+        ui.append(panel,ui.text(explanation,16,ui.fg2,400),16);
+        ui.append(panel,ui.text("Originals may include location and other metadata.",14,ui.fg2,400),12);
+        ui.append(panel,ui.text(Link.status(),14,ui.fg3,500),12);
+        allow = ui.append(panel,ui.button(camera ? "Open camera" : "Share photos",true,v -> approve(false)),24);
         if (!camera && partial(this)) {
-            reselect=button(panel,"Change selected photos");
-            reselect.setOnClickListener(v->approve(true));
+            reselect = ui.append(panel,ui.button("Change selected photos",false,v -> approve(true)),8);
         }
-        button(panel,"Cancel").setOnClickListener(v->finish());
-        ScrollView scroll=new ScrollView(this);
-        scroll.addView(panel);
-        setContentView(scroll);
+        ui.append(panel,ui.button("Cancel",false,v -> finish()),8);
+        ui.show(getWindow(),panel);
         ready(stage==0);
-        getWindow().setLayout(Math.min(dp(400),(int)(getResources().getDisplayMetrics().widthPixels*0.92)),-2);
-    }
-
-    private Button button(LinearLayout panel, String label) {
-        Button button=new Button(this);
-        button.setText(label);
-        button.setFilterTouchesWhenObscured(true);
-        panel.addView(button,-1,-2);
-        return button;
     }
 
     private void ready(boolean enabled) {

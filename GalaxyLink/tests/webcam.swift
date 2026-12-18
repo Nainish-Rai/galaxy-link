@@ -1,5 +1,22 @@
 import AppKit
 
+// Exercise the real panel without bringing a window to the foreground.
+private extension GalaxyWebcam {
+    func preparePreviewCheck() {
+        window = makePreview()
+        window!.setContentSize(window!.contentMinSize)
+        precondition(stopButton?.title == "Cancel request" && instructionTitle?.isHidden == false)
+    }
+
+    func checkLivePreview() {
+        let panel = window!
+        panel.contentView!.layoutSubtreeIfNeeded()
+        precondition(!panel.isVisible && panel.contentView!.bounds.size == panel.contentMinSize)
+        precondition(stopButton?.title == "Stop webcam" && instructionTitle?.isHidden == true)
+        precondition(image?.image != nil)
+    }
+}
+
 // The physical camera, app permissions, extension and user session are untouched.
 final class CameraBridge {
     static let shared = CameraBridge()
@@ -26,6 +43,8 @@ final class CameraBridge {
         }
     }
     static func main() throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
         let camera = GalaxyWebcam(), sink = CameraBridge.shared
         var sent = [[String:Any]]()
         camera.transmit = { sent.append($0); return true }
@@ -43,6 +62,7 @@ final class CameraBridge {
         precondition(sent.isEmpty)
         camera.configure(enabled: true,medium: "wifi")
         precondition(camera.request() && !camera.request())
+        camera.preparePreviewCheck()
         let id = sent[0]["id"] as! String
         precondition(sent[0]["seq"] as? Int == 0 && sent[0]["action"] as? String == "start")
         func live(_ id: String) {
@@ -72,6 +92,7 @@ final class CameraBridge {
         frame(id,portrait,2)
         wait { sink.published.count == 2 }
         precondition(sink.published.last == portrait)
+        camera.checkLivePreview()
         frame(id,jpeg,3)
         camera.stop()
         precondition(sent.last?["action"] as? String == "stop" && sent.last?["seq"] as? Int == 0)

@@ -189,6 +189,137 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     var syncText: Bool { prefs.bool(forKey: "SyncText") }
     var syncAlerts: Bool { prefs.bool(forKey: "SyncAlerts") }
 
+    private let overview = LinkPanel()
+    private let popover = NSPopover()
+    private var ringChoice: PhoneControls.Choice?
+    private var panelRequest: PanelAction?
+    private var trackingMenu = false
+
+    private func bindPanel() {
+        popover.behavior = .transient
+        popover.animates = false
+        popover.contentViewController = overview
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(clicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        overview.performAction = { [weak self] action in self?.choose(action) }
+        overview.resized = { [weak self] size in self?.popover.contentSize = size }
+    }
+
+    @objc private func clicked(_ sender: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
+            choose(.all)
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            refreshAuthorization()
+            panelRequest = nil
+            overview.start(with: panelState())
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+    }
+
+    private func panelState() -> PanelState {
+        var s = PanelState()
+        s.connected = connected
+        s.nearby = nearby
+        s.route = medium == "mobile" ? "Mobile data" : routeName
+        s.issue = lastError
+        s.battery = battery
+        s.canSend = connected && drop.available
+        let camera = photos.status, video = webcam.status, web = handoff.status
+        s.canBrowse = camera["photosEnabled"] as? Bool == true
+        s.photoPending = camera["photoPending"] as? Bool == true
+        s.webcam = video["webcamReady"] as? Bool == true
+        s.preview = video["webcamRequested"] as? Bool == true || video["webcamLive"] as? Bool == true
+        s.handoff = web["handoffEnabled"] as? Bool == true
+        s.incomingPage = web["webpagePending"] as? Bool == true
+        let phone = controls.status
+        s.ringing = phone["ringing"] as? Bool == true
+        ringChoice = connected ? controls.choice(s.ringing ? .stopRing : .ring) : nil
+        s.canRing = ringChoice != nil
+        switch panelRequest {
+        case .find, .silence: s.notice = controls.feedback
+        case .camera: s.notice = photos.feedback
+        case .hotspot: s.notice = hotspot.feedback
+        default: break
+        }
+        s.media = phone["mediaActive"] as? Bool == true
+        s.call = phone["callState"] as? String != "idle" || (handsFree.connected && handsFree.callState != "idle")
+        s.transfer = drop.status["dropSending"] as? Bool == true || drop.status["dropReceiving"] as? Bool == true
+        s.clipboard = history.status["smartClipboard"] as? Bool == true
+        s.syncText = syncText
+        s.syncAlerts = syncAlerts
+        s.bluetooth = bluetoothEnabled
+        s.mobile = mobileEnabled
+        s.hotspot = hotspot.status["hotspotEnabled"] as? Bool == true && hotspot.status["hotspotWaiting"] as? Bool != true
+        s.testing = probe == "Checking…"
+        s.testResult = probe
+        return s
+    }
+
+    private func choose(_ action: PanelAction) {
+        // These settings take effect immediately. Other actions open a panel,
+        // menu, or confirmation so release the transient popover first.
+        switch action {
+        case .syncText: toggleText(); return
+        case .syncAlerts: toggleAlerts(); return
+        case .bluetooth: toggleBluetooth(); return
+        case .mobile: toggleMobile(); return
+        case .test: testLink(); return
+        case .find, .silence:
+            guard let choice = ringChoice, choice.action == (action == .find ? .ring : .stopRing) else { return }
+            panelRequest = action
+            controls.perform(choice)
+            return
+        case .camera:
+            panelRequest = action
+            _ = photos.takePhoto()
+            return
+        case .hotspot: panelRequest = action; hotspot.request(); return
+        default: break
+        }
+        popover.performClose(nil)
+        let options = NSMenu()
+        options.autoenablesItems = false
+        switch action {
+        case .send: drop.chooseFiles(); return
+        case .photos: photos.browse(); return
+        case .viewCamera: webcam.showPreview(); return
+        case .history: history.openBrowser(); return
+        case .enableHistory:
+            if history.status["smartClipboard"] as? Bool != true { history.toggleHistory() }
+            return
+        case .automations:
+            callPause.appendMenu(to: options)
+            proximity.appendMenu(to: options)
+            noticeSync.appendMenu(to: options)
+        case .call, .media, .calls:
+            if connected { controls.appendMenu(to: options) }
+            handsFree.appendMenu(to: options)
+        case .handoff:
+            if handoff.status["handoffEnabled"] as? Bool == true { handoff.menuNeedsUpdate(options) }
+            else { handoff.appendMenu(to: options) }
+        case .transfer: drop.appendMenu(to: options)
+        case .photoRequest: photos.appendMenu(to: options)
+        case .all, .connection:
+            rebuildMenu()
+            present(menu)
+            return
+        default: return
+        }
+        if !options.items.isEmpty { present(options) }
+    }
+
+    private func present(_ options: NSMenu) {
+        guard let button = item.button else { return }
+        options.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
         prefs.register(defaults: ["SyncText": true, "SyncAlerts": true, "UseBluetooth": true, "MobileFallback": true])
@@ -196,7 +327,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         menu.autoenablesItems = false
         menu.delegate = self
-        item.menu = menu
+        bindPanel()
         let transmit: ([String: Any]) -> Bool = { [weak self] frame in
             guard let self, self.connected, !self.quitting else { return false }
             return self.transport?.send(frame) == true
@@ -280,6 +411,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     }
 
     @objc private func willSleep() {
+        popover.performClose(nil)
         sleeping = true
         proximity.reset()
         webcam.clear()
@@ -292,6 +424,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        popover.performClose(nil)
         quitting = true
         NSApp.servicesProvider = nil
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -772,10 +905,14 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         item.button?.image = icon
         item.button?.toolTip = connected ? "Galaxy Link · Connected over \(routeName)" : "Galaxy Link · Waiting for phone"
         save()
-        if menu.numberOfItems > 0 { rebuildMenu() }
+        if popover.isShown { overview.refresh(panelState()) }
+        if trackingMenu { rebuildMenu() }
     }
 
+    func menuDidClose(_ menu: NSMenu) { trackingMenu = false }
+
     func menuWillOpen(_ menu: NSMenu) {
+        trackingMenu = true
         rebuildMenu()
         refreshAuthorization()
     }

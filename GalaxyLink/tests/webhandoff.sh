@@ -23,7 +23,7 @@ class Link {
 }
 JAVA
 src=android/src/local/galaxylink
-javac --release 8 -encoding UTF-8 -cp "$platform" -d "$out/sdk" "$out/Stubs.java" "$src"/Handoff*.java
+javac --release 8 -encoding UTF-8 -cp "$platform" -d "$out/sdk" "$out/Stubs.java" "$src"/Lime.java "$src"/Handoff*.java
 javac --release 8 -encoding UTF-8 -d "$out/host" "$src/HandoffLink.java" tests/webhandoff.java
 java -cp "$out/host" local.galaxylink.WebHandoffTests
 swiftc -warnings-as-errors mac/WebHandoff.swift tests/webhandoffChecks.swift -o "$out/check"

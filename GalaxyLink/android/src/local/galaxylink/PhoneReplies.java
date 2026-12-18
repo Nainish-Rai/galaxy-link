@@ -64,7 +64,7 @@ final class PhoneReplies {
                     target.route = session;
                 }
             }
-        } catch (RuntimeException unavailable) { /* Old route tokens stay unusable. */ }
+        } catch (RuntimeException unavailable) { Bridge.retrySnapshot(c, "replyRefresh"); }
     }
 
     static void remove(String notice) { offers.remove(notice); }

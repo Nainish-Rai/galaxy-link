@@ -11,12 +11,12 @@ stage=$(mktemp -d "$PWD/build/mac.XXXXXX")
 bundle="$stage/assembled.bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp mac/Info.plist "$bundle/Contents/"
-cp brand/GalaxyLink.icns brand/GalaxyLinkTemplate.pdf "$bundle/Contents/Resources/"
+cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt brand/GalaxyLink.icns brand/GalaxyLinkTemplate.pdf "$bundle/Contents/Resources/"
 (cd transport && go test ./... && go build -trimpath -o "$bundle/Contents/MacOS/transport" .)
 (cd direct && go test ./... && go build -trimpath -ldflags="-s -w" -o "$bundle/Contents/MacOS/galaxyp2p" .)
 codesign -s - --force "$bundle/Contents/MacOS/galaxyp2p"
 cp mac/Agent.swift "$stage/main.swift"
-swiftc -O -warnings-as-errors "$stage/main.swift" mac/BlePeripheral.swift mac/ClipboardImage.swift \
+swiftc -O -warnings-as-errors "$stage/main.swift" mac/Lime.swift mac/LinkPanel.swift mac/BlePeripheral.swift mac/ClipboardImage.swift \
     mac/PhoneControls.swift mac/HandsFree.swift mac/UniversalDrop.swift mac/NotificationReplies.swift \
     mac/WebHandoff.swift mac/FinderService.swift mac/GalaxyPhotos.swift mac/GalaxyHotspot.swift \
     mac/CameraBridge.swift mac/GalaxyWebcam.swift mac/NotificationSync.swift mac/SmartClipboard.swift \

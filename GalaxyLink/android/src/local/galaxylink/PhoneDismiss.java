@@ -97,7 +97,7 @@ final class PhoneDismiss {
                     target.token = next;
                 }
             }
-        } catch (RuntimeException unavailable) { /* Old capabilities remain invalid. */ }
+        } catch (RuntimeException unavailable) { Bridge.retrySnapshot(c, "dismissRefresh"); }
     }
 
     private static boolean uuid(Object field) {

@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
@@ -19,7 +18,7 @@ public final class DropShare extends Activity {
     private static final int SELECT = 12;
     private static final ExecutorService LOOKUP = new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(1), r -> new Thread(r,"GalaxyLink-FileInfo"));
-    private boolean document;
+    private boolean document, resumed;
     private TextView detail, nameLabel;
     private Button submit, cancel;
     private Uri uri;
@@ -58,8 +57,6 @@ public final class DropShare extends Activity {
         } catch (RuntimeException malformed) { return null; }
     }
 
-    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
-
     @SuppressWarnings("deprecation")
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -85,43 +82,20 @@ public final class DropShare extends Activity {
     }
 
     private void buildView() {
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22),dp(20),dp(22),dp(12));
-        TextView title = new TextView(this);
-        title.setText(document ? "Continue on Mac" : "Drop to Mac");
-        title.setTextSize(21);
-        title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        panel.addView(title);
-        nameLabel = new TextView(this);
-        nameLabel.setTextSize(16);
-        nameLabel.setPadding(0,dp(16),0,0);
-        panel.addView(nameLabel);
-        detail = new TextView(this);
-        detail.setText("Checking file…");
-        detail.setTextSize(15);
-        detail.setPadding(0,dp(8),0,dp(14));
-        panel.addView(detail);
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setGravity(Gravity.END);
-        cancel = new Button(this);
-        cancel.setText(android.R.string.cancel);
-        cancel.setOnClickListener(v -> {
+        Lime ui = new Lime(this);
+        LinearLayout panel = ui.panel(document ? "Continue on Mac" : "Drop to Mac");
+        nameLabel = ui.append(panel,ui.fileLabel(),16);
+        nameLabel.setVisibility(View.GONE);
+        detail = ui.append(panel,ui.text("Checking file…",16,ui.fg2,400),16);
+        detail.setFontFeatureSettings("tnum");
+        detail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        submit = ui.append(panel,ui.button("Send file",true,v -> send()),24);
+        submit.setEnabled(false);
+        cancel = ui.append(panel,ui.button("Cancel",false,v -> {
             if (active != null) UniversalDrop.cancelSend(active);
             finish();
-        });
-        buttons.addView(cancel);
-        submit = new Button(this);
-        submit.setText("Send");
-        submit.setEnabled(false);
-        submit.setFilterTouchesWhenObscured(true);
-        submit.setOnClickListener(v -> send());
-        buttons.addView(submit);
-        panel.addView(buttons,-1,-2);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(panel);
-        setContentView(scroll);
-        getWindow().setLayout(Math.min(dp(380),(int)(getResources().getDisplayMetrics().widthPixels*0.92)),-2);
+        }),8);
+        ui.show(getWindow(),panel);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -154,6 +128,7 @@ public final class DropShare extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 name = filename;
                 size = (int)count;
+                nameLabel.setVisibility(View.VISIBLE);
                 nameLabel.setText(name + (size < 0 ? "" : "\n" + android.text.format.Formatter.formatFileSize(this,size)));
                 refresh();
             });
@@ -165,24 +140,36 @@ public final class DropShare extends Activity {
         detail.removeCallbacks(tick);
         detail.setText(message);
         submit.setVisibility(View.GONE);
-        cancel.setText(android.R.string.ok);
+        cancel.setText("Close");
     }
 
     private void refresh() {
         detail.removeCallbacks(tick);
-        if (isFinishing() || isDestroyed()) return;
+        if (!resumed || isFinishing() || isDestroyed()) return;
         if (active != null) {
             if (!UniversalDrop.sending(active)) { finish(); return; }
             submit.setVisibility(View.GONE);
-            detail.setText(UniversalDrop.status());
+            Lime.message(detail,UniversalDrop.status());
         } else if (name != null) {
             boolean ready = UniversalDrop.available(this,document) && !UniversalDrop.sending();
             submit.setEnabled(ready && Bridge.unlocked(this));
-            detail.setText(!UniversalDrop.enabled(this,document) ? "Check sharing settings in Galaxy Link." :
+            Lime.message(detail,!UniversalDrop.enabled(this,document) ? "Check sharing settings in Galaxy Link." :
                     !ready ? "Waiting for Universal Drop on your Mac…" :
-                    "Send a copy of the original file, including metadata, to your paired Mac?\n" + Link.status());
+                    "Your Mac will receive the original file, including metadata.\n\n" + Link.status());
         } else return;
         detail.postDelayed(tick,500);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (active != null || submit.getVisibility() == View.VISIBLE) refresh();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        detail.removeCallbacks(tick);
+        super.onPause();
     }
 
     private void send() {

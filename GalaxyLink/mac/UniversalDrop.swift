@@ -712,8 +712,9 @@ extension UniversalDrop {
         button.addSubview(target)
     }
 
-    @objc private func pick(_ item: NSMenuItem) {
-        let document = item.tag == 1
+    @objc private func pick(_ item: NSMenuItem) { chooseFiles(document: item.tag == 1) }
+
+    func chooseFiles(document: Bool = false) {
         guard available, !document || documentsEnabled else { return }
         let picker = NSOpenPanel()
         picker.canChooseDirectories = false

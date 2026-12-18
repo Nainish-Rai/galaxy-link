@@ -13,11 +13,14 @@ private extension ClipboardBrowser {
             precondition(table.view(atColumn: 0, row: row, makeIfNecessary: true) != nil)
         }
         view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        view.layoutSubtreeIfNeeded()
-        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        try bitmap.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("picker.png"))
+        for dark in [false, true] {
+            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            view.layoutSubtreeIfNeeded()
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let name = dark ? "picker-dark.png" : "picker.png"
+            try bitmap.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(name))
+        }
         precondition(control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
         precondition(table.selectedRow == 1)
         search.stringValue = "Meeting"
@@ -29,6 +32,10 @@ private extension ClipboardBrowser {
         search.stringValue = "missing"
         reload()
         precondition(!empty.isHidden && !copy.isEnabled && table.numberOfRows == 0)
+        precondition(!reset.isHidden && copy.isHidden)
+        clearSearch()
+        precondition(table.numberOfRows == 3 && table.selectedRow == 0)
+        precondition(reset.isHidden && copy.isEnabled && !copy.isHidden)
         close()
     }
 }

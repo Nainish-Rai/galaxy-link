@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
 import android.webkit.MimeTypeMap;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 import java.io.*;
 import java.util.*;
@@ -329,16 +330,20 @@ final class UniversalDrop {
         }
         Received file = latest;
         if (!Bridge.unlocked(activity)) return;
-        AlertDialog prompt = new AlertDialog.Builder(activity)
-                .setTitle(file.document ? "Document from Mac" : "File from Mac")
-                .setMessage(file.name)
-                .setNegativeButton(android.R.string.cancel,null)
-                .setPositiveButton(file.type == null ? "Show Downloads" : "Open with…",
-                        (dialog,which)->openReceived(activity,file)).create();
+        Dialog prompt = new Dialog(activity,android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
         prompt.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        Lime ui = new Lime(activity);
+        LinearLayout panel = ui.panel(file.document ? "Document from Mac" : "File from Mac");
+        ui.append(panel,ui.fileLabel(),16).setText(file.name);
+        ui.append(panel,ui.button(file.type == null ? "Show downloads" : "Open with…",true,v -> {
+            prompt.dismiss();
+            openReceived(activity,file);
+        }),24);
+        ui.append(panel,ui.button("Cancel",false,v -> prompt.dismiss()),8);
+        ui.show(prompt.getWindow(),panel);
         prompt.show();
-        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
+
     private static void openReceived(Activity activity, Received file) {
         if (!Bridge.unlocked(activity)) return;
         if (file != latest) {

@@ -31,7 +31,7 @@ final class GalaxyHotspot: NSObject {
     private var enabled = false
     private var requestID: String?
     private var acknowledged = false
-    private var feedback = ""
+    private(set) var feedback = ""
     private var timer: DispatchWorkItem?
     private let key = "OfferHotspotWhenOffline"
     private var offersEnabled: Bool {

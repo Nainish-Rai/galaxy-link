@@ -2,7 +2,6 @@ package local.galaxylink;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.*;
@@ -15,7 +14,7 @@ public final class HandoffPage extends HandoffDialog {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         id = getIntent().getStringExtra("id");
-        showPage(Handoff.page(this,id), "Continue from Mac", "Open", "Dismiss",
+        showPage(Handoff.page(this,id), "Continue from Mac", "Open webpage", "Dismiss",
                 "This webpage expired. Send it again from your Mac.");
     }
 
@@ -39,55 +38,24 @@ public final class HandoffPage extends HandoffDialog {
 
 /** Always show the complete address and a separate origin before enabling an action. */
 abstract class HandoffDialog extends Activity {
-    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
     abstract void confirm(HandoffLink shown);
     void dismiss() { finish(); }
 
     final void showPage(HandoffLink page, String title, String action, String cancel, String error) {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(20),dp(18),dp(20),dp(12));
-        TextView heading = new TextView(this);
-        heading.setText(title);
-        heading.setTextSize(21);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        panel.addView(heading);
-        TextView origin = new TextView(this);
-        origin.setText(page == null ? error : page.origin);
-        origin.setTextDirection(View.TEXT_DIRECTION_LTR);
-        origin.setTextSize(16);
-        origin.setPadding(0,dp(14),0,dp(10));
-        panel.addView(origin);
-        if (page != null) {
-            TextView url = new TextView(this);
-            url.setText(page.url);
-            url.setTextSize(14);
-            url.setTextDirection(View.TEXT_DIRECTION_LTR);
-            url.setPadding(0,0,0,dp(10));
-            panel.addView(url);
-        }
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END);
-        Button close = new Button(this);
-        close.setText(page == null ? "OK" : cancel);
-        close.setOnClickListener(v -> dismiss());
-        actions.addView(close);
-        if (page != null) {
-            Button submit = new Button(this);
-            submit.setText(action);
-            submit.setFilterTouchesWhenObscured(true);
-            submit.setOnClickListener(v -> {
+        Lime ui = new Lime(this);
+        LinearLayout panel;
+        if (page == null) {
+            panel = ui.panel(title);
+            ui.append(panel,ui.text(error,16,ui.dangerText,500),16);
+            ui.append(panel,ui.button("Close",false,v -> dismiss()),24);
+        } else {
+            panel = ui.linkReview(title,page.origin,page.url,action,cancel,v -> {
                 if (!hasWindowFocus() || !Bridge.unlocked(this)) return;
-                submit.setEnabled(false);
+                v.setEnabled(false);
                 confirm(page);
-            });
-            actions.addView(submit);
+            },v -> dismiss());
         }
-        panel.addView(actions,-1,-2);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(panel);
-        setContentView(scroll);
-        getWindow().setLayout(Math.min(dp(400),(int)(getResources().getDisplayMetrics().widthPixels*0.92)),-2);
+        ui.show(getWindow(),panel);
     }
 }

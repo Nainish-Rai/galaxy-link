@@ -2,15 +2,11 @@ package local.galaxylink;
 
 import android.app.*;
 import android.content.*;
-import android.os.*;
 import android.service.notification.*;
 import java.util.*;
 
 public final class Alerts extends NotificationListenerService {
-    private final Handler timer=new Handler(Looper.getMainLooper());
-    private final Runnable update=new Runnable() {
-        public void run() { Bridge.stateChanged(Alerts.this); timer.postDelayed(this,60000); }
-    };
+    private boolean bound;
     private static final class Mirror {
         final String hash;
         final long posted;
@@ -21,23 +17,25 @@ public final class Alerts extends NotificationListenerService {
         protected boolean removeEldestEntry(Map.Entry<String,Mirror> e) { return size()>256; }
     };
     public void onListenerConnected() {
+        if (bound) return;
+        bound=true;
         Bridge.listening=true;
         PhoneReplies.start(this);
         PhoneDismiss.start(this);
         Bridge.start(this);
+        Bridge.listenerChanged(this);
         PhoneMedia.start(this);
         PhoneCalls.start(this);
-        timer.removeCallbacks(update);
-        update.run();
     }
     public void onListenerDisconnected() {
-        timer.removeCallbacks(update);
+        if (!bound) return;
+        bound=false;
         Bridge.listening=false;
         PhoneReplies.stop(this);
         PhoneDismiss.stop(this);
+        Bridge.listenerChanged(this);
         PhoneMedia.stop();
         PhoneCalls.stop();
-        Bridge.stateChanged(this);
         sent.clear();
     }
     public void onDestroy() { onListenerDisconnected(); super.onDestroy(); }
