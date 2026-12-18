@@ -1,0 +1,55 @@
+#!/bin/bash
+# Run the same selection logic as Android, including reordered callbacks on all three sockets.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+out=$(mktemp -d "$PWD/build/routing.XXXXXX")
+export PATH="/opt/homebrew/opt/openjdk@17/bin:$PATH"
+cat > "$out/Link.java" <<'JAVA'
+import java.util.concurrent.ArrayBlockingQueue;
+class Link {
+    static Link active = new Link();
+    private volatile Channel selected;
+JAVA
+sed -n '/private volatile boolean hadWiFi;/,/^    private void session(/p' android/src/local/galaxylink/Link.java | sed '/MAIN.post/d; /private void session(/d' >> "$out/Link.java"
+cat >> "$out/Link.java" <<'JAVA'
+    public static void main(String[] args) {
+        Channel wifi=new Channel(Medium.WIFI), ble=new Channel(Medium.BLE), replacement=new Channel(Medium.BLE);
+        active.route(wifi,true);
+        active.route(ble,true);
+        active.route(ble,false);
+        if(active.selected!=wifi) throw new AssertionError("Late standby message lost Wi-Fi");
+        active.route(ble,true);
+        active.route(wifi,false);
+        if(active.selected!=ble) throw new AssertionError("Bluetooth must take over");
+        active.route(replacement,true);
+        active.route(ble,false);
+        if(active.selected!=replacement) throw new AssertionError("Old disconnect dropped current session");
+        active.route(wifi,true);
+        if(active.selected!=wifi) throw new AssertionError("Restored Wi-Fi must take over");
+        active.route(replacement,false);
+        active.route(wifi,false);
+        if(active.selected!=null) throw new AssertionError("Both offline");
+        Channel cellular = new Channel(Medium.MOBILE), cellular2 = new Channel(Medium.MOBILE);
+        active.route(cellular,true);
+        if(active.selected!=cellular) throw new AssertionError("Mobile data must work without local routes");
+        active.route(ble,true);
+        active.route(cellular,true);
+        if(active.selected!=ble) throw new AssertionError("Late mobile promotion displaced Bluetooth");
+        active.route(wifi,true);
+        active.route(ble,false);
+        active.route(cellular,false);
+        if(active.selected!=wifi) throw new AssertionError("Local precedence lost after mobile teardown");
+        active.route(cellular,true);
+        active.route(wifi,false);
+        if(active.selected!=cellular) throw new AssertionError("Mobile data must take over");
+        active.route(cellular2,true);
+        active.route(cellular,false);
+        if(active.selected!=cellular2) throw new AssertionError("Old mobile disconnect cleared new route");
+        active.route(cellular2,false);
+        if(active.selected!=null) throw new AssertionError("All routes offline");
+        System.out.println("Android selection and reordered route messages passed");
+    }
+}
+JAVA
+java "$out/Link.java"

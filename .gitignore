@@ -1,0 +1,19 @@
+# Local task notes, phone screenshots, hardware checks, and generated artifacts
+/.task/
+/GalaxyLink/build/
+.DS_Store
+*.apk
+*.aab
+*.app/
+*.bundle/
+*.dex
+*.key
+*.der
+*.p12
+*.pfx
+*.pem
+*.jks
+*.keystore
+*.pass
+.env
+.env.*

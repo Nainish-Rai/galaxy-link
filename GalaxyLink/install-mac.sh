@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+label=local.galaxylink.mac
+domain=gui/$(id -u)
+agent="$HOME/Library/LaunchAgents/$label.plist"
+app="$HOME/Applications/Galaxy Link.app"
+mkdir -p build "$HOME/Applications" "$HOME/Library/LaunchAgents"
+stage=$(mktemp -d "$PWD/build/mac.XXXXXX")
+# Keep older build copies out of Spotlight's app search.
+bundle="$stage/assembled.bundle"
+mkdir -p "$bundle/Contents/MacOS"
+cp mac/Info.plist "$bundle/Contents/"
+(cd transport && go test ./... && go build -trimpath -o "$bundle/Contents/MacOS/transport" .)
+(cd direct && go test ./... && go build -trimpath -ldflags="-s -w" -o "$bundle/Contents/MacOS/galaxyp2p" .)
+codesign -s - --force "$bundle/Contents/MacOS/galaxyp2p"
+cp mac/Agent.swift "$stage/main.swift"
+swiftc -O -warnings-as-errors "$stage/main.swift" mac/BlePeripheral.swift mac/ClipboardImage.swift mac/PhoneControls.swift mac/HandsFree.swift -framework IOBluetooth -o "$bundle/Contents/MacOS/GalaxyLink"
+codesign -s - --force "$bundle/Contents/MacOS/transport"
+codesign -s - --force "$bundle"
+codesign --verify --strict --deep --verbose=1 "$bundle"
+if [[ -e "$app" ]]; then
+  [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == "$label" ]]
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then launchctl bootout "$domain/$label"; fi
+  mv "$app" "$stage/previous.bundle"
+fi
+ditto "$bundle" "$app"
+cat > "$agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array><string>$app/Contents/MacOS/GalaxyLink</string></array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict></plist>
+PLIST
+plutil -lint "$agent"
+launchctl bootstrap "$domain" "$agent"

@@ -1,0 +1,17 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="copy_to_mac" android:icon="@drawable/shortcut_copy"
+        android:shortcutShortLabel="@string/shortcut_copy">
+        <intent android:action="local.galaxylink.COPY_TO_MAC"
+            android:targetPackage="local.galaxylink" android:targetClass="local.galaxylink.Send"/>
+    </shortcut>
+    <shortcut android:shortcutId="send_photo" android:icon="@drawable/shortcut_photo"
+        android:shortcutShortLabel="@string/shortcut_photo" android:shortcutLongLabel="@string/shortcut_photo_long">
+        <intent android:action="local.galaxylink.PICK_PHOTO"
+            android:targetPackage="local.galaxylink" android:targetClass="local.galaxylink.ShortcutAction"/>
+    </shortcut>
+    <shortcut android:shortcutId="mac_status" android:icon="@drawable/shortcut_status"
+        android:shortcutShortLabel="@string/shortcut_status">
+        <intent android:action="local.galaxylink.MAC_STATUS"
+            android:targetPackage="local.galaxylink" android:targetClass="local.galaxylink.ShortcutAction"/>
+    </shortcut>
+</shortcuts>

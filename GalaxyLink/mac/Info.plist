@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+ <key>CFBundleIdentifier</key><string>local.galaxylink.mac</string>
+ <key>CFBundleName</key><string>Galaxy Link</string>
+ <key>CFBundleDisplayName</key><string>Galaxy Link</string>
+ <key>CFBundleExecutable</key><string>GalaxyLink</string>
+ <key>CFBundlePackageType</key><string>APPL</string>
+ <key>CFBundleVersion</key><string>7</string>
+ <key>CFBundleShortVersionString</key><string>1.6</string>
+ <key>LSUIElement</key><true/>
+ <key>NSMicrophoneUsageDescription</key><string>Use your Mac microphone for calls when you choose hands-free audio for your paired Galaxy.</string>
+ <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to your nearby Galaxy for clipboard sync, notifications, phone controls and optional hands-free calls.</string>
+ <key>NSLocalNetworkUsageDescription</key><string>Connect to your paired Galaxy over Wi-Fi to sync clipboard text, phone images, and notifications.</string>
+ <key>NSBonjourServices</key><array><string>_galaxylink._tcp</string></array>
+</dict>
+</plist>

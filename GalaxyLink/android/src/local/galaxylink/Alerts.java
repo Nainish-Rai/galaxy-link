@@ -1,0 +1,71 @@
+package local.galaxylink;
+
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import android.service.notification.*;
+import java.util.*;
+
+public final class Alerts extends NotificationListenerService {
+    private final Handler timer=new Handler(Looper.getMainLooper());
+    private final Runnable update=new Runnable() {
+        public void run() { Bridge.stateChanged(Alerts.this); timer.postDelayed(this,60000); }
+    };
+    private final Map<String,String> sent=new LinkedHashMap<String,String>() {
+        protected boolean removeEldestEntry(Map.Entry<String,String> e) { return size()>256; }
+    };
+    public void onListenerConnected() {
+        Bridge.listening=true;
+        Bridge.start(this);
+        PhoneMedia.start(this);
+        PhoneCalls.start(this);
+        timer.removeCallbacks(update);
+        update.run();
+    }
+    public void onListenerDisconnected() {
+        timer.removeCallbacks(update);
+        Bridge.listening=false;
+        PhoneMedia.stop();
+        PhoneCalls.stop();
+        Bridge.stateChanged(this);
+        sent.clear();
+    }
+    public void onDestroy() { onListenerDisconnected(); super.onDestroy(); }
+    private static String clean(CharSequence s) {
+        if (s==null) return "";
+        return s.subSequence(0,Math.min(s.length(),240)).toString().trim();
+    }
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        PhoneCalls.posted(sbn);
+        if (Notification.CATEGORY_CALL.equals(sbn.getNotification().category)) {
+            if (sbn.getUser().equals(android.os.Process.myUserHandle()) &&
+                    (sbn.getNotification().flags & Notification.FLAG_GROUP_SUMMARY)==0)
+                PhoneFinder.stop(this);
+            return;
+        }
+        if (!Link.connected() || !Bridge.enabled(this,"sync") || !Bridge.enabled(this,"alerts") || !sbn.getUser().equals(android.os.Process.myUserHandle())) return;
+        Notification n=sbn.getNotification();
+        String pkg=sbn.getPackageName();
+        if (pkg.equals(getPackageName()) || pkg.equals("android") || pkg.equals("com.android.systemui") ||
+            pkg.matches("(?i).*(authenticator|password|bitwarden|banking|keepass|authy|wallet|otp).*") ||
+            n.visibility==Notification.VISIBILITY_SECRET || sbn.isOngoing() ||
+            (n.flags & (Notification.FLAG_GROUP_SUMMARY|Notification.FLAG_FOREGROUND_SERVICE))!=0 ||
+            n.extras==null || "transport".equals(n.category)) return;
+        String title=clean(n.extras.getCharSequence(Notification.EXTRA_TITLE));
+        String text=clean(n.extras.getCharSequence(Notification.EXTRA_TEXT));
+        if (title.isEmpty() && text.isEmpty()) return;
+        String app=pkg;
+        try { app=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString(); }
+        catch (Exception ignored) {}
+        String body=title+(title.isEmpty()||text.isEmpty()?"":" — ")+text;
+        if (!Bridge.enabled(this,"preview") || !Bridge.allowed(body)) body="New notification";
+        String id=Bridge.digest(sbn.getKey());
+        String hash=Bridge.digest(body);
+        if (!hash.equals(sent.get(id)) && Link.send(Bridge.message("notice","id",id,"title",app,"body",body))) sent.put(id,hash);
+    }
+    public void onNotificationRemoved(StatusBarNotification sbn) {
+        PhoneCalls.removed(sbn);
+        String id=Bridge.digest(sbn.getKey());
+        if (sent.remove(id)!=null && Link.connected()) Link.send(Bridge.message("remove","id",id));
+    }
+}
