@@ -33,11 +33,37 @@ Tap the icon normally to open all settings. These shortcuts leave the Side butto
 ## Everyday use
 
 - On the Mac, open the phone icon in the menu bar for connection status, battery, sync toggles and **Test Connection**. After quitting, open **Galaxy Link** in your home Applications folder to start it again.
-- On the Samsung, open **Galaxy Link** to pause the connection or disable clipboard sync, alerts or previews. Notification access allows Android to keep the connection running. Only new eligible alerts are forwarded. Dismissing an alert on the phone asks the Mac to clear the matching copy. Notification replies are unavailable.
+- On the Samsung, open **Galaxy Link** to pause the connection or disable clipboard sync, alerts or previews. Notification access allows Android to keep the connection running. Only new eligible alerts are forwarded. Dismissing an alert on the phone asks the Mac to clear the matching copy.
 - Copy plain text on your Mac, then paste on your phone. Existing clipboard contents are skipped when connecting. Only changes made while connected are eligible.
 - For automatic sending from the phone, enable **Settings → Accessibility → Installed apps → Galaxy Link copy detection**. It watches for common English copy actions and briefly opens a visible window for clipboard access. This can miss custom copy actions or other languages. It requests neither gesture control nor the screen hierarchy. If Samsung leaves the switch on but the helper shows “Set up copy detection” after an update, switch it off and on once.
 - For a reliable manual send, add **Copy to Mac** through the edit button in the phone’s Quick Settings panel, or use **Send copied text or image now** in Galaxy Link. This also works without enabling the optional accessibility service.
 - If sync stops, check Bluetooth and Nearby devices access, or connect the devices to the same private IPv4 subnet with local communication allowed. Check Galaxy Link’s local network and notification permissions on the Mac and notification access on Android. Samsung battery restrictions or deep sleep may interrupt the background connection. The helper retries automatically when connectivity returns.
+
+## Sharing in Galaxy Link 1.7
+
+Update both helpers. The phone’s **Sharing** section has separate switches for **Universal Drop**, **Handoff** and **Reply from Mac**. They start enabled. Both devices must be connected to send. An older peer can still use the earlier sync features.
+
+### Universal Drop
+
+- **Mac to Galaxy** — Drag up to 32 regular files from Finder onto the phone icon in the menu bar, or use **Send Files to Galaxy…**.
+- **Galaxy to Mac** — Choose **Share → Drop to Mac** for one file and confirm, or tap **Send a file to Mac** in Galaxy Link. In Gallery, **Drop to Mac** sends the original file with metadata. **Send to Mac** puts a re-encoded photo on the Mac clipboard.
+- **Receiving** — Each device saves files in **Downloads/Galaxy Link**. Allow Downloads access on the Mac if prompted. Choose **Show in Finder** or **View received file** to locate the last arrival. You can also browse Downloads directly. Transfers leave both clipboards alone.
+
+Files can be up to 256 MiB each. Use Wi-Fi for large files. Bluetooth is slower and mobile transfers count toward your data plan. The receiver checks the length and SHA-256 digest before publishing a file and preserves existing files of the same name. You can cancel from either helper. A route change interrupts active transfers and clears the queue. Check Downloads before resending if the final confirmation was lost.
+
+### Notification replies
+
+Enable **Show Phone Notifications** on the Mac and **Phone alerts on Mac**, **Show alert previews** and **Reply from Mac** on the Galaxy. For a supported new message, expand the Mac notification, choose **Reply**, type your response and press **Send**. The phone app handles delivery. A confirmation means Android accepted the reply action. Check the conversation on your phone if delivery is unclear. Galaxy Link never retries a reply automatically.
+
+Replies require Android 12 or later and one unambiguous, free-form reply action from the posting app. Hidden previews, protected actions and unsupported apps have no reply option. Each action is single-use and expires after ten minutes or if the phone notification changes or disappears. After a connection change the phone rechecks the original notification before renewing the action. The helpers keep the reply identifiers in memory and omit message contents from diagnostics.
+
+### Handoff
+
+- **Galaxy to Mac** — Share one HTTP or HTTPS page from your browser using **Continue on Mac**. Confirm the address. On the Mac click the notice or **Continue from Galaxy…** in the menu.
+- **Mac to Galaxy** — Drag a link onto the menu bar icon or choose **Web Handoff**. Send the current tab from a running Safari, Chrome, Brave or Microsoft Edge window, or choose **Enter Web Address…**. macOS may request Automation access for the selected browser. On the phone tap the notice or **Review webpage from Mac**.
+- **Documents** — Choose **Handoff Document…** on the Mac or **Continue a document on Mac** on the Galaxy. This sends a copy through Universal Drop. Choose **Open Document** or **Review document from Mac** for supported files. Other files are available in Downloads. Edits and cursor positions stay local.
+
+Each helper holds one pending webpage in memory for five minutes. Review the full address before sending or opening it, including any private query parameters. A confirmed transfer means the page is ready for review. Handoff never opens it automatically, polls your browser, or copies your history, cookies or login session. Webpages can travel offline over Bluetooth, though loading one may require internet access.
 
 ## Control your Galaxy from the Mac
 
@@ -84,7 +110,7 @@ Input files can be up to 32 MiB. Large copies are resized or compressed to fit a
 
 All three data routes use TLS 1.3 and verify the exact paired certificates. A separate system Bluetooth hands-free connection handles call audio and its own call controls. The Mac sends its Bluetooth adapter address only over the authenticated link so the phone can initiate pairing. The Mac stores a digest of the selected phone address for reconnection.
 
-Data controls are restricted to nine named actions. The phone checks the current session or ring, request ID, device time, user settings, and available actions before dispatch. Commands expire after ten seconds and are never retried automatically. Keep both clocks synchronized.
+Media, ring and call controls are restricted to nine named actions. The phone checks the current session or ring, request ID, device time, user settings, and available actions before dispatch. Commands expire after ten seconds and are never retried automatically. Sharing uses separate, validated messages over the same paired connection. Keep both clocks synchronized.
 
 For mobile setup, PeerJS Cloud (`0.peerjs.com`) exchanges authenticated WebRTC connection details, including opaque pair-specific IDs, public addresses and ports. Google STUN (`stun.l.google.com`) helps discover public network addresses. These services can observe connection metadata. The Mac can wait on PeerJS while local routes are unavailable. The signaling connection closes when the direct channel opens. Galaxy Link has no TURN server configured and rejects relayed connections. Clipboard text, images and notifications travel directly between the paired devices.
 
@@ -104,6 +130,12 @@ bash install-phone.sh
 bash install-mac.sh
 bash tests/filter.sh
 bash tests/route.sh
+bash tests/drop-mac.sh
+bash tests/drop-phone.sh
+bash tests/interop.sh
+bash tests/replies.sh
+bash tests/webhandoff.sh
+python3 tests/share-manifest.py
 bash tests/media.sh
 bash tests/finder.sh
 bash tests/calls.sh
@@ -111,11 +143,14 @@ bash tests/commands.sh
 bash tests/controls.sh
 bash tests/handsfree.sh
 PHONE_IMAGES=1 bash tests/image.sh
+PHONE_REPLIES=1 bash tests/replies.sh
 bash tests/share.sh
 python3 tests/shortcuts.py
 (cd transport && go test -race ./... && go vet ./...)
 (cd direct && go mod verify && go test -race ./... && go vet ./...)
 ```
+
+For a local build without installation, use `bash build-phone.sh` and `BUILD_ONLY=1 bash install-mac.sh`. The six sharing checks following `tests/route.sh` run without a connected phone. The interoperability test verifies the SHA-256 of a test-only Android JSON jar downloaded from Maven Central. For offline runs, set `ANDROID_JSON_JAR` to the path of that jar. The optional `PHONE_REPLIES=1` check runs on the connected Galaxy. It uses Android’s native reply format with a simulated notification and recipient. No messaging app is contacted.
 
 For an optional live signaling check, run `(cd direct && DISCOVERY_CHECK=1 go test -count=1 -run TestLiveSetup .)`. This exchanges a test offer through PeerJS with temporary identities. To verify an actual cellular path, use **Test Connection** in the Mac menu while it shows **Mobile data · Direct**. This sends a probe. With clipboard sync enabled over Wi-Fi or cellular, the phone also generates a test image. The Mac reads it back on a private test pasteboard and shows **Test image received**. Neither system clipboard is used for this check.
 

@@ -16,6 +16,7 @@ public final class Alerts extends NotificationListenerService {
     };
     public void onListenerConnected() {
         Bridge.listening=true;
+        PhoneReplies.start(this);
         Bridge.start(this);
         PhoneMedia.start(this);
         PhoneCalls.start(this);
@@ -25,6 +26,7 @@ public final class Alerts extends NotificationListenerService {
     public void onListenerDisconnected() {
         timer.removeCallbacks(update);
         Bridge.listening=false;
+        PhoneReplies.stop(this);
         PhoneMedia.stop();
         PhoneCalls.stop();
         Bridge.stateChanged(this);
@@ -35,37 +37,50 @@ public final class Alerts extends NotificationListenerService {
         if (s==null) return "";
         return s.subSequence(0,Math.min(s.length(),240)).toString().trim();
     }
+    static String preview(Context c, StatusBarNotification sbn) {
+        if (!android.os.Process.myUserHandle().equals(sbn.getUser())) return null;
+        Notification n=sbn.getNotification();
+        String pkg=sbn.getPackageName();
+        if (pkg.equals(c.getPackageName()) || pkg.equals("android") || pkg.equals("com.android.systemui") ||
+            pkg.matches("(?i).*(authenticator|password|bitwarden|banking|keepass|authy|wallet|otp).*") ||
+            n.visibility==Notification.VISIBILITY_SECRET || sbn.isOngoing() ||
+            (n.flags & (Notification.FLAG_GROUP_SUMMARY|Notification.FLAG_FOREGROUND_SERVICE))!=0 ||
+            n.extras==null || "transport".equals(n.category) || Notification.CATEGORY_CALL.equals(n.category)) return null;
+        String title=clean(n.extras.getCharSequence(Notification.EXTRA_TITLE));
+        String text=clean(n.extras.getCharSequence(Notification.EXTRA_TEXT));
+        if (title.isEmpty() && text.isEmpty()) return null;
+        String body=title+(title.isEmpty()||text.isEmpty()?"":" — ")+text;
+        return Bridge.enabled(c,"preview") && Bridge.allowed(body) ? body : "New notification";
+    }
     public void onNotificationPosted(StatusBarNotification sbn) {
         PhoneCalls.posted(sbn);
         if (Notification.CATEGORY_CALL.equals(sbn.getNotification().category)) {
             if (sbn.getUser().equals(android.os.Process.myUserHandle()) &&
                     (sbn.getNotification().flags & Notification.FLAG_GROUP_SUMMARY)==0)
                 PhoneFinder.stop(this);
-            return;
         }
-        if (!Link.connected() || !Bridge.enabled(this,"sync") || !Bridge.enabled(this,"alerts") || !sbn.getUser().equals(android.os.Process.myUserHandle())) return;
-        Notification n=sbn.getNotification();
+        if (!Link.connected() || !Bridge.enabled(this,"sync") || !Bridge.enabled(this,"alerts")) return;
+        String id=Bridge.digest(sbn.getKey());
+        String body=preview(this,sbn);
+        if (body==null) { retract(id); return; }
         String pkg=sbn.getPackageName();
-        if (pkg.equals(getPackageName()) || pkg.equals("android") || pkg.equals("com.android.systemui") ||
-            pkg.matches("(?i).*(authenticator|password|bitwarden|banking|keepass|authy|wallet|otp).*") ||
-            n.visibility==Notification.VISIBILITY_SECRET || sbn.isOngoing() ||
-            (n.flags & (Notification.FLAG_GROUP_SUMMARY|Notification.FLAG_FOREGROUND_SERVICE))!=0 ||
-            n.extras==null || "transport".equals(n.category)) return;
-        String title=clean(n.extras.getCharSequence(Notification.EXTRA_TITLE));
-        String text=clean(n.extras.getCharSequence(Notification.EXTRA_TEXT));
-        if (title.isEmpty() && text.isEmpty()) return;
         String app=pkg;
         try { app=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString(); }
         catch (Exception ignored) {}
-        String body=title+(title.isEmpty()||text.isEmpty()?"":" — ")+text;
-        if (!Bridge.enabled(this,"preview") || !Bridge.allowed(body)) body="New notification";
-        String id=Bridge.digest(sbn.getKey());
-        String hash=Bridge.digest(body);
-        if (!hash.equals(sent.get(id)) && Link.send(Bridge.message("notice","id",id,"title",app,"body",body))) sent.put(id,hash);
+        String token=PhoneReplies.offer(this,sbn,id,body);
+        String hash=Bridge.digest(body+"\n"+token);
+        if (hash.equals(sent.get(id))) return;
+        // JSONObject.put with null removes the key for ordinary notifications.
+        if (Link.send(Bridge.message("notice","id",id,"title",app,"body",body,"replyToken",token)))
+            sent.put(id,hash);
+        else PhoneReplies.remove(id);
     }
     public void onNotificationRemoved(StatusBarNotification sbn) {
         PhoneCalls.removed(sbn);
-        String id=Bridge.digest(sbn.getKey());
+        retract(Bridge.digest(sbn.getKey()));
+    }
+    private void retract(String id) {
+        PhoneReplies.remove(id);
         if (sent.remove(id)!=null && Link.connected()) Link.send(Bridge.message("remove","id",id));
     }
 }

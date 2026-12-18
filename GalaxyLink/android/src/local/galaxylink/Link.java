@@ -109,8 +109,14 @@ final class Link implements Runnable {
     }
 
     static boolean connected() {
+        return sessionKey()!=null;
+    }
+
+    // Identity only. Even a reconnect on the same medium gets a new channel.
+    static Object sessionKey() {
         Link link = active;
-        return link != null && link.selected != null;
+        Channel channel = link == null ? null : link.selected;
+        return channel == null ? null : channel.identity;
     }
 
     static String status() {
@@ -427,9 +433,31 @@ final class Link implements Runnable {
     private volatile boolean hadWiFi;
     private enum Medium { WIFI, BLE, MOBILE }
     private static final class Channel {
+        final Object identity = new Object();
         final Medium medium;
         final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(32);
+        boolean continuity;
+        String pairingAddress = "";
         Channel(Medium medium) { this.medium = medium; }
+
+        // Main thread only. Promotion can arrive before the old channel's
+        // demotion. Record the handshake on its own authenticated channel even
+        // if that channel cannot carry user messages yet.
+        void probe(Object supported, String address) {
+            if (supported != null) continuity = Boolean.TRUE.equals(supported);
+            if (address != null) pairingAddress = address;
+        }
+    }
+
+    static boolean supportsContinuity() {
+        Link link = active;
+        Channel channel = link == null ? null : link.selected;
+        return channel != null && channel.continuity;
+    }
+    static String pairingAddress() {
+        Link link = active;
+        Channel channel = link == null ? null : link.selected;
+        return channel == null ? "" : channel.pairingAddress;
     }
 
     // The sockets preserve order independently. A delayed demotion or disconnect
@@ -493,7 +521,12 @@ final class Link implements Runnable {
                             route(channel, message.getBoolean("active"));
                             break;
                         default:
-                            MAIN.post(() -> { if (active == this && selected == channel) Bridge.receive(app,message); });
+                            MAIN.post(() -> {
+                                if (active != this) return;
+                                if ("probe".equals(message.opt("kind")))
+                                    channel.probe(message.opt("continuity"),message.optString("pairingAddress",null));
+                                if (selected == channel) Bridge.receive(app,message);
+                            });
                     }
                 }
             } catch (org.json.JSONException e) { throw new IOException("Invalid frame"); }

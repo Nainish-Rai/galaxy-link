@@ -4,6 +4,8 @@ A personal Android and macOS companion for a Samsung Galaxy and a Mac. The Mac m
 
 - Sync new clipboard text in both directions, send pictures to the Mac clipboard, and forward selected phone alerts.
 - Use **Share → Send to Mac** in Gallery or the One UI shortcuts on the Galaxy Link icon.
+- Drag files onto the Mac menu bar icon or choose **Share → Drop to Mac** to transfer originals.
+- Reply to supported phone notifications on the Mac and continue a webpage or document on either device.
 - Control the active phone player and ring a misplaced phone from the Mac.
 - Manage calls and choose Mac or phone audio with a separately paired Bluetooth hands-free connection.
 

@@ -20,9 +20,15 @@ cat >> "$out/Link.java" <<'JAVA'
         active.route(ble,false);
         if(active.selected!=wifi) throw new AssertionError("Late standby message lost Wi-Fi");
         active.route(ble,true);
+        ble.probe(true,"test-address");
+        if(supportsContinuity()) throw new AssertionError("Standby negotiation leaked to Wi-Fi");
         active.route(wifi,false);
         if(active.selected!=ble) throw new AssertionError("Bluetooth must take over");
+        if(!supportsContinuity() || !"test-address".equals(pairingAddress()))
+            throw new AssertionError("Probe lost during promotion");
         active.route(replacement,true);
+        if(supportsContinuity() || !pairingAddress().isEmpty())
+            throw new AssertionError("Replacement inherited old handshake");
         active.route(ble,false);
         if(active.selected!=replacement) throw new AssertionError("Old disconnect dropped current session");
         active.route(wifi,true);

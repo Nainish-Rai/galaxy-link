@@ -197,6 +197,7 @@ func TestTransport(t *testing.T) {
 			var m struct {
 				Kind, Medium string
 				Nearby       bool
+				Replacement  bool
 				ID           string
 				Offset, Size int
 				Data         []byte
@@ -211,8 +212,18 @@ func TestTransport(t *testing.T) {
 					return
 				}
 			}
-			if m.Kind == "connected" {
-				kinds <- fmt.Sprintf("connected %s %t", m.Medium, m.Nearby)
+			if m.Kind == "dropChunk" {
+				if m.ID != id || m.Offset != 0 || !bytes.Equal(m.Data, bytes.Repeat([]byte{0xff}, len(m.Data))) {
+					kinds <- "corrupt drop chunk"
+					return
+				}
+				kinds <- fmt.Sprintf("dropChunk %d", len(m.Data))
+			} else if m.Kind == "connected" {
+				state := fmt.Sprintf("connected %s %t", m.Medium, m.Nearby)
+				if m.Replacement {
+					state += " replacement"
+				}
+				kinds <- state
 			} else {
 				kinds <- m.Kind
 			}
@@ -298,7 +309,7 @@ func TestTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expect("connected wifi false")
+	expect("connected wifi false replacement")
 	line(next, primary)
 	if _, err := client.Read(make([]byte, 256)); err != io.EOF {
 		t.Fatalf("replaced connection did not close: %v", err)
@@ -362,6 +373,8 @@ func TestTransport(t *testing.T) {
 	// A standby peer's chunk must never reach the parent. Its close event
 	// follows the chunk on the same TLS stream and confirms it was processed.
 	fmt.Fprintln(alone, chunk("image"))
+	fmt.Fprintln(alone, dropTestChunk(32))
+	fmt.Fprintln(alone, `{"kind":"handoff","id":"`+id+`","at":1,"url":"https://example.test/"}`)
 	for _, name := range []string{"media", "finder", "call", "controlResult"} {
 		fmt.Fprintf(alone, `{"kind":%q}`+"\n", name)
 	}
@@ -426,7 +439,36 @@ func TestTransport(t *testing.T) {
 		fmt.Fprintln(active, `{"kind":"controlResult","ok":true,"id":"C5900019-1DBF-40A3-B862-8BB288A1C1DC"}`)
 		expect("controlResult")
 	}
+	// Exercise actual authenticated routing with flat messages in both
+	// directions and the largest Android-escaped chunk for each route.
+	continuity := func(active *tls.Conn, size int) {
+		t.Helper()
+		data := dropTestChunk(size)
+		if size == maxBLEChunk {
+			fmt.Fprintln(parent, dropTestChunk(size+1))
+			fmt.Fprintln(active, dropTestChunk(size+1))
+		}
+		fmt.Fprintln(parent, data)
+		line(active, strings.ReplaceAll(data, `\/`, "/"))
+		fmt.Fprintln(active, data)
+		expect(fmt.Sprintf("dropChunk %d", size))
+		// The wrong-way copies of both reply frames must be discarded.
+		reply := `{"at":1,"id":"` + id + `","kind":"reply","text":"Test","token":"` + token + `"}`
+		replyResult := `{"id":"` + id + `","kind":"replyResult","ok":true,"reason":"sent"}`
+		fmt.Fprintln(parent, replyResult)
+		fmt.Fprintln(parent, reply)
+		line(active, reply)
+		fmt.Fprintln(active, reply)
+		fmt.Fprintln(active, replyResult)
+		expect("replyResult")
+		handoff := `{"at":1,"id":"` + id + `","kind":"handoff","url":"https://example.test/page"}`
+		fmt.Fprintln(active, handoff)
+		expect("handoff")
+		fmt.Fprintln(parent, handoff)
+		line(active, handoff)
+	}
 	issue(preferred, "mediaNext", "media")
+	continuity(preferred, maxDropChunk)
 
 	// Disable Wi-Fi only. Bluetooth stays ahead of mobile, then its loss
 	// promotes mobile with nearby=false. Verify both data directions.
@@ -437,12 +479,14 @@ func TestTransport(t *testing.T) {
 	fmt.Fprintln(parent, probe)
 	line(local, probe)
 	issue(local, "ring", "finder")
+	continuity(local, maxBLEChunk)
 	local.Close()
 	expect("connected mobile false")
 	line(fallback, primary)
 	fmt.Fprintln(parent, probe)
 	line(fallback, probe)
 	issue(fallback, "decline", "call")
+	continuity(fallback, maxDropChunk)
 	fmt.Fprintln(fallback, `{"kind":"mobile","enabled":false}`)
 	fmt.Fprintln(fallback, `{"kind":"wifi","enabled":true}`)
 	fmt.Fprintln(fallback, `{"kind":"notice"}`)

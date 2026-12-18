@@ -7,8 +7,10 @@
  <key>CFBundleDisplayName</key><string>Galaxy Link</string>
  <key>CFBundleExecutable</key><string>GalaxyLink</string>
  <key>CFBundlePackageType</key><string>APPL</string>
- <key>CFBundleVersion</key><string>7</string>
- <key>CFBundleShortVersionString</key><string>1.6</string>
+ <key>CFBundleVersion</key><string>8</string>
+ <key>CFBundleShortVersionString</key><string>1.7</string>
+ <key>NSAppleEventsUsageDescription</key><string>Share the current webpage with your Galaxy only when you choose Handoff.</string>
+ <key>NSDownloadsFolderUsageDescription</key><string>Save files sent from your paired Galaxy in Downloads/Galaxy Link.</string>
  <key>LSUIElement</key><true/>
  <key>NSMicrophoneUsageDescription</key><string>Use your Mac microphone for calls when you choose hands-free audio for your paired Galaxy.</string>
  <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to your nearby Galaxy for clipboard sync, notifications, phone controls and optional hands-free calls.</string>

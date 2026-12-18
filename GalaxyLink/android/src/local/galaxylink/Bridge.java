@@ -14,6 +14,7 @@ final class Bridge {
     static boolean listening, detecting;
     static String result = "";
     static String pairingAddress = "";
+    static volatile boolean continuity;
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("options", 0); }
     static boolean enabled(Context c, String key) { return prefs(c).getBoolean(key, true); }
     static boolean unlocked(Context c) {
@@ -31,11 +32,17 @@ final class Bridge {
         } catch (JSONException e) { throw new IllegalArgumentException(e); }
     }
     static void stateChanged(Context c) {
-        if (!Link.connected()) pairingAddress = "";
+        pairingAddress = Link.pairingAddress();
+        continuity = Link.supportsContinuity();
+        Handoff.stateChanged(c, continuity);
+        UniversalDrop.stateChanged(c);
         if (Link.connected()) Link.send(message("status",
             "battery", c.getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             "alerts", listening && enabled(c,"alerts"), "auto", detecting && enabled(c,"clip"),
-            "previews", enabled(c,"preview"), "clipboard", enabled(c,"clip")));
+            "previews", enabled(c,"preview"), "clipboard", enabled(c,"clip"),
+            "continuity", continuity, "replies", continuity && PhoneReplies.enabled(c),
+            "drop", continuity && enabled(c,"drop"), "handoff", continuity && enabled(c,"handoff")));
+        PhoneReplies.stateChanged(c);
         PhoneMedia.publish(c);
         PhoneFinder.publish(c);
         PhoneCalls.publish(c);
@@ -52,11 +59,19 @@ final class Bridge {
     static void receive(Context c, JSONObject msg) {
         if (!enabled(c,"sync")) return;
         switch (msg.optString("kind")) {
+            case "dropStart": case "dropChunk": case "dropEnd": case "dropAck": case "dropCancel":
+                if (continuity) UniversalDrop.receive(c,msg);
+                break;
+            case "handoff": case "handoffResult":
+                if (continuity) Handoff.receive(c,msg);
+                break;
+            case "reply":
+                if (continuity) PhoneReplies.receive(c,msg);
+                break;
             case "control":
                 PhoneCommands.receive(c,msg);
                 break;
             case "probe":
-                if (msg.has("pairingAddress")) pairingAddress = msg.optString("pairingAddress","");
                 Link.send(message("test"));
                 stateChanged(c);
                 if (msg.optBoolean("imageTest") && enabled(c,"clip")) ImageTransfer.test(c);

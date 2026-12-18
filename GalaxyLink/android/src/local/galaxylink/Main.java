@@ -13,9 +13,10 @@ import android.widget.*;
 
 public final class Main extends Activity {
     private final int blue=0xff1858cb, ink=0xff101c32, muted=0xff53637b;
-    private TextView connection, detail, proximity, mobile;
+    private TextView connection, detail, proximity, mobile, transfers;
     private Button permission, copy, test, allow, stopRing, allowStop, pair;
-    private Switch callActions;
+    private Button sendFile, sendDocument, cancelDrop, received, reviewPage;
+    private Switch callActions, replies;
     private LinearLayout panel;
     private ScrollView scroll;
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
@@ -100,6 +101,13 @@ public final class Main extends Activity {
         GradientDrawable box=new GradientDrawable(); box.setColor(Color.WHITE); box.setCornerRadius(dp(16)); connection.setBackground(box);
         proximity=text("",15,muted,12,true);
         proximity.setVisibility(Build.VERSION.SDK_INT >= 31 ? View.VISIBLE : View.GONE);
+        reviewPage=button("Review webpage from Mac",true,v->Handoff.review(this));
+        transfers=text("",14,muted,8,false);
+        cancelDrop=button("Cancel transfers",false,v->{ UniversalDrop.cancel(); render(); });
+        received=button("View received file",false,v->UniversalDrop.reveal(this,(String)v.getTag()));
+        sendFile=button("Send a file to Mac",true,v->UniversalDrop.pick(this,false));
+        sendDocument=button("Continue a document on Mac",false,v->UniversalDrop.pick(this,true));
+        text("Connection",20,ink,22,true);
         text("Wi-Fi first, then Bluetooth. When both are unavailable, Galaxy Link tries a direct mobile connection.",14,muted,6,false);
         option("sync","Connect automatically");
         if (Build.VERSION.SDK_INT >= 31) {
@@ -117,10 +125,17 @@ public final class Main extends Activity {
             mobile=text("",14,muted,0,false);
             text("PeerJS and Google STUN help find your Mac. Clipboard items and alerts travel directly between devices. Carrier data rates may apply.",13,muted,5,false);
         }
+        text("Sharing",20,ink,22,true);
+        option("drop","Universal Drop");
+        text("Share a file with Drop to Mac. Files from your Mac go to Downloads/Galaxy Link.",14,muted,4,false);
+        option("handoff","Handoff");
+        text("In your browser, choose Share → Continue on Mac. Documents use Universal Drop to send a copy.",14,muted,4,false);
         option("clip","Clipboard sync");
         text("Sync text both ways. In Gallery, use Share → Send to Mac to paste a photo on your Mac.",14,muted,4,false);
         option("alerts","Phone alerts on Mac");
         option("preview","Show alert previews");
+        replies=option("replies","Reply from Mac");
+        text("Replies need alerts and previews. Only supported conversations show a Reply action.",14,muted,4,false);
         permission=button("Allow notification access",true,v->settings(
             new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
             .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,new ComponentName(this,Alerts.class).flattenToString()),
@@ -131,7 +146,7 @@ public final class Main extends Activity {
         text("Control the current player. Turn off previews to hide the track and artist.",14,muted,4,false);
         option("find","Find My Phone");
         text("Ring for up to 30 seconds at your current alarm volume. Stop here or from the Mac.",14,muted,4,false);
-        allowStop=button("Allow a Stop button in notifications",false,v->{
+        allowStop=button("Allow file, Handoff and ring notifications",false,v->{
             if (Build.VERSION.SDK_INT>=33 && (!Bridge.prefs(this).getBoolean("askedStop",false)
                     || shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS))) {
                 Bridge.prefs(this).edit().putBoolean("askedStop",true).apply();
@@ -155,6 +170,20 @@ public final class Main extends Activity {
         Bridge.start(this);
         if (Bridge.enabled(this,"sync") && Bridge.enabled(this,"bluetooth")
             && !Bridge.prefs(this).getBoolean("askedBluetooth",false)) askBluetooth();
+        if (b==null) reviewTransfer(getIntent());
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        reviewTransfer(intent);
+    }
+    private void reviewTransfer(Intent intent) {
+        String action=intent.getAction(), prefix="local.galaxylink.FILE.";
+        if (action!=null && action.startsWith(prefix)) {
+            String id=action.substring(prefix.length());
+            if (DropProtocol.validID(id)) received.post(()->{
+                if (!isFinishing() && !isDestroyed()) UniversalDrop.reveal(this,id);
+            });
+        }
     }
     private static void label(TextView view,String value) {
         if (!value.contentEquals(view.getText())) view.setText(value);
@@ -166,7 +195,25 @@ public final class Main extends Activity {
             scroll.post(()->scroll.scrollTo(0,0));
         }
         stopRing.setVisibility(ring?View.VISIBLE:View.GONE);
-        allowStop.setVisibility(Bridge.enabled(this,"find") && !getSystemService(NotificationManager.class)
+        boolean drop=Bridge.enabled(this,"drop"), handoff=Bridge.enabled(this,"handoff");
+        boolean ready=Link.connected() && Bridge.continuity && Bridge.enabled(this,"sync");
+        boolean busy=UniversalDrop.busy();
+        String status=UniversalDrop.status();
+        if (!ready && (drop || handoff)) status=Link.connected()
+                ? "Waiting for Galaxy Link 1.7 or later on Mac" : "Connect to your Mac to share files or webpages.";
+        label(transfers,status);
+        transfers.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);
+        reviewPage.setVisibility(Handoff.pending() && handoff?View.VISIBLE:View.GONE);
+        cancelDrop.setVisibility(busy?View.VISIBLE:View.GONE);
+        received.setVisibility(UniversalDrop.hasReceived()?View.VISIBLE:View.GONE);
+        received.setTag(UniversalDrop.receivedID());
+        label(received,UniversalDrop.receivedDocument()?"Review document from Mac":"View received file");
+        sendFile.setVisibility(drop?View.VISIBLE:View.GONE);
+        sendFile.setEnabled(ready && !busy);
+        sendDocument.setVisibility(drop && handoff?View.VISIBLE:View.GONE);
+        sendDocument.setEnabled(ready && !busy);
+        replies.setEnabled(Bridge.listening && Bridge.enabled(this,"alerts") && Bridge.enabled(this,"preview"));
+        allowStop.setVisibility((drop || handoff || Bridge.enabled(this,"find")) && !getSystemService(NotificationManager.class)
                 .areNotificationsEnabled()?View.VISIBLE:View.GONE);
         callActions.setEnabled(Bridge.enabled(this,"calls"));
         boolean showPair=false;

@@ -15,10 +15,16 @@ cp mac/Info.plist "$bundle/Contents/"
 (cd direct && go test ./... && go build -trimpath -ldflags="-s -w" -o "$bundle/Contents/MacOS/galaxyp2p" .)
 codesign -s - --force "$bundle/Contents/MacOS/galaxyp2p"
 cp mac/Agent.swift "$stage/main.swift"
-swiftc -O -warnings-as-errors "$stage/main.swift" mac/BlePeripheral.swift mac/ClipboardImage.swift mac/PhoneControls.swift mac/HandsFree.swift -framework IOBluetooth -o "$bundle/Contents/MacOS/GalaxyLink"
+swiftc -O -warnings-as-errors "$stage/main.swift" mac/BlePeripheral.swift mac/ClipboardImage.swift \
+    mac/PhoneControls.swift mac/HandsFree.swift mac/UniversalDrop.swift mac/NotificationReplies.swift \
+    mac/WebHandoff.swift -framework IOBluetooth -o "$bundle/Contents/MacOS/GalaxyLink"
 codesign -s - --force "$bundle/Contents/MacOS/transport"
 codesign -s - --force "$bundle"
 codesign --verify --strict --deep --verbose=1 "$bundle"
+if [[ "${BUILD_ONLY:-0}" == 1 ]]; then
+  echo "$bundle"
+  exit 0
+fi
 if [[ -e "$app" ]]; then
   [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == "$label" ]]
   if launchctl print "$domain/$label" >/dev/null 2>&1; then launchctl bootout "$domain/$label"; fi
