@@ -133,16 +133,16 @@ func frame(line []byte, fromPhone bool) (kind string, data []byte) {
 			return "", nil
 		}
 	case "probe":
-		if fromPhone || raw["drop"] != nil || raw["replies"] != nil || raw["handoff"] != nil ||
-			!strictFields(line).capabilities("continuity") {
+		if fromPhone || !strictFields(line).validProbe() {
 			return "", nil
 		}
 	case "status":
-		if !fromPhone || !strictFields(line).capabilities("continuity", "drop", "replies", "handoff") {
+		if !fromPhone || !strictFields(line).validStatus() {
 			return "", nil
 		}
 	case "notice":
-		if !fromPhone || (raw["replyToken"] != nil && !strictFields(line).validNotice()) {
+		extended := raw["replyToken"] != nil || raw["dismissToken"] != nil || raw["family"] != nil
+		if !fromPhone || (extended && !strictFields(line).validNotice()) {
 			return "", nil
 		}
 	case "control":
@@ -330,6 +330,12 @@ func serve(listener, proxy, direct net.Listener, config *tls.Config, permit func
 					peers.drop(e.medium)
 				}
 			default:
+				// A handover can occur after a frame was queued. Check the
+				// active transport here so even a late webcam control or JPEG
+				// can never spill onto mobile data or Bluetooth.
+				if webcamMessage(e.kind) && peers.selected() != wifi {
+					continue
+				}
 				if e.kind == "dropChunk" && peers.selected() == bluetooth {
 					// The selected route is only known here, after the event
 					// enters the single writer. Enforce the BLE budget both ways.

@@ -16,6 +16,7 @@ public final class Main extends Activity {
     private TextView connection, detail, proximity, mobile, transfers;
     private Button permission, copy, test, allow, stopRing, allowStop, pair;
     private Button sendFile, sendDocument, cancelDrop, received, reviewPage;
+    private Button reviewPhoto, reviewWebcam, reviewHotspot;
     private Switch callActions, replies;
     private LinearLayout panel;
     private ScrollView scroll;
@@ -93,7 +94,12 @@ public final class Main extends Activity {
         panel=new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(24),dp(20),dp(24),dp(32)); scroll.addView(panel);
         setContentView(scroll);
-        text("Galaxy Link",32,ink,0,true);
+        TextView heading=text("Galaxy Link",32,ink,0,true);
+        android.graphics.drawable.Drawable logo=getDrawable(R.drawable.galaxy_logo);
+        logo.setBounds(0,0,dp(46),dp(46));
+        heading.setCompoundDrawables(logo,null,null,null);
+        heading.setCompoundDrawablePadding(dp(12));
+        heading.setGravity(Gravity.CENTER_VERTICAL);
         stopRing=button("Stop ringing",true,v->{ PhoneFinder.stop(this); render(); });
         stopRing.setVisibility(View.GONE);
         connection=text("",16,blue,14,true);
@@ -102,6 +108,9 @@ public final class Main extends Activity {
         proximity=text("",15,muted,12,true);
         proximity.setVisibility(Build.VERSION.SDK_INT >= 31 ? View.VISIBLE : View.GONE);
         reviewPage=button("Review webpage from Mac",true,v->Handoff.review(this));
+        reviewPhoto=button("Review photo request",true,v->PhonePhotos.review(this));
+        reviewWebcam=button("Review webcam request",true,v->PhoneWebcam.review(this));
+        reviewHotspot=button("Open Mobile Hotspot settings",true,v->PhoneHotspot.review(this));
         transfers=text("",14,muted,8,false);
         cancelDrop=button("Cancel transfers",false,v->{ UniversalDrop.cancel(); render(); });
         received=button("View received file",false,v->UniversalDrop.reveal(this,(String)v.getTag()));
@@ -125,17 +134,34 @@ public final class Main extends Activity {
             mobile=text("",14,muted,0,false);
             text("PeerJS and Google STUN help find your Mac. Clipboard items and alerts travel directly between devices. Carrier data rates may apply.",13,muted,5,false);
         }
+        option("hotspot","Hotspot requests from Mac");
+        text("Tap a request to open Mobile Hotspot settings. Only you can turn it on. Carrier charges may apply.",14,muted,4,false);
+        allowStop=button("Allow Galaxy Link notifications",false,v->{
+            if (Build.VERSION.SDK_INT>=33 && (!Bridge.prefs(this).getBoolean("askedStop",false)
+                    || shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS))) {
+                Bridge.prefs(this).edit().putBoolean("askedStop",true).apply();
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},9);
+            } else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));
+        });
         text("Sharing",20,ink,22,true);
         option("drop","Universal Drop");
         text("Share a file with Drop to Mac. Files from your Mac go to Downloads/Galaxy Link.",14,muted,4,false);
         option("handoff","Handoff");
         text("In your browser, choose Share → Continue on Mac. Documents use Universal Drop to send a copy.",14,muted,4,false);
+        option("photos","Camera and recent photos");
+        text("Approve each request on this phone. Photos use Universal Drop. Enable notifications to review requests without opening Galaxy Link.",14,muted,4,false);
+        option("webcam","Galaxy Webcam");
+        text("Start a preview on your Mac and approve it here. The camera runs only while the webcam screen is open on shared Wi-Fi.",14,muted,4,false);
         option("clip","Clipboard sync");
         text("Sync text both ways. In Gallery, use Share → Send to Mac to paste a photo on your Mac.",14,muted,4,false);
+        text("Notifications",20,ink,22,true);
         option("alerts","Phone alerts on Mac");
         option("preview","Show alert previews");
         replies=option("replies","Reply from Mac");
         text("Replies need alerts and previews. Only supported conversations show a Reply action.",14,muted,4,false);
+        option("dismiss","Dismiss alerts from Mac");
+        text("Dismissing a supported alert on your Mac also clears it here.",14,muted,4,false);
         permission=button("Allow notification access",true,v->settings(
             new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
             .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,new ComponentName(this,Alerts.class).flattenToString()),
@@ -146,14 +172,6 @@ public final class Main extends Activity {
         text("Control the current player. Turn off previews to hide the track and artist.",14,muted,4,false);
         option("find","Find My Phone");
         text("Ring for up to 30 seconds at your current alarm volume. Stop here or from the Mac.",14,muted,4,false);
-        allowStop=button("Allow file, Handoff and ring notifications",false,v->{
-            if (Build.VERSION.SDK_INT>=33 && (!Bridge.prefs(this).getBoolean("askedStop",false)
-                    || shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS))) {
-                Bridge.prefs(this).edit().putBoolean("askedStop",true).apply();
-                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},9);
-            } else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));
-        });
         option("calls","Call status on Mac");
         callActions=option("callActions","Allow call controls");
         text("The data link shares call status without names or numbers. Bluetooth Calls works separately. Disconnect it in the Mac menu to stop hands-free controls.",14,muted,4,false);
@@ -204,6 +222,9 @@ public final class Main extends Activity {
         label(transfers,status);
         transfers.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);
         reviewPage.setVisibility(Handoff.pending() && handoff?View.VISIBLE:View.GONE);
+        reviewPhoto.setVisibility(PhonePhotos.pending()?View.VISIBLE:View.GONE);
+        reviewWebcam.setVisibility(PhoneWebcam.pending()?View.VISIBLE:View.GONE);
+        reviewHotspot.setVisibility(PhoneHotspot.pending(this)?View.VISIBLE:View.GONE);
         cancelDrop.setVisibility(busy?View.VISIBLE:View.GONE);
         received.setVisibility(UniversalDrop.hasReceived()?View.VISIBLE:View.GONE);
         received.setTag(UniversalDrop.receivedID());
@@ -213,7 +234,8 @@ public final class Main extends Activity {
         sendDocument.setVisibility(drop && handoff?View.VISIBLE:View.GONE);
         sendDocument.setEnabled(ready && !busy);
         replies.setEnabled(Bridge.listening && Bridge.enabled(this,"alerts") && Bridge.enabled(this,"preview"));
-        allowStop.setVisibility((drop || handoff || Bridge.enabled(this,"find")) && !getSystemService(NotificationManager.class)
+        allowStop.setVisibility((drop || handoff || Bridge.enabled(this,"find") || Bridge.enabled(this,"webcam")
+                || Bridge.enabled(this,"hotspot")) && !getSystemService(NotificationManager.class)
                 .areNotificationsEnabled()?View.VISIBLE:View.GONE);
         callActions.setEnabled(Bridge.enabled(this,"calls"));
         boolean showPair=false;

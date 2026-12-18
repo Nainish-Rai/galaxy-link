@@ -76,6 +76,21 @@ final class UniversalDrop {
         return job.id;
     }
 
+    // Only PhonePhotos can mint the source. External shares must still prove
+    // a URI grant through start() above and cannot supply their own ID.
+    static boolean startPhoto(Context c,String id,PhonePhotos.Source photo) {
+        if (sending() || !available(c,false) || !Bridge.unlocked(c) || !validID(id)
+                || recent.contains(id) || (incoming!=null && incoming.id.equals(id))
+                || photo==null || !photo.current() || photo.uri==null || !validName(photo.name)
+                || photo.size<1 || photo.size>LIMIT) return false;
+        Transfer job=new Transfer(c,id,photo.name,photo.size,false,photo.uri);
+        job.photo=photo;
+        if (!job.current() || !Link.send(Bridge.message("photoResult","id",id,"reason","sending"))) return false;
+        outgoing=job;
+        job.begin();
+        return true;
+    }
+
     static void receive(Context c, JSONObject frame) {
         String id = frame.optString("id"), kind = frame.optString("kind");
         if (!validID(id) || !Link.connected()) return;
@@ -96,6 +111,9 @@ final class UniversalDrop {
         } else if (active != null) {
             if ("dropCancel".equals(kind)) active.stop(frame.optString("reason"),false);
             else if (!active.frames.offer(frame)) active.stop("invalid",true);
+        } else if ("dropCancel".equals(kind) && frame.length()==3) {
+            // A camera or album request may still be waiting on phone consent.
+            PhonePhotos.stopRequest(id,frame.optString("reason"));
         }
     }
 
@@ -121,6 +139,7 @@ final class UniversalDrop {
         final String id, name;
         final boolean document;
         final Uri source;
+        PhonePhotos.Source photo;
         final Link.ImageRoute route = new Link.ImageRoute();
         final BlockingQueue<JSONObject> frames = new ArrayBlockingQueue<>(6);
         Future<?> worker;
@@ -148,7 +167,9 @@ final class UniversalDrop {
             if (offset == total) return "Verifying transfer…";
             return action + " · " + (offset * 100L / total) + "%";
         }
-        boolean current() { return !stopped && route.current() && available(app, document); }
+        boolean current() {
+            return !stopped && route.current() && available(app,document) && (photo==null || photo.current());
+        }
         void checkTimeout() {
             long left = IDLE_MS - (SystemClock.elapsedRealtime() - last);
             if (left <= 0) stop("timeout",true);
@@ -170,8 +191,14 @@ final class UniversalDrop {
             stopped = true;
             MAIN.removeCallbacks(watch);
             if (source == null) incoming = null; else outgoing = null;
+            if (photo!=null) photo.release();
             if (error != null) {
-                if (notify && route.current()) reject(id, error);
+                if (notify && route.current()) {
+                    reject(id,error);
+                    // The source can disappear before a dropStart ever reaches the Mac.
+                    if (photo!=null && !started)
+                        Link.send(Bridge.message("photoResult","id",id,"reason","failed"));
+                }
                 feedback = failureText(error);
             } else if (file != null) {
                 latest = file;
@@ -182,8 +209,10 @@ final class UniversalDrop {
             Toast.makeText(app,feedback,Toast.LENGTH_SHORT).show();
         }
 
+        private volatile boolean started;
         @Override public void send(JSONObject frame) throws IOException, InterruptedException {
             if (!route.sendChunk(frame,this::current)) throw new Failure("changed");
+            started=true;
         }
         @Override public JSONObject next() throws IOException, InterruptedException {
             JSONObject frame = frames.poll(IDLE_MS,TimeUnit.MILLISECONDS);
@@ -213,7 +242,7 @@ final class UniversalDrop {
         private void upload() throws IOException, InterruptedException {
             // Known sizes stream directly. For an unknown provider size, count into
             // an unlinked private file so neither a crash nor cancellation leaves data.
-            try (InputStream input = app.getContentResolver().openInputStream(source)) {
+            try (InputStream input = photo==null ? app.getContentResolver().openInputStream(source) : photo.open()) {
                 if (input == null) throw new IOException();
                 if (size >= 0) {
                     DropProtocol.send(this,id,name,size,document,route.bluetooth(),input);

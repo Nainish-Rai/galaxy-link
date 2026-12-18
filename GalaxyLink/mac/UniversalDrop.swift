@@ -77,6 +77,65 @@ private final class DropSource {
     }
 }
 
+// Pin the directory approved in Finder before contacting the phone. If the
+// user moves it while the camera is open, don't follow a replacement path.
+private struct PhotoFolder {
+    let url: URL
+    let handle: FileHandle
+
+    init?(_ url: URL) {
+        guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost",
+              let info = try? url.resourceValues(forKeys: [.isPackageKey, .isAliasFileKey]),
+              info.isPackage != true, info.isAliasFile != true else { return nil }
+        let fd = Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        self.url = url
+        handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    func matches() -> Bool {
+        var current = stat(), pinned = stat()
+        return lstat(url.path, &current) == 0 && fstat(handle.fileDescriptor, &pinned) == 0 &&
+            current.st_dev == pinned.st_dev && current.st_ino == pinned.st_ino
+    }
+}
+
+private struct PhotoGrant {
+    let id: String
+    let folder: PhotoFolder?
+    let deadline: Date
+    let finished: (URL?) -> Void
+
+    // An arbitrary file can be saved in Downloads by regular Universal Drop,
+    // but a camera destination may only receive verified raster images.
+    static func type(for name: String) -> UTType? {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "jpg", "jpeg": return .jpeg
+        case "png": return .png
+        case "gif": return .gif
+        case "webp": return .webP
+        case "heic", "heif", "avif": return UTType(filenameExtension: ext)
+        default: return nil
+        }
+    }
+
+    static func verified(_ url: URL, name: String) -> Bool {
+        guard let type = type(for: name),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let actual = CGImageSourceGetType(source) as String?,
+              actual == type.identifier || (["public.heic", "public.heif"].contains(actual) &&
+                                          ["public.heic", "public.heif"].contains(type.identifier)),
+              CGImageSourceGetStatus(source) == .statusComplete, CGImageSourceGetCount(source) > 0,
+              let meta = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = meta[kCGImagePropertyPixelWidth] as? Int, let h = meta[kCGImagePropertyPixelHeight] as? Int,
+              (1...32768).contains(w), (1...32768).contains(h), w * h <= 220_000_000 else { return false }
+        let options = [kCGImageSourceThumbnailMaxPixelSize: 128,
+                       kCGImageSourceCreateThumbnailFromImageAlways: true] as CFDictionary
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options) != nil
+    }
+}
+
 private final class DropDestination {
     private let directory: URL
     private let folder: FileHandle
@@ -84,17 +143,27 @@ private final class DropDestination {
     private let partial = ".galaxylink-\(UUID().uuidString).part"
     private var published = false
     private var hash = SHA256()
+    private let isPhoto: Bool
+    private let target: PhotoFolder?
 
-    init(downloads: URL) throws {
-        directory = downloads.appendingPathComponent("Galaxy Link", isDirectory: true)
-        let parent = Darwin.open(downloads.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-        guard parent >= 0 else { throw DropError.storage }
-        defer { Darwin.close(parent) }
-        guard mkdirat(parent, "Galaxy Link", 0o700) == 0 || errno == EEXIST else { throw DropError.storage }
-        let dir = openat(parent, "Galaxy Link", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-        guard dir >= 0 else { throw DropError.storage }
-        folder = FileHandle(fileDescriptor: dir, closeOnDealloc: true)
-        let fd = openat(dir, partial, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
+    init(downloads: URL, photo: PhotoGrant?) throws {
+        isPhoto = photo != nil
+        target = photo?.folder
+        if let target {
+            guard target.matches() else { throw DropError.changed }
+            directory = target.url
+            folder = target.handle
+        } else {
+            directory = downloads.appendingPathComponent("Galaxy Link", isDirectory: true)
+            let parent = Darwin.open(downloads.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard parent >= 0 else { throw DropError.storage }
+            defer { Darwin.close(parent) }
+            guard mkdirat(parent, "Galaxy Link", 0o700) == 0 || errno == EEXIST else { throw DropError.storage }
+            let dir = openat(parent, "Galaxy Link", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard dir >= 0 else { throw DropError.storage }
+            folder = FileHandle(fileDescriptor: dir, closeOnDealloc: true)
+        }
+        let fd = openat(folder.fileDescriptor, partial, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw DropError.storage }
         file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
@@ -111,8 +180,9 @@ private final class DropDestination {
     func finish(name: String, digest: String, canceled: () -> Bool) throws -> URL {
         guard dropDigest(hash) == digest else { throw DropError.invalid }
         try file.synchronize()
-        try file.close()
         var staging = directory.appendingPathComponent(partial)
+        guard target?.matches() != false else { throw DropError.changed }
+        if isPhoto && !PhotoGrant.verified(staging, name: name) { throw DropError.invalid }
         var properties = URLResourceValues()
         properties.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String]
         try staging.setResourceValues(properties)
@@ -124,6 +194,10 @@ private final class DropDestination {
         let dir = folder.fileDescriptor
         for index in 1...1000 {
             if canceled() { throw DropError.canceled }
+            var opened = stat(), path = stat()
+            guard target?.matches() != false,
+                  fstat(file.fileDescriptor, &opened) == 0, lstat(staging.path, &path) == 0,
+                  opened.st_dev == path.st_dev, opened.st_ino == path.st_ino else { throw DropError.changed }
             let candidate = index == 1 ? name : "\(base) (\(index))" + (ext.isEmpty ? "" : ".\(ext)")
             if renameatx_np(dir, partial, dir, candidate, UInt32(RENAME_EXCL)) == 0 {
                 published = true
@@ -216,6 +290,7 @@ final class UniversalDrop: NSObject {
     private let downloads: URL
     private let io = DispatchQueue(label: "local.galaxylink.drop", qos: .userInitiated)
     private var queue: [Request] = []
+    private var photo: PhotoGrant?
     private var sending: Upload?
     private var receiving: Download?
     private var seen: [String] = []
@@ -246,6 +321,36 @@ final class UniversalDrop: NSObject {
         available = enabled && ["wifi", "bluetooth", "mobile"].contains(medium)
     }
 
+    func expectPhoto(_ id: String, folder: URL?, deadline: Date, finished: @escaping (URL?) -> Void) -> Bool {
+        guard available, photo == nil, receiving == nil, !seen.contains(id),
+              UUID(uuidString: id)?.uuidString.lowercased() == id, deadline > Date() else { return false }
+        let pinned = folder.flatMap(PhotoFolder.init)
+        guard folder == nil || pinned != nil else { return false }
+        photo = PhotoGrant(id: id, folder: pinned, deadline: deadline, finished: finished)
+        return true
+    }
+
+    func receivingPhoto(_ id: String) -> Bool { photo?.id == id && receiving?.id == id }
+
+    func cancelPhoto(_ id: String, notify: Bool = true) {
+        guard photo?.id == id else { return }
+        if let file = receiving, file.id == id { fail(file, .canceled, notify: notify) }
+        else { endPhoto(id) }
+    }
+
+    private func endPhoto(_ id: String, url: URL? = nil) {
+        guard let grant = photo, grant.id == id else { return }
+        photo = nil
+        // A late transfer after cancellation must not fall back to Downloads.
+        if !seen.contains(id) { remember(id) }
+        grant.finished(url)
+    }
+
+    private func remember(_ id: String) {
+        seen.append(id)
+        if seen.count > 256 { seen.removeFirst() }
+    }
+
     private func discardIncoming() {
         guard let file = receiving else { return }
         receiving = nil
@@ -264,6 +369,7 @@ final class UniversalDrop: NSObject {
         queue.removeAll()
         sending = nil
         discardIncoming()
+        if let grant = photo { endPhoto(grant.id) }
         watchdog?.invalidate()
         watchdog = nil
     }
@@ -291,6 +397,7 @@ final class UniversalDrop: NSObject {
 
     private func reject(_ id: String, _ reason: DropError) {
         _ = transmit?(["kind": "dropCancel", "id": id, "reason": reason.rawValue])
+        endPhoto(id)
     }
 
     private func fail(_ file: Transfer, _ reason: DropError, notify: Bool = true) {
@@ -301,6 +408,7 @@ final class UniversalDrop: NSObject {
             discardIncoming()
         } else { return }
         if notify { reject(file.id, reason) }
+        else { endPhoto(file.id) }
         feedback = reason.explanation
         refresh()
     }
@@ -449,6 +557,7 @@ final class UniversalDrop: NSObject {
             let reason = DropError(rawValue: frame["reason"] as? String ?? "") ?? .invalid
             if let file = sending, file.id == id { fail(file, reason, notify: false) }
             if let file = receiving, file.id == id { fail(file, reason, notify: false) }
+            endPhoto(id)
         default: break
         }
     }
@@ -465,14 +574,20 @@ final class UniversalDrop: NSObject {
         guard safeDropName(name) else { reject(id, .invalid); return }
         guard size <= dropLimit else { reject(id, .tooLarge); return }
         guard !document || documentsEnabled else { reject(id, .unavailable); return }
-        seen.append(id)
-        if seen.count > 64 { seen.removeFirst() }
+        let grant = photo?.id == id ? photo : nil
+        if let grant {
+            guard grant.deadline > Date(), !document, size > 0, PhotoGrant.type(for: name) != nil else {
+                reject(id, .invalid)
+                return
+            }
+        }
+        remember(id)
         let file = Download(id: id, name: name, size: size, document: document)
         receiving = file
         feedback = ""
         refresh()
         io.async { [weak self, downloads] in
-            let destination = try? DropDestination(downloads: downloads)
+            let destination = try? DropDestination(downloads: downloads, photo: grant)
             DispatchQueue.main.async {
                 guard let self, self.receiving === file else { return }
                 guard let destination else { self.fail(file, .storage); return }
@@ -534,6 +649,7 @@ final class UniversalDrop: NSObject {
                     self.receivedCount += 1
                     let sent = self.transmit?(["kind": "dropAck", "id": file.id, "offset": file.size, "done": true])
                     self.feedback = sent == true ? "" : "Saved locally. Phone confirmation failed."
+                    self.endPhoto(file.id, url: url)
                     self.refresh()
                     self.received?(url, file.document)
                 }

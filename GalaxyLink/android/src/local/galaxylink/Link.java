@@ -210,6 +210,9 @@ final class Link implements Runnable {
 
     private static byte[] frame(JSONObject message) {
         String text = message.toString();
+        // Android's JSONObject escapes '/' in base64. Only normalize the
+        // fixed webcam schema, whose fields have no backslashes.
+        if (text != null && "webcamFrame".equals(message.opt("kind"))) text = text.replace("\\/", "/");
         if (text == null || text.length() > LIMIT) return null;
         byte[] bytes = (text + "\n").getBytes(StandardCharsets.UTF_8);
         return bytes.length <= LIMIT + 1 ? bytes : null;
@@ -222,6 +225,7 @@ final class Link implements Runnable {
         private final Channel channel = owner == null ? null : owner.selected;
         boolean current() { return channel != null && owner == active && owner.selected == channel; }
         boolean bluetooth() { return channel != null && channel.medium == Medium.BLE; }
+        boolean wifi() { return channel != null && channel.medium == Medium.WIFI; }
         boolean sendChunk(JSONObject message, java.util.function.BooleanSupplier activeCopy) throws InterruptedException {
             byte[] bytes = frame(message);
             if (bytes == null) return false;
@@ -436,15 +440,16 @@ final class Link implements Runnable {
         final Object identity = new Object();
         final Medium medium;
         final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(32);
-        boolean continuity;
+        boolean continuity, v2;
         String pairingAddress = "";
         Channel(Medium medium) { this.medium = medium; }
 
         // Main thread only. Promotion can arrive before the old channel's
         // demotion. Record the handshake on its own authenticated channel even
         // if that channel cannot carry user messages yet.
-        void probe(Object supported, String address) {
+        void probe(Object supported, Object version, String address) {
             if (supported != null) continuity = Boolean.TRUE.equals(supported);
+            if (version != null) v2 = Boolean.TRUE.equals(version);
             if (address != null) pairingAddress = address;
         }
     }
@@ -453,6 +458,11 @@ final class Link implements Runnable {
         Link link = active;
         Channel channel = link == null ? null : link.selected;
         return channel != null && channel.continuity;
+    }
+    static boolean supportsV2() {
+        Link link = active;
+        Channel channel = link == null ? null : link.selected;
+        return channel != null && channel.continuity && channel.v2;
     }
     static String pairingAddress() {
         Link link = active;
@@ -524,7 +534,7 @@ final class Link implements Runnable {
                             MAIN.post(() -> {
                                 if (active != this) return;
                                 if ("probe".equals(message.opt("kind")))
-                                    channel.probe(message.opt("continuity"),message.optString("pairingAddress",null));
+                                    channel.probe(message.opt("continuity"),message.opt("v2"),message.optString("pairingAddress",null));
                                 if (selected == channel) Bridge.receive(app,message);
                             });
                     }

@@ -13,7 +13,7 @@ import android.content.Context;
 import android.service.notification.StatusBarNotification;
 import org.json.JSONObject;
 class Bridge {
-    static boolean continuity,listening;
+    static boolean continuity,listening,v2;
     static void start(Context c){}
     static void stateChanged(Context c){}
     static boolean enabled(Context c,String name){return false;}
@@ -36,20 +36,23 @@ class PhoneCalls {
 }
 JAVA
 src=android/src/local/galaxylink
-javac --release 8 -cp "$platform" -d "$out/sdk" "$out/Stub.java" "$src/PhoneReplies.java" "$src/Alerts.java"
-for name in Alerts PhoneReplies; do
+javac --release 8 -cp "$platform" -d "$out/sdk" "$out/Stub.java" "$src"/{PhoneReplies,PhoneDismiss,Alerts}.java
+for name in Alerts PhoneReplies PhoneDismiss; do
     sed '/^import android\./d; /^import org\.json\./d; s/android\.os\.Process/Process/g' "$src/$name.java" > "$out/$name.java"
 done
-javac --release 8 -d "$out/jvm" "$out/PhoneReplies.java" "$out/Alerts.java" tests/replyChecks.java tests/replyPayload.java
+javac --release 8 -d "$out/jvm" "$out"/{PhoneReplies,PhoneDismiss,Alerts}.java tests/{replyChecks,replyPayload,dismissChecks}.java
 java -cp "$out/jvm" local.galaxylink.ReplyChecks
+java -cp "$out/jvm" local.galaxylink.DismissChecks
 swiftc -O -warnings-as-errors mac/NotificationReplies.swift tests/replies.swift -o "$out/reply-tests"
 "$out/reply-tests"
+swiftc -warnings-as-errors mac/{NotificationReplies,NotificationSync}.swift tests/notification-sync.swift -o "$out/notification-checks"
+"$out/notification-checks"
 if [[ "${PHONE_REPLIES:-0}" != 1 ]]; then exit 0; fi
 [[ "$(adb -d shell getprop ro.product.model)" == "SM-S931B" ]]
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 export PATH="/opt/homebrew/share/android-commandlinetools/build-tools/34.0.0:$PATH"
 mkdir "$out/device" "$out/classes"
-for source in "$out/Alerts.java" "$out/PhoneReplies.java" tests/replyChecks.java; do
+for source in "$out"/{Alerts,PhoneReplies,PhoneDismiss}.java tests/{replyChecks,dismissChecks}.java; do
     # Retain the isolated listener, fabricated notifications and inert
     # PendingIntent sink. Replace only the three payload format doubles.
     {
@@ -66,6 +69,6 @@ tmp=$(adb -d shell mktemp -d /data/local/tmp/galaxylink-replies.XXXXXXXX)
 trap 'adb -d shell "rm -f $tmp/classes.dex && rmdir $tmp"' EXIT
 adb -d push "$out/device/classes.dex" "$tmp/classes.dex"
 adb -d shell "chmod 400 $tmp/classes.dex"
-for test in ReplyChecks WebHandoffTests; do
+for test in ReplyChecks DismissChecks WebHandoffTests; do
     adb -d shell "CLASSPATH=$tmp/classes.dex app_process /system/bin local.galaxylink.$test"
 done

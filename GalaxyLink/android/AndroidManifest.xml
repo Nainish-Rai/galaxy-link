@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.galaxylink" android:versionCode="8" android:versionName="1.7">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.galaxylink" android:versionCode="10" android:versionName="2.0">
   <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -7,13 +7,29 @@
   <uses-permission android:name="android.permission.VIBRATE"/>
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+  <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+  <uses-feature android:name="android.hardware.camera" android:required="false"/>
+  <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
+  <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
   <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>
   <queries>
     <package android:name="com.samsung.android.incallui"/>
     <package android:name="com.android.incallui"/>
     <package android:name="com.samsung.android.dialer"/>
   </queries>
-  <application android:extractNativeLibs="true" android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Galaxy Link" android:icon="@drawable/link" android:theme="@style/LinkTheme">
+  <application android:extractNativeLibs="true" android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Galaxy Link" android:icon="@drawable/galaxy_logo" android:theme="@style/LinkTheme">
+    <provider android:name=".PhotoOutput" android:authorities="local.galaxylink.photo"
+        android:exported="false" android:grantUriPermissions="true"/>
+    <activity android:name=".PhotoActivity" android:exported="false" android:excludeFromRecents="true"
+        android:taskAffinity="" android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"/>
+    <activity android:name=".WebcamActivity" android:exported="false" android:excludeFromRecents="true"
+        android:taskAffinity="" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/>
+    <activity android:name=".HotspotActivity" android:exported="false" android:excludeFromRecents="true"
+        android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
     <receiver android:name=".PhoneFinder$StopReceiver" android:exported="false"/>
     <activity android:name=".Main" android:exported="true" android:launchMode="singleTop">
       <intent-filter>
@@ -44,7 +60,7 @@
         android:taskAffinity="local.galaxylink.quick" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
     <activity android:name=".ShareImage" android:exported="true" android:label="@string/send_mac"
         android:excludeFromRecents="true" android:taskAffinity="" android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
-      <intent-filter android:label="@string/send_mac" android:icon="@drawable/link">
+      <intent-filter android:label="@string/send_mac" android:icon="@drawable/galaxy_logo">
         <action android:name="android.intent.action.SEND"/>
         <category android:name="android.intent.category.DEFAULT"/>
         <data android:mimeType="image/*"/>

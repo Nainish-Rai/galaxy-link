@@ -74,18 +74,6 @@ func (m fields) flag(key string) bool {
 	return ok
 }
 
-func (m fields) capabilities(keys ...string) bool {
-	if m == nil {
-		return false
-	}
-	for _, key := range keys {
-		if m[key] != nil && !m.flag(key) {
-			return false
-		}
-	}
-	return true
-}
-
 // Existing control frames support mixed-case UUIDs. Continuity always uses
 // lowercase UUIDs so matching a request and its response is unambiguous.
 func (m fields) uuid(key string) bool {
@@ -104,24 +92,16 @@ func (m fields) validControl() bool {
 	return false
 }
 
-func (m fields) validNotice() bool {
-	// Plain alerts retain their existing format. An actionable alert binds
-	// one reply token to one Android notification digest.
-	_, title := m["title"].(string)
-	_, body := m["body"].(string)
-	return len(m) == 5 && title && body && m.uuid("replyToken") && binarySize(m.text("id"), 32) == 32
-}
-
 // Strict() rejects nonzero padding bits, but still permits line breaks.
-func binarySize(data string, limit int) int {
+func decodeBinary(data string, limit int) []byte {
 	if len(data) == 0 || len(data) > base64.StdEncoding.EncodedLen(limit) || strings.ContainsAny(data, "\r\n") {
-		return 0
+		return nil
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(data)
 	if err != nil || len(raw) > limit {
-		return 0
+		return nil
 	}
-	return len(raw)
+	return raw
 }
 
 func unsafeChar(r rune) bool {
@@ -178,7 +158,7 @@ func (m fields) validContinuity(fromPhone bool) bool {
 		return len(m) == 5 && validName(m.text("name")) && size >= 0 && size <= maxDropSize && m.flag("document")
 	case "dropChunk":
 		offset := m.number("offset")
-		n := binarySize(m.text("data"), maxDropChunk)
+		n := len(decodeBinary(m.text("data"), maxDropChunk))
 		return len(m) == 4 && n > 0 && offset >= 0 && offset <= int64(maxDropSize-n)
 	case "dropEnd":
 		return len(m) == 3 && digestPattern.MatchString(m.text("sha256"))
@@ -196,7 +176,7 @@ func (m fields) validContinuity(fromPhone bool) bool {
 		return len(m) == 3 && m.flag("ok")
 	case "reply":
 		return !fromPhone && len(m) == 5 && m.uuid("token") && m.number("at") > 0 && validReplyText(m.text("text"))
-	case "replyRefresh":
+	case "replyRefresh", "dismissRefresh":
 		return fromPhone && len(m) == 3 && m.uuid("token") && m.text("id") != m.text("token")
 	case "replyResult":
 		if !fromPhone || len(m) != 4 || !m.flag("ok") {
@@ -208,6 +188,8 @@ func (m fields) validContinuity(fromPhone bool) bool {
 		case "expired", "unavailable", "invalid", "blocked":
 			return m["ok"] == false
 		}
+	default:
+		return m.validCompanion(fromPhone)
 	}
 	return false
 }

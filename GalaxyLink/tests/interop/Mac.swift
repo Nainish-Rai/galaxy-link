@@ -14,6 +14,9 @@ import UserNotifications
         try original.write(to: source)
         let drop = UniversalDrop(downloads: root)
         let web = WebHandoff(), replies = NotificationReplies()
+        let sync = NotificationSync(), photos = GalaxyPhotos(drop: drop), hotspot = GalaxyHotspot()
+        let webcam = GalaxyWebcam()
+        var thumbnail: [String:Any]?
         web.configure(enabled: true)
         replies.enabled = true
         drop.configure(enabled: true, medium: medium)
@@ -27,7 +30,23 @@ import UserNotifications
         drop.transmit = wire
         web.transmit = wire
         replies.transmit = wire
+        sync.transmit = wire
+        webcam.transmit = wire
+        webcam.configure(enabled: true, medium: medium)
+        photos.transmit = wire
+        hotspot.transmit = wire
+        photos.configure(enabled: true, medium: medium)
+        sync.configure(enabled: true, medium: medium)
+        hotspot.configure(enabled: true)
         drop.received = { url, handedOff in
+            if url.lastPathComponent == "Synthetic.jpg" {
+                precondition(!handedOff && photos.status["photosSaved"] as? Int == 1)
+                let bytes = try! Data(contentsOf: url)
+                precondition(!bytes.isEmpty && bytes.base64EncodedString() == thumbnail?["data"] as? String)
+                precondition(webcam.request() == (medium == "wifi"))
+                if medium != "wifi" { exit(0) }
+                return
+            }
             precondition(handedOff == document && url.lastPathComponent == name)
             let returned = try! Data(contentsOf: url)
             precondition(returned == original)
@@ -46,6 +65,12 @@ import UserNotifications
                         let content = UNMutableNotificationContent()
                         content.body = frame["body"] as! String
                         let id = frame["id"] as! String
+                        if let token = frame["dismissToken"] as? String {
+                            sync.decorate(content, id: id, token: token)
+                            let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+                            precondition(sync.submit(action: NotificationReplies.dismissAction.identifier, request: request))
+                            return
+                        }
                         replies.decorate(content, id: id, token: frame["replyToken"] as? String)
                         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
                         precondition(replies.submit(action: NotificationReplies.category.actions[0].identifier,
@@ -53,7 +78,33 @@ import UserNotifications
                     case "replyResult":
                         replies.receive(frame)
                         precondition(replies.status["repliesConfirmed"] as? Int == 1)
-                        exit(0)
+                    case "dismissResult":
+                        sync.receive(frame)
+                        precondition(sync.status["dismissConfirmed"] as? Int == 1)
+                        hotspot.request()
+                    case "hotspotResult":
+                        hotspot.receive(frame)
+                        if frame["reason"] as? String == "waiting" {
+                            precondition(hotspot.status["hotspotWaiting"] as? Bool == true)
+                        } else {
+                            precondition(hotspot.status["hotspotWaiting"] as? Bool == false)
+                            precondition(photos.requestRecent())
+                        }
+                    case "webcamState", "webcamFrame":
+                        webcam.receive(frame)
+                        if frame["state"] as? String == "stopped" {
+                            precondition(webcam.status["webcamLive"] as? Bool == false)
+                            exit(0)
+                        }
+                    case "photoThumb":
+                        thumbnail = frame
+                        photos.receive(frame)
+                    case "photoResult":
+                        photos.receive(frame)
+                        if frame["reason"] as? String == "ready" {
+                            precondition(photos.status["photoPreviews"] as? Int == 1)
+                            precondition(photos.saveOriginal(thumbnail!["token"] as! String))
+                        }
                     default: drop.receive(frame)
                     }
                 }

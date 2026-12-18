@@ -14,7 +14,7 @@ final class Bridge {
     static boolean listening, detecting;
     static String result = "";
     static String pairingAddress = "";
-    static volatile boolean continuity;
+    static volatile boolean continuity, v2;
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("options", 0); }
     static boolean enabled(Context c, String key) { return prefs(c).getBoolean(key, true); }
     static boolean unlocked(Context c) {
@@ -34,6 +34,7 @@ final class Bridge {
     static void stateChanged(Context c) {
         pairingAddress = Link.pairingAddress();
         continuity = Link.supportsContinuity();
+        v2 = Link.supportsV2();
         Handoff.stateChanged(c, continuity);
         UniversalDrop.stateChanged(c);
         if (Link.connected()) Link.send(message("status",
@@ -41,8 +42,14 @@ final class Bridge {
             "alerts", listening && enabled(c,"alerts"), "auto", detecting && enabled(c,"clip"),
             "previews", enabled(c,"preview"), "clipboard", enabled(c,"clip"),
             "continuity", continuity, "replies", continuity && PhoneReplies.enabled(c),
-            "drop", continuity && enabled(c,"drop"), "handoff", continuity && enabled(c,"handoff")));
+            "drop", continuity && enabled(c,"drop"), "handoff", continuity && enabled(c,"handoff"),
+            "v2",v2,"dismiss",v2 && PhoneDismiss.enabled(c),"photos",v2 && PhonePhotos.enabled(c),
+            "hotspot",PhoneHotspot.enabled(c),"webcam",v2 && PhoneWebcam.enabled(c)));
         PhoneReplies.stateChanged(c);
+        PhoneDismiss.stateChanged(c);
+        PhonePhotos.stateChanged(c);
+        PhoneWebcam.stateChanged(c);
+        PhoneHotspot.stateChanged(c);
         PhoneMedia.publish(c);
         PhoneFinder.publish(c);
         PhoneCalls.publish(c);
@@ -59,6 +66,18 @@ final class Bridge {
     static void receive(Context c, JSONObject msg) {
         if (!enabled(c,"sync")) return;
         switch (msg.optString("kind")) {
+            case "photoRequest":
+                if (v2 && Link.supportsV2()) PhonePhotos.receive(c,msg);
+                break;
+            case "webcam":
+                if (v2 && Link.supportsV2()) PhoneWebcam.receive(c,msg);
+                break;
+            case "hotspot":
+                if (v2 && Link.supportsV2()) PhoneHotspot.receive(c,msg);
+                break;
+            case "dismiss":
+                if (v2 && Link.supportsV2()) PhoneDismiss.receive(c,msg);
+                break;
             case "dropStart": case "dropChunk": case "dropEnd": case "dropAck": case "dropCancel":
                 if (continuity) UniversalDrop.receive(c,msg);
                 break;

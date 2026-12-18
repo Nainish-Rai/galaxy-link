@@ -27,3 +27,23 @@ private, = [part for part in activities if '=".HandoffPage"' in part]
 assert re.search(r':exported\(0x[0-9a-f]+\)=false', private)
 assert 'android.permission.MANAGE_EXTERNAL_STORAGE' not in tree
 print('Signed app declares a private Handoff review activity and no broad file access')
+
+def component(kind, name):
+    blocks = re.split(r'^ +E: ', tree, flags=re.M)
+    match, = [entry for entry in blocks if entry.startswith(kind + ' ') and f'="{name}"' in entry]
+    return re.sub(r'\(0x[0-9a-f]+\)', '', match)
+
+for name in ('.PhotoActivity', '.WebcamActivity', '.HotspotActivity'):
+    entry = component('activity', name)
+    assert ':exported=false' in entry and ':excludeFromRecents=true' in entry
+output = component('provider', '.PhotoOutput')
+assert ':exported=false' in output and ':grantUriPermissions=true' in output
+assert ':authorities="local.galaxylink.photo"' in output
+for feature in ('camera', 'camera.any', 'camera.autofocus'):
+    assert ':required=false' in component('uses-feature', 'android.hardware.' + feature)
+assert ':maxSdkVersion=32' in component('uses-permission', 'android.permission.READ_EXTERNAL_STORAGE')
+permissions = set(re.findall(r'="android\.permission\.([A-Z_]+)"', tree))
+assert {'CAMERA', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VISUAL_USER_SELECTED'} <= permissions
+assert not permissions.intersection({'READ_MEDIA_VIDEO', 'READ_MEDIA_AUDIO', 'RECORD_AUDIO',
+                                    'WRITE_SETTINGS', 'TETHER_PRIVILEGED', 'READ_SMS', 'SEND_SMS'})
+print('Camera, photo and hotspot screens are private. Camera hardware is optional. No mic or tether privileges.')

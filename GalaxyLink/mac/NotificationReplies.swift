@@ -11,7 +11,13 @@ final class NotificationReplies {
         actions: [UNTextInputNotificationAction(identifier: actionID, title: "Reply",
                     options: [.authenticationRequired], textInputButtonTitle: "Send",
                     textInputPlaceholder: "Reply via Galaxy")],
-        intentIdentifiers: [], options: [])
+        intentIdentifiers: [], options: [.customDismissAction])
+    static let dismissAction = UNNotificationAction(identifier: "local.galaxylink.dismiss",
+        title: "Dismiss on Galaxy", options: [.authenticationRequired])
+    static let syncCategory = UNNotificationCategory(
+        identifier: "local.galaxylink.synced-message",
+        actions: category.actions + [dismissAction],
+        intentIdentifiers: [], options: [.customDismissAction])
 
     private struct Offer {
         let nonce = UUID().uuidString
@@ -74,7 +80,8 @@ final class NotificationReplies {
     // Validate the exact notice that the user saw. A replacement with the same
     // Android notification key must never inherit a draft from its predecessor.
     func submit(action: String, request: UNNotificationRequest, text: String) -> Bool {
-        guard request.content.categoryIdentifier == Self.category.identifier,
+        guard request.content.categoryIdentifier == Self.category.identifier ||
+                request.content.categoryIdentifier == Self.syncCategory.identifier,
               action == Self.actionID else { return false }
         guard enabled, let offer = offers[request.identifier], offer.live, offer.expires > Date(),
               request.content.userInfo[Self.nonceKey] as? String == offer.nonce else {

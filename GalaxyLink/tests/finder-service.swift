@@ -17,12 +17,16 @@ import AppKit
         let plist = try Data(contentsOf: URL(fileURLWithPath: "mac/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as! [String:Any]
         let entries = info["NSServices"] as! [[String:Any]]
-        precondition(entries.count == 1)
-        let entry = entries[0]
-        precondition((entry["NSMenuItem"] as? [String:String])?["default"] == "Send to Galaxy")
-        precondition((entry["NSRequiredContext"] as? [String:String])?["NSApplicationIdentifier"] == "com.apple.finder")
-        precondition(entry["NSRestricted"] as? Bool == true && entry["NSSendFileTypes"] as? [String] == ["public.data"])
-        precondition(service.responds(to: NSSelectorFromString((entry["NSMessage"] as! String) + ":userData:error:")))
+        let expected = [("sendToGalaxy", "Send to Galaxy", "public.data"),
+                        ("takePhotoWithGalaxy", "Take Photo with Galaxy", "public.directory")]
+        precondition(entries.count == expected.count)
+        for (selector, label, type) in expected {
+            let entry = entries.first { $0["NSMessage"] as? String == selector }!
+            precondition((entry["NSMenuItem"] as? [String:String])?["default"] == label)
+            precondition((entry["NSRequiredContext"] as? [String:String])?["NSApplicationIdentifier"] == "com.apple.finder")
+            precondition(entry["NSRestricted"] as? Bool == true && entry["NSSendFileTypes"] as? [String] == [type])
+            precondition(service.responds(to: NSSelectorFromString(selector + ":userData:error:")))
+        }
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         func submit() -> NSString? {
@@ -96,5 +100,34 @@ import AppKit
             precondition(sent == saved)
         }
         print("Two confirmed Finder files transferred in order and matched byte for byte")
+
+        func camera() -> NSString? {
+            var error: NSString?
+            service.takePhotoWithGalaxy(board, userData: nil, error: &error)
+            return error
+        }
+        var reviewed = 0, cameras = 0
+        service.takePhoto = { selected in
+            precondition(selected.path == root.path)
+            cameras += 1
+            return true
+        }
+        service.confirmPhoto = { selected, medium in
+            precondition(selected.path == root.path && medium == "Wi-Fi")
+            reviewed += 1
+            return reviewed == 2
+        }
+        board.setString(root.path, forType: .string)
+        precondition(camera() != nil)
+        write([root, root])
+        precondition(camera() != nil)
+        write([root])
+        precondition(submit() != nil && camera() == nil)
+        wait("camera cancellation") { reviewed == 1 }
+        precondition(cameras == 0 && camera() == nil)
+        board.clearContents()
+        wait("camera selection") { cameras == 1 }
+        precondition(errors.count == 2 && starts == 2)
+        print("Finder camera service required a single folder and a confirmed request")
     }
 }

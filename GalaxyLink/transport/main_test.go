@@ -191,8 +191,10 @@ func TestTransport(t *testing.T) {
 		return string(b)
 	}
 	kinds := make(chan string, 16)
+	video := sampleJPEG(64 << 10)
 	go func() {
 		s := bufio.NewScanner(output)
+		s.Buffer(nil, maxLine+1)
 		for s.Scan() {
 			var m struct {
 				Kind, Medium string
@@ -200,6 +202,7 @@ func TestTransport(t *testing.T) {
 				Replacement  bool
 				ID           string
 				Offset, Size int
+				Seq          int
 				Data         []byte
 			}
 			if err := json.Unmarshal(s.Bytes(), &m); err != nil {
@@ -211,6 +214,10 @@ func TestTransport(t *testing.T) {
 					kinds <- "corrupt image chunk"
 					return
 				}
+			}
+			if m.Kind == "webcamFrame" && (m.ID != id || m.Seq != 1 || !bytes.Equal(m.Data, video)) {
+				kinds <- "corrupt webcam frame"
+				return
 			}
 			if m.Kind == "dropChunk" {
 				if m.ID != id || m.Offset != 0 || !bytes.Equal(m.Data, bytes.Repeat([]byte{0xff}, len(m.Data))) {
@@ -467,8 +474,32 @@ func TestTransport(t *testing.T) {
 		fmt.Fprintln(parent, handoff)
 		line(active, handoff)
 	}
+	// Send the same webcam messages on every authenticated route before
+	// a valid hotspot request/result. On either fallback connection, the
+	// first forwarded messages in *both* directions must be the hotspot pair.
+	companion := func(active *tls.Conn, onWiFi bool) {
+		t.Helper()
+		start := `{"action":"start","at":1,"id":"` + id + `","kind":"webcam","seq":0}`
+		request := `{"at":1,"id":"` + id + `","kind":"hotspot"}`
+		fmt.Fprintln(parent, start)
+		fmt.Fprintln(parent, request)
+		if onWiFi {
+			line(active, start)
+		}
+		line(active, request)
+		fmt.Fprintln(active, `{"kind":"webcamState","id":"`+id+`","state":"live"}`)
+		raw := packet(t, map[string]any{"kind": "webcamFrame", "id": id, "seq": 1, "data": video})
+		fmt.Fprintln(active, strings.ReplaceAll(string(raw), "/", `\/`))
+		fmt.Fprintln(active, `{"kind":"hotspotResult","id":"`+id+`","reason":"opened"}`)
+		if onWiFi {
+			expect("webcamState")
+			expect("webcamFrame")
+		}
+		expect("hotspotResult")
+	}
 	issue(preferred, "mediaNext", "media")
 	continuity(preferred, maxDropChunk)
+	companion(preferred, true)
 
 	// Disable Wi-Fi only. Bluetooth stays ahead of mobile, then its loss
 	// promotes mobile with nearby=false. Verify both data directions.
@@ -480,6 +511,7 @@ func TestTransport(t *testing.T) {
 	line(local, probe)
 	issue(local, "ring", "finder")
 	continuity(local, maxBLEChunk)
+	companion(local, false)
 	local.Close()
 	expect("connected mobile false")
 	line(fallback, primary)
@@ -487,6 +519,7 @@ func TestTransport(t *testing.T) {
 	line(fallback, probe)
 	issue(fallback, "decline", "call")
 	continuity(fallback, maxDropChunk)
+	companion(fallback, false)
 	fmt.Fprintln(fallback, `{"kind":"mobile","enabled":false}`)
 	fmt.Fprintln(fallback, `{"kind":"wifi","enabled":true}`)
 	fmt.Fprintln(fallback, `{"kind":"notice"}`)

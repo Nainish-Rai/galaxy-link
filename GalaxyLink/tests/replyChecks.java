@@ -196,13 +196,15 @@ class Context {
 class NotificationListenerService extends Context {
     StatusBarNotification[] events={};
     StatusBarNotification[] getActiveNotifications(){return events;}
+    final List<String> canceled=new ArrayList<>();
+    void cancelNotification(String key){canceled.add(key);}
     void onDestroy(){}
 }
 class Bridge {
-    static boolean continuity=true,listening;
+    static boolean continuity=true,listening,v2;
     static String off="";
     static void start(Context c){}
-    static void stateChanged(Context c){PhoneReplies.stateChanged(c);}
+    static void stateChanged(Context c){PhoneReplies.stateChanged(c);PhoneDismiss.stateChanged(c);}
     static boolean enabled(Context c,String name){return !name.equals(off);}
     static String digest(String s){return Integer.toHexString(s.hashCode());}
     static boolean allowed(String s){return !s.contains("redacted");}
@@ -216,8 +218,8 @@ class Link {
     static Object session = new Object();
     static Object sessionKey(){return session;}
     static JSONObject last;
-    static boolean connected(){return true;}
-    static boolean send(JSONObject m){last=m;return true;}
+    static boolean connected(){return session!=null;}
+    static boolean send(JSONObject m){if(!connected())return false; last=m;return true;}
 }
 class PhoneMedia {static void start(Alerts a){} static void stop(){}}
 class PhoneFinder {static void stop(Context c){}}
@@ -262,6 +264,7 @@ class Notification {
         RemoteInput[] getRemoteInputs(){return new RemoteInput[]{input};}
     }
     int flags,visibility;
+    long when;
     String category="msg";
     Bundle extras=new Bundle();
     Action[] actions={new Action()};
@@ -271,6 +274,8 @@ class StatusBarNotification {
     Notification.Action action=n.actions[0];
     String pkg="chat", user="owner", op="chat", key=UUID.randomUUID().toString();
     long posted=100;
+    boolean clearable=true;
+    boolean isClearable(){return clearable;}
     StatusBarNotification(){n.extras.putCharSequence("title","Sample conversation");n.extras.putCharSequence("text","Hello");}
     String getKey(){return key;}
     int getUid(){return 7;}

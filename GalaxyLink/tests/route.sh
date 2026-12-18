@@ -20,15 +20,21 @@ cat >> "$out/Link.java" <<'JAVA'
         active.route(ble,false);
         if(active.selected!=wifi) throw new AssertionError("Late standby message lost Wi-Fi");
         active.route(ble,true);
-        ble.probe(true,"test-address");
-        if(supportsContinuity()) throw new AssertionError("Standby negotiation leaked to Wi-Fi");
+        ble.probe(true,true,"test-address");
+        if(supportsContinuity() || supportsV2()) throw new AssertionError("Standby negotiation leaked to Wi-Fi");
         active.route(wifi,false);
         if(active.selected!=ble) throw new AssertionError("Bluetooth must take over");
-        if(!supportsContinuity() || !"test-address".equals(pairingAddress()))
+        if(!supportsContinuity() || !supportsV2() || !"test-address".equals(pairingAddress()))
             throw new AssertionError("Probe lost during promotion");
         active.route(replacement,true);
-        if(supportsContinuity() || !pairingAddress().isEmpty())
+        if(supportsContinuity() || supportsV2() || !pairingAddress().isEmpty())
             throw new AssertionError("Replacement inherited old handshake");
+        replacement.probe(true,null,null);
+        if (!supportsContinuity() || supportsV2()) throw new AssertionError("Legacy macOS peer");
+        replacement.probe(true,true,null);
+        if (!supportsV2()) throw new AssertionError("New handshake was ignored");
+        replacement.probe(false,true,null);
+        if (supportsV2()) throw new AssertionError("V2 requires continuity");
         active.route(ble,false);
         if(active.selected!=replacement) throw new AssertionError("Old disconnect dropped current session");
         active.route(wifi,true);

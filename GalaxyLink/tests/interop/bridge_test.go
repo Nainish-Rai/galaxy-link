@@ -17,7 +17,7 @@ func TestRoundTrip(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			mac := exec.CommandContext(ctx, "../mac-test", t.TempDir(), medium)
-			phone := exec.CommandContext(ctx, "java", "-cp", "../classes:../android-json.jar", "local.galaxylink.Phone", medium)
+			phone := exec.CommandContext(ctx, "java", "-Djava.awt.headless=true", "-cp", "../classes:../android-json.jar", "local.galaxylink.Phone", medium)
 			pipe := func(src, dst *exec.Cmd, fromPhone bool) func() {
 				in, err := src.StdoutPipe()
 				if err != nil {

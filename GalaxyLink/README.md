@@ -2,23 +2,77 @@
 
 Galaxy Link connects one Samsung phone to one Mac over shared Wi-Fi, Bluetooth Low Energy or a direct mobile data connection. No account, cloud relay, screen mirroring or wireless debugging is needed. The Mac runs a menu bar helper at login. Android binds the notification listener in the background. After installation, you can unplug USB.
 
+## Galaxy Link 2.0
+
+Update both helpers to unlock the new phone actions. Open the phone icon in the Mac menu bar to find them. On Android, **Allow Galaxy Link notifications** lets you tap a request without first opening the helper. If notifications are off, open Galaxy Link on the phone and use its pending request button. A request alone never starts the camera, shares library images or turns on tethering.
+
+### Continuity Camera
+
+1. In Finder, right-click a single destination folder and choose **Services → Take Photo with Galaxy**. Confirm the destination. macOS may ask for folder access. To save in **Downloads/Galaxy Link** instead, use **Camera & Photos → Take Photo with Galaxy** in the Mac menu.
+2. Unlock the Galaxy and tap the notification or **Review photo request** within three minutes. Tap **Open camera**, allow camera access if requested, take the shot and confirm it.
+3. Use **Show in Finder** to see the saved photo. If the device disconnects or you cancel, start a fresh request.
+
+Keep **Universal Drop** and **Camera and recent photos** enabled on the phone. The camera writes to a temporary file for that request. Like other original files, a photo may contain location and camera metadata. To paste an image without the original file metadata, use [Send to Mac](#send-a-photo-from-samsung-gallery).
+
+### Recent Photos
+
+Choose **Camera & Photos → Recent Photos…**. On the unlocked Galaxy, review the request and tap **Share photos**. For limited access, choose selected images in the Android permission prompt. Use **Change selected photos** to revise that set on a supported phone.
+
+The Mac receives up to 12 thumbnails. Choose one and click **Save Original** to transfer the file to **Downloads/Galaxy Link**. Keep the phone unlocked for the transfer. Each selection can be downloaded once per approval. Thumbnails expire after five minutes or a connection change. **Refresh** asks the phone for fresh approval. Saved files remain on the Mac.
+
+### Smart Clipboard
+
+Choose **Smart Clipboard → Keep Clipboard History** to opt in. Use **⌥V** or **Browse Clipboard…** to search by text or device, then use the arrow keys and **Return** or click **Copy**. Paste with **⌘V** in the destination app. Restoring an item updates the Mac clipboard locally without sending it back to the phone. If another app owns the shortcut, use the menu.
+
+History starts with the next eligible copy. It includes Mac text and images and items received from Galaxy Link. It does not import the phone keyboard’s history. Up to 30 entries and 64 MiB stay in memory for at most an hour. Use **Clear History** at any time. Turning history off, quitting, switching users or sleeping clears the list. Local history and **Sync Clipboard** are separate settings. Secret filters can miss sensitive text, and images are not scanned for secrets.
+
+### Two-way dismissal and adaptive notifications
+
+**Dismiss alerts from Mac** starts enabled on the Galaxy. Removing a phone alert clears its mirrored Mac copy while connected. To clear a supported alert from the Mac, choose **Dismiss on Galaxy**. Closing the notification also works when macOS reports an explicit dismissal. Letting a banner time out has no effect. Only clearable, current alerts with a matching action qualify. Actions expire within 24 hours. A replaced alert needs its own action.
+
+**Automations → Adaptive Notifications** starts enabled for WhatsApp, Slack and Gmail. A matching foreground Mac app suppresses the mirrored copy and leaves the original on the Galaxy. Turn each switch on or off independently. Use **Choose Gmail App…** for a dedicated mail client or installed Gmail web app. This matches the entire frontmost app across accounts. Galaxy Link does not inspect tabs, conversations or inboxes to decide whether to hide an alert.
+
+### Automatic Audio Pause
+
+Turn on **Automations → Automatic Audio Pause → Pause During Incoming Calls**. Start Music, TV or Spotify and choose **Allow Open Players…** to authorize automation of those apps. Galaxy Link pauses supported playback on a detected incoming call. It attempts to resume only media it paused when the call ends. A changed track, manual playback change or lost call signal can prevent resumption.
+
+**Include Browser Media** is a separate opt-in for the active tab in the front window of Safari, Chrome, Edge or Brave. The browser must allow JavaScript from Apple Events. That browser permission also permits scripts from other authorized automation clients. Leave it off if you prefer native player controls only. Some embedded or protected players cannot be controlled.
+
+### Proximity Lock
+
+Turn on **Automations → Proximity Lock** and grant macOS Accessibility access if prompted. Leave Bluetooth fallback enabled. After 30 seconds of authenticated Bluetooth proximity, the Mac watches for sustained absence. When both the nearby link and hands-free connection are gone for 30 seconds, a 20-second warning appears. Click **Keep Mac Unlocked**, use the Mac or reconnect the phone to cancel.
+
+This sends the macOS Lock Screen shortcut. It never unlocks the computer. Signal loss or turning off Bluetooth on the phone can look like walking away. Wi-Fi and mobile data alone cannot arm it. Keep your usual macOS lock and password settings.
+
+### Instant Hotspot
+
+Open **Galaxy Hotspot → Request Galaxy Hotspot**. The Galaxy shows a 90-second request. Tap it or **Open Mobile Hotspot settings** in the phone helper. Switch on Mobile Hotspot yourself, then select it in the Mac Wi-Fi menu. An acknowledgment confirms that settings opened. Connection and internet access still depend on your Samsung and carrier settings. Mobile data charges may apply.
+
+**Offer Hotspot When Wi-Fi Drops** starts on. With phone alerts and Mac notifications enabled, the Mac can offer the action once after an eight-second Wi-Fi interruption if an authenticated fallback is available within two minutes. Leave **Hotspot requests from Mac** enabled on the Galaxy. Bluetooth works for the request even if the Mac has lost internet access.
+
+### Galaxy Webcam
+
+Connect both devices to the same Wi-Fi network. Keep **Galaxy Webcam** enabled on the phone. Choose **Camera & Photos → Start Galaxy Webcam…** on the Mac, then tap the request or **Review webcam request** on the Galaxy within one minute. Choose the front or rear camera. If Android asks for permission, allow camera access and choose the camera again. Keep that screen open and the phone unlocked.
+
+The native preview uses video only, up to 640 × 480 or its portrait equivalent, at up to 12.5 frames per second. A phone lock, loss of foreground focus, connection change or **Stop** ends the stream. It never falls back to cellular or Bluetooth. The regular locally signed build is preview-only. Meet, Zoom and other system camera clients require the [optional signed and approved native camera extension](camera-extension/README.md).
+
 ## Automatic switching
 
 The helpers automatically prefer shared Wi-Fi, then Bluetooth, then direct mobile data. They switch back as soon as a higher-priority connection authenticates. You can check the active route on either device.
 
 ### Mobile data
 
-Leave **Mobile Data Fallback** enabled on both devices to use cellular when local connections are unavailable. The Mac must be awake and online. The phone must have working cellular data as its default internet connection. Galaxy Link does not bypass a phone VPN or force cellular data while another Wi-Fi network is the default. Carrier data and roaming charges may apply.
+Leave **Connection → Mobile Data Fallback** enabled on the Mac and **Mobile data fallback** on the Galaxy to use cellular when local connections are unavailable. The Mac must be awake and online. The phone must have working cellular data as its default internet connection. Galaxy Link does not bypass a phone VPN or force cellular data while another Wi-Fi network is the default. Carrier data and roaming charges may apply.
 
 When the Mac menu shows **Mobile data · Direct**, the devices have connected without a relay. This does not indicate physical proximity. Connection setup can take several seconds. If the carrier, firewall or router blocks a direct connection, sync pauses and retries automatically. The helpers do not queue missed events. To stop cellular sync, turn off mobile fallback on either device. To stop both devices from contacting public discovery services, turn it off on both.
 
 ### Bluetooth and proximity
 
-Leave **Bluetooth fallback** on in Galaxy Link on both devices. Allow Bluetooth access on macOS and **Nearby devices** on Android. Bluetooth works without internet or a shared Wi-Fi network. The phone looks for Galaxy Link’s service and only trusts the paired Mac. The Mac prefers the private Wi-Fi connection and keeps Bluetooth ready for fallback. When Wi-Fi reconnects and authenticates, it takes over automatically.
+Leave **Connection → Bluetooth Fallback** on in the Mac menu and **Bluetooth fallback** on in the phone helper. Allow Bluetooth access on macOS and **Nearby devices** on Android. Bluetooth works without internet or a shared Wi-Fi network. The phone looks for Galaxy Link’s service and only trusts the paired Mac. The Mac prefers the private Wi-Fi connection and keeps Bluetooth ready for fallback. When Wi-Fi reconnects and authenticates, it takes over automatically.
 
 The Mac menu shows **Galaxy nearby** and the phone shows **Mac nearby** when the paired Bluetooth session is authenticated. Nearby indicates Bluetooth reachability and cannot measure distance. It can take a few seconds to clear after signal loss. No location service is used. Turning off Bluetooth fallback on either helper leaves Wi-Fi sync available.
 
-When Wi-Fi is active and the phone is nearby, choose **Test Bluetooth for 20 Seconds** in the Mac menu. This closes only Galaxy Link’s Wi-Fi route. Use **Resume Wi-Fi** to end the test early. The phone can take up to another retry interval to reconnect. Traffic stays on Bluetooth during retries. The test never changes system Wi-Fi or the clipboard.
+When Wi-Fi is active and the phone is nearby, choose **Connection → Test Bluetooth for 20 Seconds** in the Mac menu. This closes only Galaxy Link’s Wi-Fi route. Use **Resume Wi-Fi** to end the test early. The phone can take up to another retry interval to reconnect. Traffic stays on Bluetooth during retries. The test never changes system Wi-Fi or the clipboard.
 
 ## One UI shortcuts
 
@@ -39,7 +93,7 @@ Tap the icon normally to open all settings. These shortcuts leave the Side butto
 - For a reliable manual send, add **Copy to Mac** through the edit button in the phone’s Quick Settings panel, or use **Send copied text or image now** in Galaxy Link. This also works without enabling the optional accessibility service.
 - If sync stops, check Bluetooth and Nearby devices access, or connect the devices to the same private IPv4 subnet with local communication allowed. Check Galaxy Link’s local network and notification permissions on the Mac and notification access on Android. Samsung battery restrictions or deep sleep may interrupt the background connection. The helper retries automatically when connectivity returns.
 
-## Sharing in Galaxy Link 1.7
+## Sharing between devices
 
 Update both helpers. The phone’s **Sharing** section has separate switches for **Universal Drop**, **Handoff** and **Reply from Mac**. They start enabled. Both devices must be connected to send. An older peer can still use the earlier sync features.
 
@@ -116,7 +170,7 @@ For mobile setup, PeerJS Cloud (`0.peerjs.com`) exchanges authenticated WebRTC c
 
 The Mac advertises a common Bluetooth service UUID. The Bluetooth Low Energy data service carries TLS traffic. A local socket on 127.0.0.1 connects the Mac Bluetooth service to the same authenticated transport as Wi-Fi. The service sends user data on one route at a time. Content in flight can be lost on an abrupt disconnect and is never stored for replay. The Mac advertises Wi-Fi availability through Bonjour. Android tries the advertised address, last verified address and installation address only on the current local Wi-Fi subnet. Certificates are pinned during USB installation. Android stores the client private key in Android Keystore. The Mac private key and APK signing identity are kept under the owner's private Application Support directory outside this project. Back up that directory securely to retain the ability to update this installation. Do not publish the personalized build directory.
 
-Clipboard sync replaces the receiving clipboard. It supports text up to 16 KiB. Sensitivity markers and pattern filters skip common codes and credentials and may also skip ordinary text. The phone skips items marked sensitive. Images are re-encoded without the original URI or EXIF metadata. Text visible inside pictures is not checked for secrets. Detection is imperfect. Pause sync before copying sensitive material. Notification previews may include private information and appear in macOS Notification Center. Disable previews on the phone to send app names only. No clipboard or alert history is written by the helpers. The local status file contains only flags, counts, battery level and service status.
+Clipboard sync replaces the receiving clipboard. It supports text up to 16 KiB. Sensitivity markers and pattern filters skip common codes and credentials and may also skip ordinary text. The phone skips items marked sensitive. Clipboard images are re-encoded without the original URI or EXIF metadata. Text visible inside pictures is not checked for secrets. Detection is imperfect. Pause sync and disable clipboard history before copying sensitive material. Notification previews may include private information and appear in macOS Notification Center. Disable previews on the phone to send app names only. Galaxy Link keeps optional clipboard history in memory only. It writes no clipboard or alert history to disk. The local status file contains only flags, counts, battery level and service status.
 
 ## Rebuild on the original Mac
 
@@ -130,6 +184,12 @@ bash install-phone.sh
 bash install-mac.sh
 bash tests/filter.sh
 bash tests/route.sh
+bash tests/photo-mac.sh
+bash tests/smart-clipboard.sh
+bash tests/mac-automation.sh
+bash tests/hotspot.sh
+bash tests/webcam.sh
+bash camera-extension/check.sh
 bash tests/drop-mac.sh
 bash tests/finder-service.sh --installed
 bash tests/drop-phone.sh
@@ -151,7 +211,7 @@ python3 tests/shortcuts.py
 (cd direct && go mod verify && go test -race ./... && go vet ./...)
 ```
 
-For a local build without installation, use `bash build-phone.sh` and `BUILD_ONLY=1 bash install-mac.sh`. The sharing checks following `tests/route.sh` through `tests/share-manifest.py` run without a connected phone. Omit `--installed` from the Finder check to skip checking the installed Mac app’s service registration. The interoperability test verifies the SHA-256 of a test-only Android JSON jar downloaded from Maven Central. For offline runs, set `ANDROID_JSON_JAR` to the path of that jar. The optional `PHONE_REPLIES=1` check runs on the connected Galaxy. It uses Android’s native reply format with a simulated notification and recipient. No messaging app is contacted.
+For a local build without installation, use `bash build-phone.sh` and `BUILD_ONLY=1 bash install-mac.sh`. The checks following `tests/route.sh` through `tests/share-manifest.py` run without a connected phone. Omit `--installed` from the Finder check to skip checking the installed Mac app’s service registration. The interoperability test verifies the SHA-256 of a test-only Android JSON jar downloaded from Maven Central. For offline runs, set `ANDROID_JSON_JAR` to the path of that jar. The optional `PHONE_REPLIES=1` check runs on the connected Galaxy. It uses Android’s native reply format with a simulated notification and recipient. No messaging app is contacted.
 
 For an optional live signaling check, run `(cd direct && DISCOVERY_CHECK=1 go test -count=1 -run TestLiveSetup .)`. This exchanges a test offer through PeerJS with temporary identities. To verify an actual cellular path, use **Test Connection** in the Mac menu while it shows **Mobile data · Direct**. This sends a probe. With clipboard sync enabled over Wi-Fi or cellular, the phone also generates a test image. The Mac reads it back on a private test pasteboard and shows **Test image received**. Neither system clipboard is used for this check.
 

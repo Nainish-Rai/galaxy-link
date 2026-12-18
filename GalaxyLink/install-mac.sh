@@ -9,15 +9,18 @@ mkdir -p build "$HOME/Applications" "$HOME/Library/LaunchAgents"
 stage=$(mktemp -d "$PWD/build/mac.XXXXXX")
 # Keep older build copies out of Spotlight's app search.
 bundle="$stage/assembled.bundle"
-mkdir -p "$bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp mac/Info.plist "$bundle/Contents/"
+cp brand/GalaxyLink.icns "$bundle/Contents/Resources/"
 (cd transport && go test ./... && go build -trimpath -o "$bundle/Contents/MacOS/transport" .)
 (cd direct && go test ./... && go build -trimpath -ldflags="-s -w" -o "$bundle/Contents/MacOS/galaxyp2p" .)
 codesign -s - --force "$bundle/Contents/MacOS/galaxyp2p"
 cp mac/Agent.swift "$stage/main.swift"
 swiftc -O -warnings-as-errors "$stage/main.swift" mac/BlePeripheral.swift mac/ClipboardImage.swift \
     mac/PhoneControls.swift mac/HandsFree.swift mac/UniversalDrop.swift mac/NotificationReplies.swift \
-    mac/WebHandoff.swift mac/FinderService.swift -framework IOBluetooth -o "$bundle/Contents/MacOS/GalaxyLink"
+    mac/WebHandoff.swift mac/FinderService.swift mac/GalaxyPhotos.swift mac/GalaxyHotspot.swift \
+    mac/CameraBridge.swift mac/GalaxyWebcam.swift mac/NotificationSync.swift mac/SmartClipboard.swift \
+    mac/ProximityLock.swift mac/CallPause.swift -framework IOBluetooth -o "$bundle/Contents/MacOS/GalaxyLink"
 codesign -s - --force "$bundle/Contents/MacOS/transport"
 codesign -s - --force "$bundle"
 codesign --verify --strict --deep --verbose=1 "$bundle"

@@ -8,13 +8,15 @@ final class FinderService: NSObject {
     private var reviewing = false
     var confirm = FinderService.showConfirmation
     var problem = FinderService.showProblem
+    var takePhoto: ((URL) -> Bool)?
+    var confirmPhoto = FinderService.showPhotoConfirmation
 
     init(drop: UniversalDrop, route: @escaping () -> String) {
         self.drop = drop
         self.route = route
     }
 
-    static func selection(_ board: NSPasteboard) -> [URL]? {
+    static func selection(_ board: NSPasteboard, folder: Bool = false) -> [URL]? {
         guard board.name != .general else { return nil }
         let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
         let urls: [URL]
@@ -28,13 +30,13 @@ final class FinderService: NSObject {
                       let file = URL(string: value),
                       file.isFileURL, file.host == nil || file.host == "" || file.host == "localhost",
                       file.user == nil, file.password == nil, file.port == nil,
-                      file.query == nil, file.fragment == nil, !file.hasDirectoryPath else { return nil }
+                      file.query == nil, file.fragment == nil, folder || !file.hasDirectoryPath else { return nil }
                 return file
             }
             guard urls.count == items.count else { return nil }
         } else if let names = board.propertyList(forType: filenames) as? [String],
-                  names.count <= 32, names.allSatisfy({ $0.hasPrefix("/") && !$0.hasSuffix("/") }) {
-            urls = names.map { URL(fileURLWithPath: $0, isDirectory: false) }
+                  names.count <= 32, names.allSatisfy({ $0.hasPrefix("/") && (folder || !$0.hasSuffix("/")) }) {
+            urls = names.map { URL(fileURLWithPath: $0, isDirectory: folder) }
         } else { return nil }
         guard !urls.isEmpty, urls.allSatisfy({ file in
             file.path.hasPrefix("/") && !file.path.unicodeScalars.contains {
@@ -44,7 +46,51 @@ final class FinderService: NSObject {
                 }
             }
         }) else { return nil }
+        if folder {
+            guard urls.count == 1, !urls[0].pathComponents.contains(".."),
+                  !urls[0].pathComponents.contains(".") else { return nil }
+        }
         return urls
+    }
+
+    @objc(takePhotoWithGalaxy:userData:error:)
+    func takePhotoWithGalaxy(_ board: NSPasteboard, userData: String?,
+                             error: AutoreleasingUnsafeMutablePointer<NSString?>?) {
+        guard !reviewing else {
+            error?.pointee = "Finish the open Galaxy Link request first."
+            return
+        }
+        guard let folder = Self.selection(board, folder: true)?.first else {
+            error?.pointee = "Choose one folder for your Galaxy photo."
+            return
+        }
+        reviewing = true
+        perform(#selector(reviewPhoto(_:)), with: folder as NSURL, afterDelay: 0)
+    }
+
+    @objc private func reviewPhoto(_ folder: URL) {
+        defer { reviewing = false }
+        guard drop.available, takePhoto != nil else {
+            problem("Connect your Galaxy and enable Universal Drop and photos on the phone.")
+            return
+        }
+        let medium = route()
+        guard confirmPhoto(folder, medium) else { return }
+        guard drop.available, route() == medium, takePhoto?(folder) == true else {
+            problem("Check folder access, the connection and photo settings in Galaxy Link, then try again.")
+            return
+        }
+    }
+
+    private static func showPhotoConfirmation(_ folder: URL, _ medium: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Take Photo with Galaxy"
+        alert.informativeText = "Open the request on your phone. Your photo will be saved over " +
+            medium + " in this folder.\n\n" + (folder.path as NSString).abbreviatingWithTildeInPath
+        alert.addButton(withTitle: "Request Photo")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc(sendToGalaxy:userData:error:)
@@ -107,7 +153,7 @@ final class FinderService: NSObject {
 
     private static func showProblem(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Send to Galaxy"
+        alert.messageText = "Galaxy Link"
         alert.informativeText = message
         alert.addButton(withTitle: "OK")
         NSApp.activate(ignoringOtherApps: true)
