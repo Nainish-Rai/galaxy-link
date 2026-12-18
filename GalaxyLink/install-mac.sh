@@ -17,7 +17,7 @@ codesign -s - --force "$bundle/Contents/MacOS/galaxyp2p"
 cp mac/Agent.swift "$stage/main.swift"
 swiftc -O -warnings-as-errors "$stage/main.swift" mac/BlePeripheral.swift mac/ClipboardImage.swift \
     mac/PhoneControls.swift mac/HandsFree.swift mac/UniversalDrop.swift mac/NotificationReplies.swift \
-    mac/WebHandoff.swift -framework IOBluetooth -o "$bundle/Contents/MacOS/GalaxyLink"
+    mac/WebHandoff.swift mac/FinderService.swift -framework IOBluetooth -o "$bundle/Contents/MacOS/GalaxyLink"
 codesign -s - --force "$bundle/Contents/MacOS/transport"
 codesign -s - --force "$bundle"
 codesign --verify --strict --deep --verbose=1 "$bundle"
@@ -43,3 +43,6 @@ cat > "$agent" <<PLIST
 PLIST
 plutil -lint "$agent"
 launchctl bootstrap "$domain" "$agent"
+# Refresh the installed bundle's Finder service without restarting Finder.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+/System/Library/CoreServices/pbs -update

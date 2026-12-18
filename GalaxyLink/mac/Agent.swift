@@ -193,6 +193,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         }
         controls.transmit = transmit
         drop.transmit = transmit
+        NSApp.servicesProvider = FinderService(drop: drop) { [weak self] in self?.routeName ?? "" }
         handoff.transmit = transmit
         replies.transmit = transmit
         drop.changed = { [weak self] in self?.update() }
@@ -247,6 +248,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
 
     func applicationWillTerminate(_ notification: Notification) {
         quitting = true
+        NSApp.servicesProvider = nil
         clearContinuity()
         controls.clear()
         handsFree.stop()

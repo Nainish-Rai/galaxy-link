@@ -7,8 +7,20 @@
  <key>CFBundleDisplayName</key><string>Galaxy Link</string>
  <key>CFBundleExecutable</key><string>GalaxyLink</string>
  <key>CFBundlePackageType</key><string>APPL</string>
- <key>CFBundleVersion</key><string>8</string>
- <key>CFBundleShortVersionString</key><string>1.7</string>
+ <key>CFBundleVersion</key><string>9</string>
+ <key>CFBundleShortVersionString</key><string>1.7.1</string>
+ <key>NSServices</key>
+ <array>
+  <dict>
+   <key>NSMenuItem</key><dict><key>default</key><string>Send to Galaxy</string></dict>
+   <key>NSMessage</key><string>sendToGalaxy</string>
+   <key>NSPortName</key><string>Galaxy Link</string>
+   <key>NSSendFileTypes</key><array><string>public.data</string></array>
+   <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+   <key>NSRestricted</key><true/>
+   <key>NSServiceDescription</key><string>Send selected files to your paired Galaxy with Universal Drop.</string>
+  </dict>
+ </array>
  <key>NSAppleEventsUsageDescription</key><string>Share the current webpage with your Galaxy only when you choose Handoff.</string>
  <key>NSDownloadsFolderUsageDescription</key><string>Save files sent from your paired Galaxy in Downloads/Galaxy Link.</string>
  <key>LSUIElement</key><true/>

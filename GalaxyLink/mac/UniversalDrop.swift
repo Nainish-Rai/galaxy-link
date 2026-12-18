@@ -325,10 +325,14 @@ final class UniversalDrop: NSObject {
         enqueue([url], document: true)
     }
 
+    func canEnqueue(_ urls: [URL]) -> Bool {
+        !urls.isEmpty && urls.count + queue.count + (sending == nil ? 0 : 1) <= 32 &&
+            urls.allSatisfy { $0.isFileURL && safeDropName($0.lastPathComponent.precomposedStringWithCanonicalMapping) }
+    }
+
     private func enqueue(_ urls: [URL], document: Bool) -> Bool {
         guard available, !document || documentsEnabled else { return false }
-        guard !urls.isEmpty, urls.count + queue.count + (sending == nil ? 0 : 1) <= 32,
-              urls.allSatisfy({ $0.isFileURL && safeDropName($0.lastPathComponent.precomposedStringWithCanonicalMapping) }) else {
+        guard canEnqueue(urls) else {
             feedback = "Choose up to 32 regular files with simple names"
             refresh()
             return false

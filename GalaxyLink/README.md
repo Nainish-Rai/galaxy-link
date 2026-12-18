@@ -45,7 +45,7 @@ Update both helpers. The phone’s **Sharing** section has separate switches for
 
 ### Universal Drop
 
-- **Mac to Galaxy** — Drag up to 32 regular files from Finder onto the phone icon in the menu bar, or use **Send Files to Galaxy…**.
+- **Mac to Galaxy** — Select up to 32 regular files in Finder, right-click and choose **Services → Send to Galaxy**. Review the paths and connection, then click **Send**. The Finder action comes with Mac helper 1.7.1 and works with Android helper 1.7. You can also drag files onto the phone icon in the menu bar or use **Send Files to Galaxy…**.
 - **Galaxy to Mac** — Choose **Share → Drop to Mac** for one file and confirm, or tap **Send a file to Mac** in Galaxy Link. In Gallery, **Drop to Mac** sends the original file with metadata. **Send to Mac** puts a re-encoded photo on the Mac clipboard.
 - **Receiving** — Each device saves files in **Downloads/Galaxy Link**. Allow Downloads access on the Mac if prompted. Choose **Show in Finder** or **View received file** to locate the last arrival. You can also browse Downloads directly. Transfers leave both clipboards alone.
 
@@ -131,6 +131,7 @@ bash install-mac.sh
 bash tests/filter.sh
 bash tests/route.sh
 bash tests/drop-mac.sh
+bash tests/finder-service.sh --installed
 bash tests/drop-phone.sh
 bash tests/interop.sh
 bash tests/replies.sh
@@ -150,7 +151,7 @@ python3 tests/shortcuts.py
 (cd direct && go mod verify && go test -race ./... && go vet ./...)
 ```
 
-For a local build without installation, use `bash build-phone.sh` and `BUILD_ONLY=1 bash install-mac.sh`. The six sharing checks following `tests/route.sh` run without a connected phone. The interoperability test verifies the SHA-256 of a test-only Android JSON jar downloaded from Maven Central. For offline runs, set `ANDROID_JSON_JAR` to the path of that jar. The optional `PHONE_REPLIES=1` check runs on the connected Galaxy. It uses Android’s native reply format with a simulated notification and recipient. No messaging app is contacted.
+For a local build without installation, use `bash build-phone.sh` and `BUILD_ONLY=1 bash install-mac.sh`. The sharing checks following `tests/route.sh` through `tests/share-manifest.py` run without a connected phone. Omit `--installed` from the Finder check to skip checking the installed Mac app’s service registration. The interoperability test verifies the SHA-256 of a test-only Android JSON jar downloaded from Maven Central. For offline runs, set `ANDROID_JSON_JAR` to the path of that jar. The optional `PHONE_REPLIES=1` check runs on the connected Galaxy. It uses Android’s native reply format with a simulated notification and recipient. No messaging app is contacted.
 
 For an optional live signaling check, run `(cd direct && DISCOVERY_CHECK=1 go test -count=1 -run TestLiveSetup .)`. This exchanges a test offer through PeerJS with temporary identities. To verify an actual cellular path, use **Test Connection** in the Mac menu while it shows **Mobile data · Direct**. This sends a probe. With clipboard sync enabled over Wi-Fi or cellular, the phone also generates a test image. The Mac reads it back on a private test pasteboard and shows **Test image received**. Neither system clipboard is used for this check.
 

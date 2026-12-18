@@ -1,3 +1,7 @@
+# Galaxy Link 1.7.1 for Mac
+
+The Mac app passed signature verification. macOS registered one **Send to Galaxy** service for Finder file selections. The helper reconnected to the paired Galaxy with Universal Drop enabled. The Finder tests used an isolated selection pasteboard, a simulated confirmation and a second local receiver. Two files arrived in order with matching bytes. Cancellation, a changing connection, unsupported selections and oversized queues were rejected. The checks did not operate Finder’s right-click menu.
+
 # Galaxy Link 1.7 verification
 
 ## On the paired devices
