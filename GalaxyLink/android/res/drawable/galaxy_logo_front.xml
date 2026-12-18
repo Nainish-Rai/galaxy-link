@@ -1,43 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Same orbit geometry as brand/galaxy-link.svg, centered inside the launcher mask. -->
+<!-- Generated from brand/galaxy-link.svg by brand/build-icons.sh. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
-    android:viewportWidth="1350" android:viewportHeight="1350">
-    <group android:translateX="675" android:translateY="675">
-        <path android:strokeWidth="96" android:strokeLineCap="round"
-            android:pathData="M-251.307,62.658 A259,259 0,0,1 -209.535,-152.236 A160,160 0,0,1 73.709,-14.089">
-            <aapt:attr name="android:strokeColor">
-                <gradient android:startX="-285" android:startY="-40" android:endX="104" android:endY="-20">
-                    <item android:offset="0" android:color="#ADFFF6"/>
-                    <item android:offset="0.35" android:color="#3AF5FF"/>
-                    <item android:offset="0.7" android:color="#1ACAFA"/>
-                    <item android:offset="1" android:color="#3783FF"/>
-                </gradient>
-            </aapt:attr>
-        </path>
-        <path android:strokeWidth="96" android:strokeLineCap="round"
-            android:pathData="M251.307,-62.658 A259,259 0,0,1 209.535,152.236 A160,160 0,0,1 -73.709,14.089">
-            <aapt:attr name="android:strokeColor">
-                <gradient android:startX="253" android:startY="-89" android:endX="-66" android:endY="135">
-                    <item android:offset="0" android:color="#ECE1FF"/>
-                    <item android:offset="0.42" android:color="#BA95FF"/>
-                    <item android:offset="0.75" android:color="#8562FF"/>
-                    <item android:offset="1" android:color="#5358FF"/>
-                </gradient>
-            </aapt:attr>
-        </path>
-        <path android:pathData="M-230.141,183.141 a47,47 0,1,0 94,0 a47,47 0,1,0 -94,0 Z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:startX="-197" android:startY="136" android:endX="-169" android:endY="230"
-                    android:startColor="#D9FFFF" android:endColor="#50EDF9"/>
-            </aapt:attr>
-        </path>
-        <path android:pathData="M136.141,-183.141 a47,47 0,1,0 94,0 a47,47 0,1,0 -94,0 Z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:startX="169" android:startY="-230" android:endX="197" android:endY="-136"
-                    android:startColor="#FFF4FF" android:endColor="#BFABFF"/>
-            </aapt:attr>
-        </path>
+    android:viewportWidth="1344" android:viewportHeight="1344">
+    <group android:translateX="672" android:translateY="672">
+        <path android:strokeWidth="83" android:strokeColor="#83E2FF"
+            android:pathData="M-65 -127V-20C-65 70 -28 107 62 107H127C217 107 254 70 254 -20V-127C254 -217 217 -254 127 -254H62C-28 -254 -65 -217 -65 -127Z"/>
+        <path android:strokeWidth="83" android:strokeColor="#FFFFFF"
+            android:pathData="M-127 -65H-20C70 -65 107 -28 107 62V127C107 217 70 254 -20 254H-127C-217 254 -254 217 -254 127V62C-254 -28 -217 -65 -127 -65Z"/>
+        <path android:strokeWidth="83" android:strokeColor="#83E2FF"
+            android:pathData="M-65 -127V-20"/>
     </group>
 </vector>

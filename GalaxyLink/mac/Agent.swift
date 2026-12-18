@@ -750,6 +750,12 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         }
     }
 
+    private lazy var linkMark: NSImage? = {
+        let image = NSImage(named: "GalaxyLinkTemplate")
+        image?.accessibilityDescription = "Galaxy Link"
+        return image
+    }()
+
     func update() {
         if !quitting {
             let phone = controls.status
@@ -759,9 +765,9 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
                 radioReady: ready && !sleeping && bluetoothEnabled && radioState == "Bluetooth ready",
                 handsFreeConnected: handsFree.connected)
         }
-        let symbol = connected ? "iphone.radiowaves.left.and.right" : "iphone.slash"
-        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: "Galaxy Link")
-            ?? NSImage(systemSymbolName: "smartphone", accessibilityDescription: "Galaxy Link")
+        let icon = connected
+            ? linkMark ?? NSImage(systemSymbolName: "link", accessibilityDescription: "Galaxy Link")
+            : NSImage(systemSymbolName: "iphone.slash", accessibilityDescription: "Galaxy Link disconnected")
         icon?.isTemplate = true
         item.button?.image = icon
         item.button?.toolTip = connected ? "Galaxy Link · Connected over \(routeName)" : "Galaxy Link · Waiting for phone"

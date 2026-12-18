@@ -11,7 +11,7 @@ stage=$(mktemp -d "$PWD/build/mac.XXXXXX")
 bundle="$stage/assembled.bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp mac/Info.plist "$bundle/Contents/"
-cp brand/GalaxyLink.icns "$bundle/Contents/Resources/"
+cp brand/GalaxyLink.icns brand/GalaxyLinkTemplate.pdf "$bundle/Contents/Resources/"
 (cd transport && go test ./... && go build -trimpath -o "$bundle/Contents/MacOS/transport" .)
 (cd direct && go test ./... && go build -trimpath -ldflags="-s -w" -o "$bundle/Contents/MacOS/galaxyp2p" .)
 codesign -s - --force "$bundle/Contents/MacOS/galaxyp2p"

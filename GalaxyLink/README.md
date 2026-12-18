@@ -4,7 +4,7 @@ Galaxy Link connects one Samsung phone to one Mac over shared Wi-Fi, Bluetooth L
 
 ## Galaxy Link 2.0
 
-Update both helpers to unlock the new phone actions. Open the phone icon in the Mac menu bar to find them. On Android, **Allow Galaxy Link notifications** lets you tap a request without first opening the helper. If notifications are off, open Galaxy Link on the phone and use its pending request button. A request alone never starts the camera, shares library images or turns on tethering.
+Update both helpers to unlock the new phone actions. Open the Galaxy Link icon in the Mac menu bar to find them. On Android, **Allow Galaxy Link notifications** lets you tap a request without first opening the helper. If notifications are off, open Galaxy Link on the phone and use its pending request button. A request alone never starts the camera, shares library images or turns on tethering.
 
 ### Continuity Camera
 
@@ -86,7 +86,7 @@ Tap the icon normally to open all settings. These shortcuts leave the Side butto
 
 ## Everyday use
 
-- On the Mac, open the phone icon in the menu bar for connection status, battery, sync toggles and **Test Connection**. After quitting, open **Galaxy Link** in your home Applications folder to start it again.
+- On the Mac, open the Galaxy Link icon in the menu bar for connection status, battery, sync toggles and **Test Connection**. After quitting, open **Galaxy Link** in your home Applications folder to start it again.
 - On the Samsung, open **Galaxy Link** to pause the connection or disable clipboard sync, alerts or previews. Notification access allows Android to keep the connection running. Only new eligible alerts are forwarded. Dismissing an alert on the phone asks the Mac to clear the matching copy.
 - Copy plain text on your Mac, then paste on your phone. Existing clipboard contents are skipped when connecting. Only changes made while connected are eligible.
 - For automatic sending from the phone, enable **Settings → Accessibility → Installed apps → Galaxy Link copy detection**. It watches for common English copy actions and briefly opens a visible window for clipboard access. This can miss custom copy actions or other languages. It requests neither gesture control nor the screen hierarchy. If Samsung leaves the switch on but the helper shows “Set up copy detection” after an update, switch it off and on once.
@@ -99,7 +99,7 @@ Update both helpers. The phone’s **Sharing** section has separate switches for
 
 ### Universal Drop
 
-- **Mac to Galaxy** — Select up to 32 regular files in Finder, right-click and choose **Services → Send to Galaxy**. Review the paths and connection, then click **Send**. The Finder action comes with Mac helper 1.7.1 and works with Android helper 1.7. You can also drag files onto the phone icon in the menu bar or use **Send Files to Galaxy…**.
+- **Mac to Galaxy** — Select up to 32 regular files in Finder, right-click and choose **Services → Send to Galaxy**. Review the paths and connection, then click **Send**. The Finder action comes with Mac helper 1.7.1 and works with Android helper 1.7. You can also drag files onto the Galaxy Link icon in the menu bar or use **Send Files to Galaxy…**.
 - **Galaxy to Mac** — Choose **Share → Drop to Mac** for one file and confirm, or tap **Send a file to Mac** in Galaxy Link. In Gallery, **Drop to Mac** sends the original file with metadata. **Send to Mac** puts a re-encoded photo on the Mac clipboard.
 - **Receiving** — Each device saves files in **Downloads/Galaxy Link**. Allow Downloads access on the Mac if prompted. Choose **Show in Finder** or **View received file** to locate the last arrival. You can also browse Downloads directly. Transfers leave both clipboards alone.
 
@@ -121,7 +121,7 @@ Each helper holds one pending webpage in memory for five minutes. Review the ful
 
 ## Control your Galaxy from the Mac
 
-Open the phone icon in the Mac menu bar. On the Galaxy, open **Galaxy Link → Control from Mac** to turn individual features on or off. The controls start enabled on the paired data link. Android notification access is required for media and dialer support.
+Open the Galaxy Link icon in the Mac menu bar. On the Galaxy, open **Galaxy Link → Control from Mac** to turn individual features on or off. The controls start enabled on the paired data link. Android notification access is required for media and dialer support.
 
 ### Media controls
 
