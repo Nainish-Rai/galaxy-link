@@ -16,6 +16,7 @@ class Link {
     static boolean send(org.json.JSONObject message){return false;}
 }
 class Bridge {
+    static void retrySnapshot(android.content.Context c,String kind){}
     static boolean enabled(android.content.Context c,String key){return false;}
     static org.json.JSONObject message(String kind,Object... extras){return null;}
 }

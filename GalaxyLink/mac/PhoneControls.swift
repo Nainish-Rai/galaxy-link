@@ -75,7 +75,7 @@ final class PhoneControls: NSObject {
     private var generation = 0
     private var pending: [String: Choice] = [:]
     private var sent = 0, confirmed = 0
-    private var feedback = ""
+    private(set) var feedback = ""
     private var feedbackVersion = 0
     private var lastCall = ""
     private var bannerVisible = false

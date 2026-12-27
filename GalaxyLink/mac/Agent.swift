@@ -163,6 +163,23 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     var clipsSent = 0, clipsApplied = 0, clipAcks = 0
     let controls = PhoneControls()
     let handsFree = HandsFree()
+    let drop = UniversalDrop()
+    let handoff = WebHandoff()
+    let replies = NotificationReplies()
+    let noticeSync = NotificationSync()
+    let history = SmartClipboard(allowed: ClipboardFilter.allowed, privateMarkers: ClipboardFilter.privateMarkers)
+    let callPause = CallPause()
+    let proximity = ProximityLock()
+    let hotspot = GalaxyHotspot()
+    let webcam = GalaxyWebcam()
+    lazy var photos = GalaxyPhotos(drop: drop)
+    private var versionTwo = false
+    private var phoneDismiss = false
+    private var sleeping = false
+    private var phoneReplies = false
+    private var phoneContinuity = false
+    private var legacyPhone = false
+    private var lastDrop: (id: String, url: URL)?
     private let callBanner = "local.galaxylink.incoming-call"
     let images = ClipboardImage { NSPasteboard.general }
     var imagesApplied = 0, imageTests = 0
@@ -172,6 +189,137 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     var syncText: Bool { prefs.bool(forKey: "SyncText") }
     var syncAlerts: Bool { prefs.bool(forKey: "SyncAlerts") }
 
+    private let overview = LinkPanel()
+    private let popover = NSPopover()
+    private var ringChoice: PhoneControls.Choice?
+    private var panelRequest: PanelAction?
+    private var trackingMenu = false
+
+    private func bindPanel() {
+        popover.behavior = .transient
+        popover.animates = false
+        popover.contentViewController = overview
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(clicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        overview.performAction = { [weak self] action in self?.choose(action) }
+        overview.resized = { [weak self] size in self?.popover.contentSize = size }
+    }
+
+    @objc private func clicked(_ sender: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
+            choose(.all)
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            refreshAuthorization()
+            panelRequest = nil
+            overview.start(with: panelState())
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+    }
+
+    private func panelState() -> PanelState {
+        var s = PanelState()
+        s.connected = connected
+        s.nearby = nearby
+        s.route = medium == "mobile" ? "Mobile data" : routeName
+        s.issue = lastError
+        s.battery = battery
+        s.canSend = connected && drop.available
+        let camera = photos.status, video = webcam.status, web = handoff.status
+        s.canBrowse = camera["photosEnabled"] as? Bool == true
+        s.photoPending = camera["photoPending"] as? Bool == true
+        s.webcam = video["webcamReady"] as? Bool == true
+        s.preview = video["webcamRequested"] as? Bool == true || video["webcamLive"] as? Bool == true
+        s.handoff = web["handoffEnabled"] as? Bool == true
+        s.incomingPage = web["webpagePending"] as? Bool == true
+        let phone = controls.status
+        s.ringing = phone["ringing"] as? Bool == true
+        ringChoice = connected ? controls.choice(s.ringing ? .stopRing : .ring) : nil
+        s.canRing = ringChoice != nil
+        switch panelRequest {
+        case .find, .silence: s.notice = controls.feedback
+        case .camera: s.notice = photos.feedback
+        case .hotspot: s.notice = hotspot.feedback
+        default: break
+        }
+        s.media = phone["mediaActive"] as? Bool == true
+        s.call = phone["callState"] as? String != "idle" || (handsFree.connected && handsFree.callState != "idle")
+        s.transfer = drop.status["dropSending"] as? Bool == true || drop.status["dropReceiving"] as? Bool == true
+        s.clipboard = history.status["smartClipboard"] as? Bool == true
+        s.syncText = syncText
+        s.syncAlerts = syncAlerts
+        s.bluetooth = bluetoothEnabled
+        s.mobile = mobileEnabled
+        s.hotspot = hotspot.status["hotspotEnabled"] as? Bool == true && hotspot.status["hotspotWaiting"] as? Bool != true
+        s.testing = probe == "Checking…"
+        s.testResult = probe
+        return s
+    }
+
+    private func choose(_ action: PanelAction) {
+        // These settings take effect immediately. Other actions open a panel,
+        // menu, or confirmation so release the transient popover first.
+        switch action {
+        case .syncText: toggleText(); return
+        case .syncAlerts: toggleAlerts(); return
+        case .bluetooth: toggleBluetooth(); return
+        case .mobile: toggleMobile(); return
+        case .test: testLink(); return
+        case .find, .silence:
+            guard let choice = ringChoice, choice.action == (action == .find ? .ring : .stopRing) else { return }
+            panelRequest = action
+            controls.perform(choice)
+            return
+        case .camera:
+            panelRequest = action
+            _ = photos.takePhoto()
+            return
+        case .hotspot: panelRequest = action; hotspot.request(); return
+        default: break
+        }
+        popover.performClose(nil)
+        let options = NSMenu()
+        options.autoenablesItems = false
+        switch action {
+        case .send: drop.chooseFiles(); return
+        case .photos: photos.browse(); return
+        case .viewCamera: webcam.showPreview(); return
+        case .history: history.openBrowser(); return
+        case .enableHistory:
+            if history.status["smartClipboard"] as? Bool != true { history.toggleHistory() }
+            return
+        case .automations:
+            callPause.appendMenu(to: options)
+            proximity.appendMenu(to: options)
+            noticeSync.appendMenu(to: options)
+        case .call, .media, .calls:
+            if connected { controls.appendMenu(to: options) }
+            handsFree.appendMenu(to: options)
+        case .handoff:
+            if handoff.status["handoffEnabled"] as? Bool == true { handoff.menuNeedsUpdate(options) }
+            else { handoff.appendMenu(to: options) }
+        case .transfer: drop.appendMenu(to: options)
+        case .photoRequest: photos.appendMenu(to: options)
+        case .all, .connection:
+            rebuildMenu()
+            present(menu)
+            return
+        default: return
+        }
+        if !options.items.isEmpty { present(options) }
+    }
+
+    private func present(_ options: NSMenu) {
+        guard let button = item.button else { return }
+        options.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
         prefs.register(defaults: ["SyncText": true, "SyncAlerts": true, "UseBluetooth": true, "MobileFallback": true])
@@ -179,10 +327,58 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         menu.autoenablesItems = false
         menu.delegate = self
-        item.menu = menu
-        controls.transmit = { [weak self] frame in
+        bindPanel()
+        let transmit: ([String: Any]) -> Bool = { [weak self] frame in
             guard let self, self.connected, !self.quitting else { return false }
             return self.transport?.send(frame) == true
+        }
+        controls.transmit = transmit
+        drop.transmit = transmit
+        let finder = FinderService(drop: drop) { [weak self] in self?.routeName ?? "" }
+        finder.takePhoto = { [weak self] folder in self?.photos.takePhoto(in: folder) ?? false }
+        NSApp.servicesProvider = finder
+        let refresh: () -> Void = { [weak self] in self?.update() }
+        photos.transmit = transmit
+        photos.changed = refresh
+        noticeSync.transmit = transmit
+        noticeSync.changed = refresh
+        hotspot.transmit = transmit
+        hotspot.changed = refresh
+        hotspot.start()
+        webcam.transmit = transmit
+        webcam.changed = refresh
+        history.restored = { [weak self] version in
+            self?.images.cancel()
+            self?.change = version
+        }
+        history.changed = refresh
+        history.start()
+        callPause.changed = refresh
+        proximity.changed = refresh
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        handoff.transmit = transmit
+        replies.transmit = transmit
+        drop.changed = { [weak self] in self?.update() }
+        handoff.changed = { [weak self] in self?.update() }
+        drop.handoffURL = { [weak self] url in self?.handoff.offer(url) }
+        if let button = item.button { drop.attach(to: button) }
+        drop.received = { [weak self] url, document in
+            guard let self, self.syncAlerts, self.phoneAlerts else { return }
+            if let previous = self.lastDrop {
+                self.notifications.removeDeliveredNotifications(withIdentifiers: [previous.id])
+            }
+            let id = "local.galaxylink.drop." + UUID().uuidString
+            self.lastDrop = (id, url)
+            self.announce(id, document ? "Document from Galaxy" : "File received from Galaxy",
+                          "Saved on your Mac. Click to show in Finder.")
+        }
+        replies.feedback = { [weak self] message in
+            guard let self else { return }
+            self.probe = message
+            self.announce("local.galaxylink.reply", "Galaxy Link", message)
+            self.update()
         }
         controls.changed = { [weak self] in self?.update() }
         controls.banner = { [weak self] show in self?.showIncomingCall(show) }
@@ -192,6 +388,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
             self.update()
         }
         notifications.delegate = self
+        notifications.setNotificationCategories(NotificationSync.categories.union([GalaxyHotspot.category]))
         showIncomingCall(false)
         notifications.requestAuthorization(options: [.alert, .sound]) { _, _ in
             DispatchQueue.main.async { self.refreshAuthorization() }
@@ -213,8 +410,29 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in self.refreshAuthorization() }
     }
 
+    @objc private func willSleep() {
+        popover.performClose(nil)
+        sleeping = true
+        proximity.reset()
+        webcam.clear()
+        photos.clear()
+    }
+
+    @objc private func didWake() {
+        sleeping = false
+        if connected { _ = transport?.send(["kind":"probe","continuity":true,"v2":true]) }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        popover.performClose(nil)
         quitting = true
+        NSApp.servicesProvider = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        history.stop()
+        callPause.stop()
+        proximity.stop()
+        hotspot.stop()
+        clearContinuity()
         controls.clear()
         handsFree.stop()
         images.cancel()
@@ -249,6 +467,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
 
     func restart() {
         guard !quitting else { return }
+        proximity.reset()
+        clearContinuity()
         controls.clear()
         images.cancel()
         stopMobile()
@@ -359,6 +579,31 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self.publish() }
     }
 
+    private func clearContinuity() {
+        phoneContinuity = false
+        versionTwo = false
+        phoneDismiss = false
+        noticeSync.suspend()
+        webcam.clear()
+        photos.clear()
+        hotspot.clear()
+        legacyPhone = false
+        phoneReplies = false
+        replies.suspend()
+        handoff.suspend()
+        drop.clear()
+        drop.documentsEnabled = false
+    }
+
+    private func refreshSharing() {
+        if !syncAlerts || !phoneAlerts || !previews || legacyPhone { replies.clear() }
+        else if phoneContinuity { replies.enabled = connected && phoneReplies }
+        handoff.showNotifications = syncAlerts && phoneAlerts
+        hotspot.allowAlerts = syncAlerts && phoneAlerts
+        if !syncAlerts || !phoneAlerts || legacyPhone { noticeSync.clear() }
+        else if phoneContinuity { noticeSync.configure(enabled: versionTwo && phoneDismiss, medium: medium) }
+    }
+
     func receive(_ message: [String: Any]) {
         guard let kind = message["kind"] as? String else { return }
         switch kind {
@@ -373,7 +618,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
             let previous = medium
             connected = kind == "connected"
             medium = message["medium"] as? String ?? ""
-            if !connected || previous != medium {
+            if !connected || previous != medium || message["replacement"] as? Bool == true {
+                clearContinuity()
                 images.cancel()
                 controls.clear()
             }
@@ -390,21 +636,58 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
                 phoneClipboard = false
                 probe = ""
             }
-            if connected { _ = transport?.send(["kind": "probe", "pairingAddress": HandsFree.pairingAddress]) }
+            if connected { _ = transport?.send(["kind": "probe", "continuity": true, "v2": true,
+                                                 "pairingAddress": HandsFree.pairingAddress]) }
             if !nearby { resumeWiFi() }
         case "status":
+            guard connected else { return }
             battery = message["battery"] as? Int ?? -1
             let alerts = message["alerts"] as? Bool ?? false
             let show = message["previews"] as? Bool ?? false
             if !alerts || (!show && (previews || !phoneAlerts)) { clearAlerts() }
             phoneAlerts = alerts
             previews = show
+            phoneContinuity = message["continuity"] as? Bool == true
+            versionTwo = phoneContinuity && message["v2"] as? Bool == true
+            phoneDismiss = versionTwo && message["dismiss"] as? Bool == true
+            legacyPhone = message["continuity"] == nil
+            phoneReplies = phoneContinuity && message["replies"] as? Bool == true
+            refreshSharing()
+            let web = phoneContinuity && message["handoff"] as? Bool == true
+            if phoneContinuity || legacyPhone { handoff.configure(enabled: web) }
+            else { handoff.suspend() }
+            drop.documentsEnabled = web
+            drop.configure(enabled: phoneContinuity && message["drop"] as? Bool == true, medium: medium)
+            photos.configure(enabled: !sleeping && versionTwo && drop.available && message["photos"] as? Bool == true, medium: medium)
+            webcam.configure(enabled: !sleeping && versionTwo && message["webcam"] as? Bool == true, medium: medium)
+            hotspot.configure(enabled: versionTwo && message["hotspot"] as? Bool == true)
             controls.preferences(alerts: syncAlerts && phoneAlerts, previews: previews)
             phoneAuto = message["auto"] as? Bool ?? false
             let enabled = message["clipboard"] as? Bool ?? false
             if !enabled { images.cancel() }
             if enabled != phoneClipboard { change = NSPasteboard.general.changeCount }
             phoneClipboard = enabled
+        case "photoResult", "photoThumb":
+            if connected && versionTwo && !sleeping { photos.receive(message) }
+            return
+        case "webcamState", "webcamFrame":
+            if connected && versionTwo && !sleeping && medium == "wifi" { webcam.receive(message) }
+            return
+        case "hotspotResult":
+            if connected && versionTwo { hotspot.receive(message) }
+            return
+        case "dismissResult", "dismissRefresh":
+            if connected && versionTwo { noticeSync.receive(message) }
+            return
+        case "dropStart", "dropChunk", "dropEnd", "dropAck", "dropCancel":
+            if connected && phoneContinuity { drop.receive(message) }
+            return
+        case "handoff", "handoffResult":
+            if connected && phoneContinuity { handoff.receive(message) }
+            return
+        case "replyResult", "replyRefresh":
+            if connected && phoneContinuity { replies.receive(message) }
+            return
         case "call", "media", "finder", "controlResult":
             if connected { controls.receive(message) }
             return
@@ -418,6 +701,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
                 guard let self else { return }
                 if let version {
                     self.change = version
+                    self.history.received(version: version)
                     self.imagesApplied += 1
                     _ = self.transport?.send(["kind": "ack", "image": id])
                 } else {
@@ -436,15 +720,27 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
             board.clearContents()
             guard board.setString(text, forType: .string) else { return }
             change = board.changeCount
+            history.received(version: change)
             clipsApplied += 1
             _ = transport?.send(["kind": "ack"])
         case "ack": clipAcks += 1
         case "notice":
             guard connected, syncAlerts, phoneAlerts, let id = message["id"] as? String,
                   let title = message["title"] as? String, let body = message["body"] as? String else { return }
+            if versionTwo && noticeSync.suppress(message) {
+                replies.remove(id)
+                noticeSync.remove(id)
+                notifications.removePendingNotificationRequests(withIdentifiers: [id])
+                notifications.removeDeliveredNotifications(withIdentifiers: [id])
+                refreshDelivered()
+                return
+            }
             let content = UNMutableNotificationContent()
             content.title = String(title.prefix(120))
             content.body = previews && ClipboardFilter.allowed(body) ? String(body.prefix(500)) : "New notification"
+            replies.decorate(content, id: id, token: content.body == body && content.body != "New notification"
+                             ? message["replyToken"] as? String : nil)
+            noticeSync.decorate(content, id: id, token: versionTwo ? message["dismissToken"] as? String : nil)
             let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
             notifications.add(request) { error in
                 DispatchQueue.main.async {
@@ -456,6 +752,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
             }
         case "remove":
             guard let id = message["id"] as? String else { return }
+            noticeSync.remove(id)
+            replies.remove(id)
             notifications.removePendingNotificationRequests(withIdentifiers: [id])
             notifications.removeDeliveredNotifications(withIdentifiers: [id])
             refreshDelivered()
@@ -467,6 +765,14 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         default: return
         }
         update()
+    }
+
+    private func announce(_ id: String, _ title: String, _ body: String) {
+        guard !quitting, syncAlerts, phoneAlerts else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        notifications.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { _ in }
     }
 
     private func showIncomingCall(_ show: Bool) {
@@ -489,6 +795,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     }
 
     func pollClipboard() {
+        history.poll()
         images.expire()
         guard syncText, connected, phoneClipboard else { return }
         let board = NSPasteboard.general
@@ -508,6 +815,21 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .list])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            defer { completionHandler() }
+            guard !self.quitting, !self.hotspot.respond(response), !self.noticeSync.respond(response),
+                  !self.replies.respond(response),
+                  response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+            let id = response.notification.request.identifier
+            if self.handoff.handleNotification(id) { return }
+            if let drop = self.lastDrop, drop.id == id {
+                NSWorkspace.shared.activateFileViewerSelecting([drop.url])
+            }
+        }
     }
 
     func refreshAuthorization() {
@@ -547,33 +869,69 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         ]
         state.merge(controls.status) { current, _ in current }
         state.merge(handsFree.status) { current, _ in current }
+        state.merge(drop.status) { current, _ in current }
+        state.merge(handoff.status) { current, _ in current }
+        state.merge(replies.status) { current, _ in current }
+        for extra in [history.status, noticeSync.status, photos.status, webcam.status,
+                      hotspot.status, callPause.status, proximity.status] {
+            state.merge(extra) { current, _ in current }
+        }
+        state["continuity"] = phoneContinuity
+        state["v2"] = versionTwo
         if let bytes = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]) {
             try? bytes.write(to: support.appendingPathComponent("status.json"), options: .atomic)
         }
     }
 
+    private lazy var linkMark: NSImage? = {
+        let image = NSImage(named: "GalaxyLinkTemplate")
+        image?.accessibilityDescription = "Galaxy Link"
+        return image
+    }()
+
     func update() {
-        let symbol = connected ? "iphone.radiowaves.left.and.right" : "iphone.slash"
-        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: "Galaxy Link")
-            ?? NSImage(systemSymbolName: "smartphone", accessibilityDescription: "Galaxy Link")
+        if !quitting {
+            let phone = controls.status
+            callPause.observe(phone: phone["callsEnabled"] as? Bool == true ? phone["callState"] as? String : nil,
+                              handsFree: handsFree.connected ? handsFree.callState : nil)
+            proximity.observe(nearby: nearby,
+                radioReady: ready && !sleeping && bluetoothEnabled && radioState == "Bluetooth ready",
+                handsFreeConnected: handsFree.connected)
+        }
+        let icon = connected
+            ? linkMark ?? NSImage(systemSymbolName: "link", accessibilityDescription: "Galaxy Link")
+            : NSImage(systemSymbolName: "iphone.slash", accessibilityDescription: "Galaxy Link disconnected")
         icon?.isTemplate = true
         item.button?.image = icon
         item.button?.toolTip = connected ? "Galaxy Link · Connected over \(routeName)" : "Galaxy Link · Waiting for phone"
         save()
-        if menu.numberOfItems > 0 { rebuildMenu() }
+        if popover.isShown { overview.refresh(panelState()) }
+        if trackingMenu { rebuildMenu() }
     }
 
+    func menuDidClose(_ menu: NSMenu) { trackingMenu = false }
+
     func menuWillOpen(_ menu: NSMenu) {
+        trackingMenu = true
         rebuildMenu()
         refreshAuthorization()
     }
 
-    private func row(_ title: String, action: Selector? = nil, checked: Bool = false) {
+    private func row(_ title: String, action: Selector? = nil, checked: Bool = false, in parent: NSMenu? = nil) {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
         entry.target = self
         entry.isEnabled = action != nil
         entry.state = checked ? .on : .off
-        menu.addItem(entry)
+        (parent ?? menu).addItem(entry)
+    }
+
+    private func group(_ title: String, symbol: String, in parent: NSMenu? = nil) -> NSMenu {
+        let item = (parent ?? menu).addItem(withTitle: title, action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        let panel = NSMenu(title: title)
+        panel.autoenablesItems = false
+        item.submenu = panel
+        return panel
     }
 
     func rebuildMenu() {
@@ -588,10 +946,35 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         if connected { controls.appendMenu(to: menu) }
         handsFree.appendMenu(to: menu)
         menu.addItem(.separator())
-        row("Bluetooth Fallback", action: #selector(toggleBluetooth), checked: bluetoothEnabled)
-        if fallbackTest != nil { row("Resume Wi-Fi", action: #selector(resumeWiFi)) }
-        else if nearby && medium == "wifi" { row("Test Bluetooth for 20 Seconds", action: #selector(testFallback)) }
-        row("Mobile Data Fallback", action: #selector(toggleMobile), checked: mobileEnabled)
+        if connected && legacyPhone {
+            row("Update Galaxy Link on your phone for sharing")
+        } else {
+            drop.appendMenu(to: menu)
+            handoff.appendMenu(to: menu)
+        }
+        let camera = group("Camera & Photos", symbol: "camera")
+        if !versionTwo {
+            row(connected ? "Update Galaxy Link on your phone" : "Connect your Galaxy", in: camera)
+        } else {
+            photos.appendMenu(to: camera)
+            webcam.appendMenu(to: camera)
+            if camera.items.isEmpty { row("Enable camera sharing on your Galaxy", in: camera) }
+        }
+        camera.addItem(.separator())
+        CameraBridge.shared.appendMenu(to: camera)
+        history.appendMenu(to: menu)
+        let tether = group("Galaxy Hotspot", symbol: "personalhotspot")
+        hotspot.appendMenu(to: tether)
+        menu.addItem(.separator())
+        let automation = group("Automations", symbol: "switch.2")
+        callPause.appendMenu(to: automation)
+        proximity.appendMenu(to: automation)
+        noticeSync.appendMenu(to: automation)
+        let connection = group("Connection", symbol: "antenna.radiowaves.left.and.right")
+        row("Bluetooth Fallback", action: #selector(toggleBluetooth), checked: bluetoothEnabled, in: connection)
+        if fallbackTest != nil { row("Resume Wi-Fi", action: #selector(resumeWiFi), in: connection) }
+        else if nearby && medium == "wifi" { row("Test Bluetooth for 20 Seconds", action: #selector(testFallback), in: connection) }
+        row("Mobile Data Fallback", action: #selector(toggleMobile), checked: mobileEnabled, in: connection)
         if mobileEnabled && !connected {
             switch mobileState {
             case "looking": row("Looking for phone online")
@@ -661,6 +1044,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
         update()
     }
     func clearAlerts() {
+        noticeSync.clear()
+        replies.clear()
         notifications.removeAllPendingNotificationRequests()
         notifications.removeAllDeliveredNotifications()
         refreshDelivered()
@@ -668,13 +1053,14 @@ private final class Agent: NSObject, NSApplicationDelegate, NetServiceDelegate,
     @objc func toggleAlerts() {
         if syncAlerts { clearAlerts() }
         prefs.set(!syncAlerts, forKey: "SyncAlerts")
+        refreshSharing()
         controls.preferences(alerts: syncAlerts && phoneAlerts, previews: previews)
         update()
     }
     @objc func testLink() {
         guard connected else { return }
         probe = "Checking…"
-        _ = transport?.send(["kind": "probe", "imageTest": true])
+        _ = transport?.send(["kind": "probe", "imageTest": true, "continuity": true, "v2": true])
         update()
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             if self.probe == "Checking…" { self.probe = "No response yet"; self.update() }

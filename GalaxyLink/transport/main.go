@@ -23,6 +23,8 @@ import (
 const (
 	maxLine          = 128 * 1024
 	pingPeriod       = 6 * time.Second
+	idleProtocol     = "galaxylink-idle/1"
+	idleTicks        = 3
 	mobilePingPeriod = 20 * time.Second
 )
 
@@ -81,6 +83,7 @@ func pinnedTLS(identity tls.Certificate, pin []byte) (*tls.Config, error) {
 	return &tls.Config{
 		Certificates:           []tls.Certificate{identity},
 		MinVersion:             tls.VersionTLS13,
+		NextProtos:             []string{idleProtocol},
 		ClientAuth:             tls.RequireAnyClientCert,
 		SessionTicketsDisabled: true,
 		VerifyConnection: func(s tls.ConnectionState) error {
@@ -114,91 +117,56 @@ func sameLAN(local, remote net.IP, addrs []net.Addr) bool {
 
 var controlID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// Read the original object again for control messages only. Map decoding
-// would silently overwrite duplicate keys, including escaped equivalents.
-// The phone separately verifies freshness and the current target session.
-func validControl(line []byte) bool {
-	d := json.NewDecoder(bytes.NewReader(line))
-	if start, err := d.Token(); err != nil || start != json.Delim('{') {
-		return false
-	}
-	seen := make(map[string]bool, 5)
-	for d.More() {
-		token, err := d.Token()
-		key, ok := token.(string)
-		if err != nil || !ok || seen[key] {
-			return false
-		}
-		seen[key] = true
-		if key == "at" {
-			var at int64
-			if d.Decode(&at) != nil || at <= 0 {
-				return false
-			}
-			continue
-		}
-		var value string
-		if d.Decode(&value) != nil {
-			return false
-		}
-		switch key {
-		case "kind":
-			if value != "control" {
-				return false
-			}
-		case "id", "target":
-			if !controlID.MatchString(value) {
-				return false
-			}
-		case "action":
-			switch value {
-			case "mediaPlay", "mediaPause", "mediaNext", "mediaPrevious", "ring", "stopRing", "answer", "decline", "hangup":
-			default:
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return len(seen) == 5
-}
-
 // Normalize the JSON before forwarding so duplicate or escaped keys cannot
 // make a downstream parser interpret a different message kind.
 func frame(line []byte, fromPhone bool) (kind string, data []byte) {
 	if len(line) > maxLine || !utf8.Valid(line) {
 		return "", nil
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(line, &fields) != nil || json.Unmarshal(fields["kind"], &kind) != nil {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(line, &raw) != nil || json.Unmarshal(raw["kind"], &kind) != nil {
 		return "", nil
 	}
+	var normalized any = raw
 	switch kind {
 	case "clip", "ack":
 	case "wifi", "mobile":
-		v := string(fields["enabled"])
+		v := string(raw["enabled"])
 		if fromPhone || (v != "true" && v != "false") {
 			return "", nil
 		}
 	case "probe":
-		if fromPhone {
+		if fromPhone || !strictFields(line).validProbe() {
+			return "", nil
+		}
+	case "status":
+		if !fromPhone || !strictFields(line).validStatus() {
+			return "", nil
+		}
+	case "notice":
+		extended := raw["replyToken"] != nil || raw["dismissToken"] != nil || raw["family"] != nil
+		if !fromPhone || (extended && !strictFields(line).validNotice()) {
 			return "", nil
 		}
 	case "control":
-		if fromPhone || !validControl(line) {
+		if fromPhone || !strictFields(line).validControl() {
 			return "", nil
 		}
-	case "notice", "remove", "status", "test", "pong", "image", "imageTest", "media", "finder", "call", "controlResult":
+	case "remove", "test", "pong", "image", "imageTest", "media", "finder", "call", "controlResult":
 		if !fromPhone {
 			return "", nil
 		}
 	default:
-		return "", nil
+		m := strictFields(line)
+		if !m.validContinuity(fromPhone) {
+			return "", nil
+		}
+		normalized = m
 	}
 	var b bytes.Buffer
 	encoder := json.NewEncoder(&b)
 	encoder.SetEscapeHTML(false)
-	if encoder.Encode(fields) != nil || b.Len() > maxLine+1 {
+	if encoder.Encode(normalized) != nil || b.Len() > maxLine+1 {
 		return "", nil
 	}
 	return kind, b.Bytes()
@@ -268,7 +236,13 @@ func (r *routes) reconcile(before routes, out io.Writer) error {
 		return err
 	}
 	medium := [mediumCount]string{"wifi", "bluetooth", "mobile"}[r.selected()]
-	_, err := fmt.Fprintf(out, `{"kind":"connected","medium":"%s","nearby":%t}`+"\n", medium, nearby)
+	var replacement string
+	if before.selected() == r.selected() && before.active() != r.active() {
+		// A new TLS connection invalidates pending transfers and replies even if
+		// the medium did not change. Standby-only changes leave them intact.
+		replacement = `,"replacement":true`
+	}
+	_, err := fmt.Fprintf(out, `{"kind":"connected","medium":"%s","nearby":%t%s}`+"\n", medium, nearby, replacement)
 	return err
 }
 
@@ -314,6 +288,7 @@ func serve(listener, proxy, direct net.Listener, config *tls.Config, permit func
 	defer mobileTick.Stop()
 	ping := []byte("{\"kind\":\"ping\"}\n")
 	var peers routes
+	var ticks uint64
 	defer peers.drop(wifi)
 	defer peers.drop(bluetooth)
 	defer peers.drop(mobile)
@@ -324,8 +299,14 @@ func serve(listener, proxy, direct net.Listener, config *tls.Config, permit func
 		before := peers
 		select {
 		case <-tick.C:
-			peers.send(wifi, ping)
-			peers.send(bluetooth, ping)
+			// Align the two local heartbeats so an idle phone can sleep
+			// between them. Legacy peers retain their six-second cadence.
+			ticks++
+			for _, m := range []int{wifi, bluetooth} {
+				if c := peers[m]; c != nil && pingDue(c.ConnectionState().NegotiatedProtocol, ticks) {
+					peers.send(m, ping)
+				}
+			}
 		case <-mobileTick.C:
 			peers.send(mobile, ping)
 		case e := <-events:
@@ -359,6 +340,20 @@ func serve(listener, proxy, direct net.Listener, config *tls.Config, permit func
 					peers.drop(e.medium)
 				}
 			default:
+				// A handover can occur after a frame was queued. Check the
+				// active transport here so even a late webcam control or JPEG
+				// can never spill onto mobile data or Bluetooth.
+				if webcamMessage(e.kind) && peers.selected() != wifi {
+					continue
+				}
+				if e.kind == "dropChunk" && peers.selected() == bluetooth {
+					// The selected route is only known here, after the event
+					// enters the single writer. Enforce the BLE budget both ways.
+					var chunk struct{ Data []byte }
+					if json.Unmarshal(e.data, &chunk) != nil || len(chunk.Data) > maxBLEChunk {
+						continue
+					}
+				}
 				if e.peer != nil {
 					if peers.active() == e.peer {
 						if _, err := out.Write(e.data); err != nil {
@@ -418,15 +413,27 @@ func acceptPeers(l net.Listener, medium int, config *tls.Config, permit func(net
 	}
 }
 
-func readFrames(r io.Reader, peer *tls.Conn, medium int, emit func(event) bool) {
-	pongLimit := 16 * time.Second
-	switch medium {
-	case bluetooth:
-		pongLimit = 21 * time.Second
-	case mobile:
-		pongLimit = 60 * time.Second
+func pingDue(protocol string, ticks uint64) bool {
+	return protocol != idleProtocol || ticks%idleTicks == 0
+}
+
+func pongTimeout(medium int, protocol string) time.Duration {
+	switch {
+	case medium == mobile:
+		return 60 * time.Second
+	case protocol == idleProtocol:
+		return idleTicks*pingPeriod + 12*time.Second
+	case medium == bluetooth:
+		return 21 * time.Second
+	default:
+		return 16 * time.Second
 	}
+}
+
+func readFrames(r io.Reader, peer *tls.Conn, medium int, emit func(event) bool) {
+	var pongLimit time.Duration
 	if peer != nil {
+		pongLimit = pongTimeout(medium, peer.ConnectionState().NegotiatedProtocol)
 		peer.SetReadDeadline(time.Now().Add(pongLimit))
 	}
 	buf := bufio.NewReaderSize(r, maxLine+1)

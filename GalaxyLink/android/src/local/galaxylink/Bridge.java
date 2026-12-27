@@ -3,17 +3,18 @@ package local.galaxylink;
 import android.app.*;
 import android.content.*;
 import android.os.*;
-import android.provider.Settings;
 import android.util.Base64;
 import org.json.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.LinkedHashSet;
 
 final class Bridge {
     static int received, acknowledged;
     static boolean listening, detecting;
     static String result = "";
     static String pairingAddress = "";
+    static volatile boolean continuity, v2;
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("options", 0); }
     static boolean enabled(Context c, String key) { return prefs(c).getBoolean(key, true); }
     static boolean unlocked(Context c) {
@@ -30,15 +31,131 @@ final class Bridge {
             return o;
         } catch (JSONException e) { throw new IllegalArgumentException(e); }
     }
-    static void stateChanged(Context c) {
-        if (!Link.connected()) pairingAddress = "";
-        if (Link.connected()) Link.send(message("status",
-            "battery", c.getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+
+    // Main thread. Listen only while a paired route exists. Most battery broadcasts
+    // change temperature, voltage or charging state, none of which the Mac displays.
+    private static Object session;
+    private static Battery battery;
+    private static final class Battery extends BroadcastReceiver {
+        int percent = -1;
+        static int level(Intent intent) {
+            if (intent == null || !Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) return -1;
+            int value = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
+            return scale > 0 && value >= 0 && value <= scale ? Math.round(value * 100f / scale) : -1;
+        }
+        @Override public void onReceive(Context c, Intent intent) {
+            if (this != battery) return;
+            int next = level(intent);
+            if (next < 0 || next == percent) return;
+            percent = next;
+            if (session != null && session == Link.sessionKey()) publishStatus(c);
+        }
+    }
+
+    private static void publishStatus(Context c) {
+        if (battery == null) {
+            Context app = c.getApplicationContext();
+            Battery observer = new Battery();
+            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+            try {
+                Intent sticky = Build.VERSION.SDK_INT >= 33
+                        ? app.registerReceiver(observer, filter, Context.RECEIVER_NOT_EXPORTED)
+                        : app.registerReceiver(observer, filter);
+                battery = observer;
+                observer.percent = Battery.level(sticky);
+            } catch (RuntimeException unavailable) {
+                retrySnapshot(app, "status");
+            }
+        }
+        int percent = battery == null ? -1 : battery.percent;
+        if (percent < 0) {
+            percent = c.getSystemService(BatteryManager.class)
+                    .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            if (battery != null) battery.percent = percent;
+        }
+        Link.send(message("status",
+            "battery", percent,
             "alerts", listening && enabled(c,"alerts"), "auto", detecting && enabled(c,"clip"),
-            "previews", enabled(c,"preview"), "clipboard", enabled(c,"clip")));
-        PhoneMedia.publish(c);
+            "previews", enabled(c,"preview"), "clipboard", enabled(c,"clip"),
+            "continuity", continuity, "replies", continuity && PhoneReplies.enabled(c),
+            "drop", continuity && enabled(c,"drop"), "handoff", continuity && enabled(c,"handoff"),
+            "v2",v2,"dismiss",v2 && PhoneDismiss.enabled(c),"photos",v2 && PhonePhotos.enabled(c),
+            "hotspot",PhoneHotspot.enabled(c),"webcam",v2 && PhoneWebcam.enabled(c)));
+    }
+
+    // The former minute timer also retried saturated queues and temporary
+    // provider errors. Rebuild only failed snapshots from live state. Never
+    // retain a frame, retry a command or carry a retry to a new session.
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static final LinkedHashSet<String> pending = new LinkedHashSet<>();
+    private static Runnable retry;
+    private static int delay = 1000;
+    static void retrySnapshot(Context c, String kind) {
+        switch (kind) {
+            case "remove": kind = "dismissRefresh"; break;
+            case "status": case "media": case "call": case "finder":
+            case "replyRefresh": case "dismissRefresh": break;
+            default: return;
+        }
+        if (session == null || session != Link.sessionKey()) return;
+        pending.add(kind);
+        if (retry != null) return;
+        Context app = c.getApplicationContext();
+        retry = () -> {
+            retry = null;
+            String[] kinds = pending.toArray(new String[0]);
+            pending.clear();
+            if (session != Link.sessionKey()) return;
+            for (String failed : kinds) {
+                switch (failed) {
+                    case "status": publishStatus(app); break;
+                    case "media": PhoneMedia.publish(app); break;
+                    case "call": PhoneCalls.publish(app); break;
+                    case "finder": PhoneFinder.publish(app); break;
+                    case "replyRefresh": PhoneReplies.stateChanged(app); break;
+                    case "dismissRefresh": PhoneDismiss.stateChanged(app); break;
+                }
+            }
+            if (pending.isEmpty()) delay = 1000;
+        };
+        main.postDelayed(retry, delay);
+        delay = Math.min(60000, delay * 2);
+    }
+
+    static void stateChanged(Context c) { refresh(c, true); }
+    // PhoneCalls and PhoneMedia publish as part of start/stop.
+    static void listenerChanged(Context c) { refresh(c, false); }
+
+    private static void refresh(Context c, boolean refreshPlayersAndCalls) {
+        Object route = Link.sessionKey();
+        if (session != route) {
+            session = route;
+            if (retry != null) main.removeCallbacks(retry);
+            retry = null;
+            pending.clear();
+            delay = 1000;
+        }
+        pairingAddress = Link.pairingAddress();
+        continuity = Link.supportsContinuity();
+        v2 = Link.supportsV2();
+        Handoff.stateChanged(c, continuity);
+        UniversalDrop.stateChanged(c);
+        if (route != null) publishStatus(c);
+        else if (battery != null) {
+            c.getApplicationContext().unregisterReceiver(battery);
+            battery = null;
+        }
+        PhoneReplies.stateChanged(c);
+        PhoneDismiss.stateChanged(c);
+        PhonePhotos.stateChanged(c);
+        PhoneWebcam.stateChanged(c);
+        PhoneHotspot.stateChanged(c);
         PhoneFinder.publish(c);
-        PhoneCalls.publish(c);
+        if (refreshPlayersAndCalls) {
+            PhoneMedia.publish(c);
+            PhoneCalls.publish(c);
+        }
     }
     static String digest(String value) {
         try {
@@ -52,11 +169,31 @@ final class Bridge {
     static void receive(Context c, JSONObject msg) {
         if (!enabled(c,"sync")) return;
         switch (msg.optString("kind")) {
+            case "photoRequest":
+                if (v2 && Link.supportsV2()) PhonePhotos.receive(c,msg);
+                break;
+            case "webcam":
+                if (v2 && Link.supportsV2()) PhoneWebcam.receive(c,msg);
+                break;
+            case "hotspot":
+                if (v2 && Link.supportsV2()) PhoneHotspot.receive(c,msg);
+                break;
+            case "dismiss":
+                if (v2 && Link.supportsV2()) PhoneDismiss.receive(c,msg);
+                break;
+            case "dropStart": case "dropChunk": case "dropEnd": case "dropAck": case "dropCancel":
+                if (continuity) UniversalDrop.receive(c,msg);
+                break;
+            case "handoff": case "handoffResult":
+                if (continuity) Handoff.receive(c,msg);
+                break;
+            case "reply":
+                if (continuity) PhoneReplies.receive(c,msg);
+                break;
             case "control":
                 PhoneCommands.receive(c,msg);
                 break;
             case "probe":
-                if (msg.has("pairingAddress")) pairingAddress = msg.optString("pairingAddress","");
                 Link.send(message("test"));
                 stateChanged(c);
                 if (msg.optBoolean("imageTest") && enabled(c,"clip")) ImageTransfer.test(c);
