@@ -1,1 +1,53 @@
-Package { name: "auto" }
+/// `auto`: pausing playback for calls, locking when the phone leaves, and asking for its hotspot.
+Package {
+    name: "auto"
+    caps: []
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "state" }
+        Dep { name: "lime", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "gl_auto_*", "gl_app_send", "gl_app_changed", "gl_app_notify", "gl_app_unnotify", "class_addMethod", "_Block_copy",
+            "dispatch_queue_create", "dispatch_async_f", "dispatch_sync_f",
+            // Players and Apple events
+            "NSRunningApplication", "runningApplicationsWithBundleIdentifier:", "isFinishedLaunching", "isTerminated", "processIdentifier",
+            "NSAppleEventDescriptor", "recordDescriptor", "nullDescriptor", "descriptorWithProcessIdentifier:", "descriptorWithTypeCode:",
+            "descriptorWithEnumCode:", "descriptorWithInt32:", "descriptorWithString:", "setDescriptor:forKeyword:",
+            "coerceToDescriptorType:", "setParamDescriptor:forKeyword:", "paramDescriptorForKeyword:", "aeDesc",
+            "appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:", "sendEventWithOptions:timeout:error:",
+            "int32Value", "enumCodeValue", "doubleValue", "stringValue", "AEDeterminePermissionToAutomateTarget",
+            "AESizeOfFlattenedDesc", "AEFlattenDesc", // tests
+            // Time, identifiers and preferences
+            "NSProcessInfo", "processInfo", "systemUptime", "NSDate", "date", "timeIntervalSince1970", "NSUUID", "UUID", "UUIDString",
+            "NSUserDefaults", "standardUserDefaults", "boolForKey:", "setBool:forKey:", "objectForKey:",
+            "alloc", "initWithSuiteName:", "removePersistentDomainForName:", // tests
+            // Input, session and screen lock
+            "CGEventSourceSecondsSinceLastEventType", "CGEventSourceFlagsState", "CGPreflightPostEventAccess", "CGRequestPostEventAccess",
+            "CGSessionCopyCurrentDictionary", "boolValue", "CGEventSourceCreate", "CGEventCreateKeyboardEvent", "CGEventSetFlags",
+            "CGEventPost", "CFRelease", "CGEventGetFlags", "CGEventGetIntegerValueField", "CGEventGetType",
+            // Workspace, warning and prompt
+            "NSWorkspace", "sharedWorkspace", "notificationCenter", "addObserver:selector:name:object:", "removeObserver:", "name",
+            "NSWorkspaceWillSleepNotification", "NSWorkspaceDidWakeNotification", "NSWorkspaceScreensDidSleepNotification",
+            "NSWorkspaceScreensDidWakeNotification", "NSWorkspaceSessionDidResignActiveNotification", "NSWorkspaceSessionDidBecomeActiveNotification",
+            "openURL:", "NSURL", "URLWithString:", "NSScreen", "mainScreen", "visibleFrame", "NSPanel",
+            "initWithContentRect:styleMask:backing:defer:", "setLevel:", "setHasShadow:", "setHidesOnDeactivate:", "setCollectionBehavior:",
+            "setOpaque:", "setBackgroundColor:", "NSColor", "clearColor", "setContentView:", "contentView", "orderFrontRegardless",
+            "orderOut:", "isVisible", "setStringValue:", "NSAlert", "new", "setMessageText:", "setInformativeText:", "addButtonWithTitle:", "runModal",
+            "NSApplication", "sharedApplication", "activateIgnoringOtherApps:",
+            "bounds", "bitmapImageRepForCachingDisplayInRect:", "cacheDisplayInRect:toBitmapImageRep:", "representationUsingType:properties:", // tests
+            "NSDictionary", "dictionary", "writeToFile:atomically:", "NSAppearance", "appearanceNamed:", "setAppearance:", "performClick:", // tests
+            // Notifications
+            "UNNotificationAction", "actionWithIdentifier:title:options:", "UNNotificationCategory",
+            "categoryWithIdentifier:actions:intentIdentifiers:options:", "NSArray", "array", "arrayWithObject:", "count", "objectAtIndex:",
+            "notification", "request", "identifier", "actionIdentifier", "actions", "options", "title",
+            // Wi-Fi
+            "nw_path_monitor_create_with_type", "nw_path_monitor_set_update_handler", "nw_path_monitor_set_queue",
+            "nw_path_monitor_start", "nw_path_monitor_cancel", "nw_path_get_status", "nw_release",
+        ]
+        macos: Link { frameworks: ["AppKit", "ApplicationServices", "Network", "UserNotifications"] }
+    }
+}

@@ -49,3 +49,28 @@ test "PEM blocks need both markers and clean base64" {
     assert pem_block("-----BEGIN X-----\nAQID", "X") is .None
     assert pem_block("-----BEGIN X-----\nA*ID\n-----END X-----", "X") is .None
 }
+
+test "heartbeat schedule" {
+    for tick in 1..=600u64 {
+        assert ping_due(false, tick)
+        assert ping_due(true, tick) == (tick % 3 == 0)
+        assert next_tick(tick, true) == tick + 1
+        let idle = next_tick(tick, false)
+        assert idle > tick && idle <= tick + 3 && idle % 3 == 0
+    }
+    assert silence_ms(.Wifi, false) == 16_000 && silence_ms(.Bluetooth, false) == 21_000
+    assert silence_ms(.Wifi, true) == 30_000 && silence_ms(.Bluetooth, true) == 30_000
+    assert silence_ms(.Mobile, false) == 60_000 && silence_ms(.Mobile, true) == 60_000
+}
+
+test "routes carry only what they may" {
+    let id = "114a69c9-4181-42be-981c-f359c1cbe73b"
+    let .Some(state) = wire.frame("{\"id\":\"$id\",\"kind\":\"webcamState\",\"state\":\"live\"}", true) else { assert false; return }
+    assert carries(.Wifi, state) && !carries(.Bluetooth, state) && !carries(.Mobile, state)
+    for (size, ble) in [(4096u64, true), (4097u64, false)] {
+        let raw: Vec<u8> = Vec.filled(size, 9u8)
+        let line = "{\"data\":\"${wire.encode_binary(raw)}\",\"id\":\"$id\",\"kind\":\"dropChunk\",\"offset\":0}"
+        let .Some(f) = wire.frame(line, false) else { assert false; return }
+        assert carries(.Bluetooth, f) == ble && carries(.Wifi, f) && carries(.Mobile, f)
+    }
+}

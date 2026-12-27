@@ -1,0 +1,660 @@
+/// Universal Drop's protocol. `Drop` holds one upload with its queue and one download. Events
+/// change it and queue `Effect`s. Files are opaque handles that only the disk worker opens, so
+/// nothing here touches the disk, the clock or the network.
+///
+/// A sender announces `dropStart`, and after an acknowledgment streams `dropChunk`s, at most
+/// `window` ahead of the receiver, then `dropEnd` with the SHA-256. The receiver acknowledges each
+/// chunk once it is on disk, and the file once it is published under its final name.
+namespace share
+
+pub const TIMEOUT_MS: u64 = 35_000
+priv const PROGRESS_MS: u64 = 250
+priv const REMEMBERED: u64 = 256
+
+@derive(Copy, Eq, Show)
+enum Reason { Canceled, Busy, Unavailable, Invalid, TooLarge, Storage, Timeout, Changed }
+
+fn Reason.code(r: Reason) -> str {
+    match r {
+        .Canceled => "canceled"
+        .Busy => "busy"
+        .Unavailable => "unavailable"
+        .Invalid => "invalid"
+        .TooLarge => "tooLarge"
+        .Storage => "storage"
+        .Timeout => "timeout"
+        .Changed => "changed"
+    }
+}
+
+fn Reason.explain(r: Reason) -> str {
+    match r {
+        .Canceled => "Transfer canceled"
+        .Busy => "Another transfer is in progress"
+        .Unavailable => "Connect to Galaxy Link and try again"
+        .Invalid => "File or transfer could not be verified"
+        .TooLarge => "Choose a file up to 256 MiB"
+        .Storage => "Check storage and Downloads access"
+        .Timeout => "Transfer timed out"
+        .Changed => "The file or connection changed"
+    }
+}
+
+priv fn reason_of(code: str) -> Reason {
+    for r in [Reason.Canceled, .Busy, .Unavailable, .Invalid, .TooLarge, .Storage, .Timeout, .Changed] {
+        if r.code() == code { return r }
+    }
+    .Invalid
+}
+
+/// Work for the disk worker, done strictly in order. `serial` names the transfer that asked, and
+/// `file` a handle from an earlier answer. Every handle is closed by exactly one of `Finish`,
+/// `Publish` or `Close`.
+@derive(Eq, Show)
+enum DiskJob {
+    Open { serial: u64, path: str },
+    Read { serial: u64, file: u64, count: u64 },
+    Finish { serial: u64, file: u64 },
+    Create { serial: u64, photo: bool },
+    Write { serial: u64, file: u64, bytes: Vec<u8> },
+    /// `kind` is the image type a photo must have, or empty.
+    Publish { serial: u64, file: u64, name: str, digest: str, kind: str },
+    Close { file: u64 },
+}
+
+@derive(Eq, Show)
+enum Answer {
+    Opened { serial: u64, file: u64, size: u64 },
+    /// One chunk, in base64.
+    Chunk { serial: u64, data: str },
+    Digest { serial: u64, sha256: str },
+    Created { serial: u64, file: u64 },
+    Written { serial: u64, count: u64 },
+    Published { serial: u64, path: str },
+    Failed { serial: u64, reason: Reason },
+}
+
+@derive(Eq, Show)
+enum Effect {
+    /// A frame that belongs to transfer `serial`. Report a refusal with `send_failed`.
+    Send { serial: u64, line: str },
+    /// A frame whose loss changes nothing.
+    Tell { line: str },
+    /// The last acknowledgment of a saved file. Report the result with `confirmed`.
+    Confirm { line: str },
+    Disk(DiskJob),
+    /// The download that may still publish a file, or 0. The worker checks it before each attempt.
+    Live { serial: u64 },
+    Watch { on: bool },
+    Changed,
+    PhotoDone { id: str, path: str },
+    Saved { path: str, document: bool },
+}
+
+@derive(Eq, Show)
+struct Item { path: str, name: str, document: bool }
+
+/// `serial` is 0 while nothing is being sent.
+struct Upload {
+    serial: u64 = 0
+    id: str = ""
+    name: str = ""
+    document: bool = false
+    file: u64 = 0
+    size: u64 = 0
+    /// Acknowledged and sent bytes.
+    offset: u64 = 0
+    written: u64 = 0
+    ends: std.VecDeque<u64>
+    ready: bool = false
+    reading: bool = false
+    ended: bool = false
+    active_ms: u64 = 0
+}
+
+/// `serial` is 0 while nothing is being received.
+struct Download {
+    serial: u64 = 0
+    id: str = ""
+    name: str = ""
+    document: bool = false
+    kind: str = ""
+    size: u64 = 0
+    file: u64 = 0
+    /// Bytes on disk, and bytes handed to the disk.
+    offset: u64 = 0
+    scheduled: u64 = 0
+    pending: u64 = 0
+    finishing: bool = false
+    active_ms: u64 = 0
+}
+
+struct Grant { id: str, deadline_ms: u64 }
+struct Landed { path: str, document: bool }
+
+struct Drop {
+    available: bool = false
+    documents: bool = false
+    medium: str = ""
+    queue: std.VecDeque<Item>
+    up: Upload
+    down: Download = Download {}
+    grant: Option<Grant> = .None
+    seen: Vec<str> = []
+    sent: u64 = 0
+    saved: u64 = 0
+    feedback: str = ""
+    last: Option<Landed> = .None
+    /// Set between publishing a file and hearing whether its confirmation went out.
+    landing: Option<(str, Landed)> = .None
+    /// Counts saved files, so that a menu row stays bound to the file it showed.
+    generation: u64 = 0
+    todo: std.VecDeque<Effect>
+    watching: bool = false
+    drawn_ms: u64 = 0
+    serial: u64 = 0
+}
+
+fn Drop.new() -> Drop {
+    Drop { queue: std.VecDeque.new(), up: Upload { ends: std.VecDeque.new() }, todo: std.VecDeque.new() }
+}
+
+priv fn Drop.push(mut d: Drop, move e: Effect) { d.todo.push_back(move e) }
+priv fn Drop.next_serial(mut d: Drop) -> u64 {
+    d.serial += 1
+    d.serial
+}
+priv fn Drop.chunk(d: Drop) -> u64 { if d.medium == "bluetooth" { 4_096 } else { 32_768 } }
+priv fn Drop.window(d: Drop) -> u64 { if d.medium == "bluetooth" { 1 } else { 4 } }
+fn Drop.sending(d: Drop) -> bool { d.up.serial != 0 }
+fn Drop.receiving(d: Drop) -> bool { d.down.serial != 0 }
+priv fn Drop.up_is(d: Drop, serial: u64) -> bool { serial != 0 && d.up.serial == serial }
+priv fn Drop.down_is(d: Drop, serial: u64) -> bool { serial != 0 && d.down.serial == serial }
+priv fn Drop.up_id(d: Drop, id: str) -> bool { d.sending() && d.up.id == id }
+priv fn Drop.down_id(d: Drop, id: str) -> bool { d.receiving() && d.down.id == id }
+priv fn Drop.grant_id(d: Drop, id: str) -> bool { if d.grant is .Some(g) { g.id == id } else { false } }
+priv fn Drop.has_seen(d: Drop, id: str) -> bool { d.seen.contains(id) }
+
+priv fn percent(done: u64, size: u64) -> u64 { if size == 0 { 0 } else { done * 100 / size } }
+
+// Session
+
+/// The phone's `drop` capability and the route. Changing the route interrupts every transfer.
+fn Drop.configure(mut d: Drop, enabled: bool, medium: str) {
+    if !enabled || d.medium != medium { d.clear() }
+    d.medium = medium.clone()
+    d.available = enabled && (medium == "wifi" || medium == "bluetooth" || medium == "mobile")
+}
+
+fn Drop.allow_documents(mut d: Drop, on: bool, now_ms: u64) {
+    let was = d.documents
+    d.documents = on
+    if on || !was { return }
+    let queued = false
+    for i in 0..d.queue.len() { if d.queue.get(i) is .Some(q) { if q.document { queued = true } } }
+    if d.sending() && (d.up.document || queued) { d.cancel_up(now_ms) }
+    if d.receiving() && d.down.document { d.cancel_down(now_ms) }
+}
+
+/// The session ended. The peer is gone, so it is told nothing.
+fn Drop.clear(mut d: Drop) {
+    d.available = false
+    d.medium = ""
+    if d.sending() || d.receiving() { d.feedback = Reason.Changed.explain() }
+    d.queue.clear()
+    d.end_up()
+    d.end_down()
+    if d.grant is .Some(g) { d.end_photo(g.id.clone(), "") }
+    d.watch(false)
+}
+
+priv fn Drop.end_up(mut d: Drop) {
+    let old = std.mem.replace(mut d.up, Upload { ends: std.VecDeque.new() })
+    if old.file != 0 { d.push(.Disk(.Close { file: old.file })) }
+}
+
+/// Closing removes the partial file, after any writes already queued.
+priv fn Drop.end_down(mut d: Drop) {
+    if !d.receiving() { return }
+    let old = std.mem.replace(mut d.down, Download {})
+    d.push(.Live { serial: 0 })
+    if old.file != 0 { d.push(.Disk(.Close { file: old.file })) }
+}
+
+priv fn Drop.watch(mut d: Drop, on: bool) {
+    if on != d.watching {
+        d.watching = on
+        d.push(.Watch { on })
+    }
+}
+
+/// Redraws, but not for every chunk of a large file.
+priv fn Drop.refresh(mut d: Drop, now_ms: u64, progress: bool) {
+    d.watch(d.sending() || d.receiving())
+    if progress && now_ms < d.drawn_ms + PROGRESS_MS { return }
+    d.drawn_ms = now_ms
+    d.push(.Changed)
+}
+
+fn Drop.expire(mut d: Drop, now_ms: u64) {
+    if d.sending() && now_ms >= d.up.active_ms + TIMEOUT_MS { d.fail_up(.Timeout, true, now_ms) }
+    if d.receiving() && now_ms >= d.down.active_ms + TIMEOUT_MS { d.fail_down(.Timeout, true, now_ms) }
+}
+
+// Failure
+
+priv fn Drop.reject(mut d: Drop, id: str, why: Reason) {
+    if !id.is_empty() { d.push(.Tell { line: "{\"kind\":\"dropCancel\",\"id\":\"$id\",\"reason\":\"${why.code()}\"}" }) }
+    d.end_photo(id, "")
+}
+
+/// Ends the upload and everything queued behind it.
+priv fn Drop.fail_up(mut d: Drop, why: Reason, tell: bool, now_ms: u64) {
+    if !d.sending() { return }
+    let id = d.up.id.clone()
+    d.end_up()
+    d.queue.clear()
+    if tell { d.reject(id, why) } else { d.end_photo(id, "") }
+    d.feedback = why.explain()
+    d.refresh(now_ms, false)
+}
+
+priv fn Drop.fail_down(mut d: Drop, why: Reason, tell: bool, now_ms: u64) {
+    if !d.receiving() { return }
+    let id = d.down.id.clone()
+    d.end_down()
+    if tell { d.reject(id, why) } else { d.end_photo(id, "") }
+    d.feedback = why.explain()
+    d.refresh(now_ms, false)
+}
+
+fn Drop.cancel_up(mut d: Drop, now_ms: u64) { d.fail_up(.Canceled, true, now_ms) }
+fn Drop.cancel_down(mut d: Drop, now_ms: u64) { d.fail_down(.Canceled, true, now_ms) }
+
+fn Drop.send_failed(mut d: Drop, serial: u64, now_ms: u64) {
+    if d.up_is(serial) { d.fail_up(.Unavailable, false, now_ms) }
+    if d.down_is(serial) { d.fail_down(.Unavailable, false, now_ms) }
+}
+
+// Photos
+
+/// Lets one coming download, `id`, be the photo the user asked for.
+fn Drop.can_expect(d: Drop, id: str, deadline_ms: u64, wall_ms: u64) -> bool {
+    d.available && d.grant.is_none() && !d.receiving() && is_uuid(id) && !d.has_seen(id) && deadline_ms > wall_ms
+}
+fn Drop.expect(mut d: Drop, id: str, deadline_ms: u64) { d.grant = .Some(Grant { id: id.clone(), deadline_ms }) }
+fn Drop.receiving_photo(d: Drop, id: str) -> bool { d.grant_id(id) && d.down_id(id) }
+
+fn Drop.cancel_photo(mut d: Drop, id: str, tell: bool, now_ms: u64) {
+    if !d.grant_id(id) { return }
+    if d.down_id(id) { d.fail_down(.Canceled, tell, now_ms) } else { d.end_photo(id, "") }
+}
+
+priv fn Drop.end_photo(mut d: Drop, id: str, path: str) {
+    if !d.grant_id(id) { return }
+    d.grant = .None
+    // A late transfer after cancellation must not fall back to Downloads.
+    if !d.has_seen(id) { d.remember(id) }
+    d.push(.PhotoDone { id: id.clone(), path: path.clone() })
+}
+
+priv fn Drop.remember(mut d: Drop, id: str) {
+    d.seen.push(id.clone())
+    if d.seen.len() > REMEMBERED { let _ = d.seen.try_remove(0) }
+}
+
+// Sending
+
+fn Drop.can_enqueue(d: Drop, names: Vec<str>) -> bool {
+    if names.is_empty() || names.len() + d.queue.len() + (if d.sending() { 1 } else { 0 }) > MAX_FILES { return false }
+    for n in names { if !safe_name(n) { return false } }
+    true
+}
+
+/// Queues files. `names` are their composed last components.
+fn Drop.enqueue(mut d: Drop, paths: Vec<str>, names: Vec<str>, document: bool, now_ms: u64) -> bool {
+    if !d.available || (document && !d.documents) { return false }
+    if paths.len() != names.len() || !d.can_enqueue(names) {
+        d.feedback = "Choose up to 32 regular files with simple names"
+        d.refresh(now_ms, false)
+        return false
+    }
+    for i in 0..paths.len() { d.queue.push_back(Item { path: paths[i].clone(), name: names[i].clone(), document }) }
+    d.feedback = ""
+    if !d.sending() { d.start_next(now_ms) } else { d.refresh(now_ms, false) }
+    true
+}
+
+priv fn Drop.start_next(mut d: Drop, now_ms: u64) {
+    if d.available {
+        if d.queue.pop_front() is .Some(item) {
+            let serial = d.next_serial()
+            d.up = Upload { serial, name: item.name.clone(), document: item.document, ends: std.VecDeque.new(), active_ms: now_ms }
+            d.push(.Disk(.Open { serial, path: item.path.clone() }))
+        }
+    }
+    d.refresh(now_ms, false)
+}
+
+/// Reads the next chunk if the window allows, or finishes the file once everything arrived.
+priv fn Drop.pump(mut d: Drop) {
+    let window = d.window()
+    let chunk = d.chunk()
+    if d.up.reading || d.up.ended || !d.up.ready || d.up.file == 0 || d.up.ends.len() >= window { return }
+    let count = std.num.min(chunk, d.up.size - d.up.written)
+    if count == 0 && !d.up.ends.is_empty() { return }
+    d.up.reading = true
+    let serial = d.up.serial
+    let file = d.up.file
+    if count == 0 {
+        d.up.file = 0
+        d.push(.Disk(.Finish { serial, file }))
+    } else {
+        d.push(.Disk(.Read { serial, file, count }))
+    }
+}
+
+priv fn Drop.acknowledged(mut d: Drop, c: std.json.Cursor, now_ms: u64) {
+    let at = whole(c, "offset")
+    let done = flag(c, "done")
+    let ok = at is .Some(offset) && done is .Some(last) && d.up.size_known() && (if last {
+        d.up.ended && offset == d.up.size
+    } else if !d.up.ready && offset == 0 {
+        true
+    } else {
+        if d.up.ends.front() is .Some(next) { next == offset } else { false }
+    })
+    if !ok {
+        d.fail_up(.Invalid, true, now_ms)
+        return
+    }
+    if (done ?? false) {
+        d.end_up()
+        d.sent += 1
+        d.feedback = if d.queue.is_empty() { "Sent to Galaxy" } else { "" }
+        d.start_next(now_ms)
+        return
+    }
+    if !d.up.ready {
+        d.up.ready = true
+    } else {
+        let _ = d.up.ends.pop_front()
+        d.up.offset = at ?? 0
+    }
+    d.up.active_ms = now_ms
+    d.refresh(now_ms, true)
+    d.pump()
+}
+
+/// An acknowledgment can only follow `dropStart`, which gives the upload its ID.
+priv fn Upload.size_known(u: Upload) -> bool { !u.id.is_empty() }
+
+// Receiving
+
+priv fn text(c: std.json.Cursor, key: str) -> Option<str> {
+    try { .Some(c.field(key)?.as_str()?) } catch { std.json.Bad { .. } => .None }
+}
+priv fn flag(c: std.json.Cursor, key: str) -> Option<bool> {
+    try { .Some(c.field(key)?.as_bool()?) } catch { std.json.Bad { .. } => .None }
+}
+priv fn whole(c: std.json.Cursor, key: str) -> Option<u64> {
+    try { .Some(c.field(key)?.as_u64()?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The name a `dropStart` proposes. The caller composes it before `receive`.
+fn proposed_name(line: [u8]) -> str {
+    let c = std.json.Cursor.new(line)
+    if (text(c, "kind") ?? "") == "dropStart" { text(c, "name") ?? "" } else { "" }
+}
+
+/// A frame from the phone. `name` is `proposed_name` in composed form.
+fn Drop.receive(mut d: Drop, line: [u8], name: str, now_ms: u64, wall_ms: u64) {
+    let c = std.json.Cursor.new(line)
+    let .Some(kind) = text(c, "kind") else { return }
+    let .Some(id) = text(c, "id") else { return }
+    if !is_uuid(id) { return }
+    d.expire(now_ms)
+    if !d.available {
+        if kind == "dropStart" { d.reject(id, .Unavailable) }
+        return
+    }
+    match kind {
+        "dropStart" => d.begin(c, id, name, now_ms, wall_ms)
+        "dropAck" => if d.up_id(id) { d.acknowledged(c, now_ms) }
+        "dropChunk" => if d.down_id(id) { d.append(c, now_ms) }
+        "dropEnd" => if d.down_id(id) { d.complete(c, now_ms) }
+        "dropCancel" => {
+            let why = reason_of(text(c, "reason") ?? "")
+            if d.up_id(id) { d.fail_up(why, false, now_ms) }
+            if d.down_id(id) { d.fail_down(why, false, now_ms) }
+            d.end_photo(id, "")
+        }
+        _ => {}
+    }
+}
+
+priv fn Drop.begin(mut d: Drop, c: std.json.Cursor, id: str, name: str, now_ms: u64, wall_ms: u64) {
+    if d.down_id(id) {
+        d.fail_down(.Invalid, true, now_ms)
+        return
+    }
+    if d.receiving() || d.up_id(id) {
+        d.reject(id, .Busy)
+        return
+    }
+    let size = whole(c, "size")
+    let document = flag(c, "document")
+    let expected = d.grant_id(id)
+    let why: Option<Reason> = if d.has_seen(id) || size.is_none() || document.is_none() || !safe_name(name) {
+        .Some(.Invalid)
+    } else if (size ?? 0) > MAX_SIZE {
+        .Some(.TooLarge)
+    } else if (document ?? false) && !d.documents {
+        .Some(.Unavailable)
+    } else if expected && ((document ?? false) || (size ?? 0) == 0 || photo_type(name).is_empty()
+        || (if d.grant is .Some(g) { g.deadline_ms <= wall_ms } else { true })) {
+        .Some(.Invalid)
+    } else {
+        .None
+    }
+    if why is .Some(r) {
+        d.reject(id, r)
+        return
+    }
+    d.remember(id)
+    let serial = d.next_serial()
+    d.down = Download {
+        serial, id: id.clone(), name: name.clone(), document: document ?? false,
+        kind: if expected { photo_type(name) } else { "" }, size: size ?? 0, active_ms: now_ms,
+    }
+    d.feedback = ""
+    d.push(.Live { serial })
+    d.push(.Disk(.Create { serial, photo: expected }))
+    d.refresh(now_ms, false)
+}
+
+/// Acknowledges what is on disk.
+priv fn Drop.ack(mut d: Drop) {
+    let e = Effect.Send { serial: d.down.serial, line: "{\"kind\":\"dropAck\",\"id\":\"${d.down.id}\",\"offset\":${d.down.offset},\"done\":false}" }
+    d.push(move e)
+}
+
+/// The bytes of a chunk, if they are canonical base64 of an allowed length.
+priv fn chunk_bytes(c: std.json.Cursor, limit: u64) -> Option<Vec<u8>> {
+    let .Some(data) = text(c, "data") else { return .None }
+    if data.is_empty() || data.len() > (limit + 2) / 3 * 4 { return .None }
+    let b = try { std.enc.base64_decode_vec_with(data, .Standard, .Strict)? } catch { std.Malformed { .. } => return .None }
+    if b.is_empty() || b.len() > limit { .None } else { .Some(move b) }
+}
+
+priv fn Drop.append(mut d: Drop, c: std.json.Cursor, now_ms: u64) {
+    let window = d.window()
+    let bytes = chunk_bytes(c, d.chunk())
+    let at = whole(c, "offset")
+    let .Some(b) = move bytes else {
+        d.fail_down(.Invalid, true, now_ms)
+        return
+    }
+    if d.down.file == 0 || d.down.finishing || d.down.pending >= window || at != .Some(d.down.scheduled) || b.len() > d.down.size - d.down.scheduled {
+        d.fail_down(.Invalid, true, now_ms)
+        return
+    }
+    d.down.scheduled += b.len()
+    d.down.pending += 1
+    d.down.active_ms = now_ms
+    let job = DiskJob.Write { serial: d.down.serial, file: d.down.file, bytes: move b }
+    d.push(.Disk(move job))
+}
+
+priv fn Drop.complete(mut d: Drop, c: std.json.Cursor, now_ms: u64) {
+    let digest = text(c, "sha256") ?? ""
+    if d.down.file == 0 || d.down.finishing || d.down.pending != 0 || d.down.offset != d.down.size || digest.len() != 64 {
+        d.fail_down(.Invalid, true, now_ms)
+        return
+    }
+    d.down.finishing = true
+    d.down.active_ms = now_ms
+    let job = DiskJob.Publish { serial: d.down.serial, file: d.down.file, name: d.down.name.clone(), digest, kind: d.down.kind.clone() }
+    d.down.file = 0
+    d.push(.Disk(move job))
+}
+
+// The disk
+
+/// An answer from the disk worker. `id` is a fresh UUID, used when an upload can now be announced.
+fn Drop.disk(mut d: Drop, a: Answer, id: str, now_ms: u64) {
+    match a {
+        .Opened { serial, file, size } => {
+            if !d.up_is(serial) {
+                d.push(.Disk(.Close { file }))
+                return
+            }
+            d.up.id = id.clone()
+            d.up.file = file
+            d.up.size = size
+            let b = std.bytes.Bytes.with_capacity(d.up.name.len() + 128)
+            b.push_str("{\"kind\":\"dropStart\",\"id\":\"$id\",\"name\":")
+            std.json.push_str(mut b, d.up.name)
+            b.push_str(",\"size\":$size,\"document\":${d.up.document}}")
+            d.push(.Send { serial, line: b.to_str() ?? "" })
+        }
+        .Chunk { serial, data } => {
+            if !d.up_is(serial) { return }
+            let at = d.up.written
+            d.up.reading = false
+            d.up.written += decoded_len(data)
+            d.up.ends.push_back(d.up.written)
+            let line = "{\"kind\":\"dropChunk\",\"id\":\"${d.up.id}\",\"offset\":$at,\"data\":\"$data\"}"
+            d.push(.Send { serial, line })
+            d.pump()
+        }
+        .Digest { serial, sha256 } => {
+            if !d.up_is(serial) { return }
+            d.up.reading = false
+            d.up.ended = true
+            let line = "{\"kind\":\"dropEnd\",\"id\":\"${d.up.id}\",\"sha256\":\"$sha256\"}"
+            d.push(.Send { serial, line })
+        }
+        .Created { serial, file } => {
+            if !d.down_is(serial) {
+                d.push(.Disk(.Close { file }))
+                return
+            }
+            d.down.file = file
+            d.ack()
+        }
+        .Written { serial, count } => {
+            if !d.down_is(serial) { return }
+            d.down.pending -= 1
+            d.down.offset += count
+            d.ack()
+            d.refresh(now_ms, true)
+        }
+        .Published { serial, path } => {
+            if !d.down_is(serial) { return }
+            let f = std.mem.replace(mut d.down, Download {})
+            d.push(.Live { serial: 0 })
+            d.last = .Some(Landed { path: path.clone(), document: f.document })
+            d.generation += 1
+            d.saved += 1
+            d.landing = .Some((f.id.clone(), Landed { path: path.clone(), document: f.document }))
+            d.push(.Confirm { line: "{\"kind\":\"dropAck\",\"id\":\"${f.id}\",\"offset\":${f.size},\"done\":true}" })
+        }
+        .Failed { serial, reason } => {
+            if d.up_is(serial) {
+                // Before `dropStart` the phone knows nothing about the file.
+                let known = d.up.size_known()
+                d.fail_up(if known { .Changed } else { reason }, known, now_ms)
+            } else if d.down_is(serial) {
+                d.fail_down(reason, true, now_ms)
+            }
+        }
+    }
+}
+
+priv fn decoded_len(b64: str) -> u64 {
+    let pad: u64 = if b64.ends_with("==") { 2 } else if b64.ends_with("=") { 1 } else { 0 }
+    b64.len() / 4 * 3 - pad
+}
+
+/// Whether the phone was told that its file is safe.
+fn Drop.confirmed(mut d: Drop, ok: bool, now_ms: u64) {
+    let .Some(l) = std.mem.replace(mut d.landing, .None) else { return }
+    d.feedback = if ok { "" } else { "Saved locally. Phone confirmation failed." }
+    d.end_photo(l.0, l.1.path)
+    d.refresh(now_ms, false)
+    d.push(.Saved { path: l.1.path.clone(), document: l.1.document })
+}
+
+// What the user sees
+
+pub const FIRST_ACTION: u64 = 400
+const SEND_FILES: u64 = 400
+const SEND_DOCUMENT: u64 = 401
+const CANCEL_SEND: u64 = 402
+const CANCEL_DOWNLOAD: u64 = 403
+/// Rows for a saved file come in pairs, one pair per recent file.
+const FILE_ROWS: u64 = 410
+const FILE_CYCLE: u64 = 40
+
+fn Drop.file_row(d: Drop) -> u64 { FILE_ROWS + d.generation % FILE_CYCLE * 2 }
+
+priv fn drop_row(title: str, symbol: str, action: u64, subtitle: str) -> state.Row {
+    state.Row { title: title.clone(), subtitle: subtitle.clone(), symbol: symbol.clone(), action, enabled: true }
+}
+
+fn Drop.rows(d: Drop) -> Vec<state.Row> {
+    let out: Vec<state.Row> = []
+    if d.available {
+        out.push(drop_row("Send Files to Galaxy…", "square.and.arrow.up", SEND_FILES, ""))
+        if d.documents { out.push(drop_row("Handoff Document…", "doc.badge.arrow.up", SEND_DOCUMENT, "")) }
+    }
+    if d.sending() {
+        let more = d.queue.len()
+        let what = if more == 0 { "Sending" } else { "Sending · $more queued" }
+        out.push(drop_row(if more == 0 { "Cancel Send" } else { "Cancel Send and Queue" }, "xmark.circle", CANCEL_SEND, "$what · ${percent(d.up.offset, d.up.size)}%"))
+    }
+    if d.receiving() { out.push(drop_row("Cancel Download", "xmark.circle", CANCEL_DOWNLOAD, "Receiving · ${percent(d.down.offset, d.down.size)}%")) }
+    if d.last is .Some(l) {
+        let full = last_component(l.path)
+        let name = short(full)
+        let opens = match extension(full) { "txt" | "png" | "jpg" | "jpeg" | "webp" | "pdf" => true, _ => false }
+        if l.document && d.documents && opens { out.push(drop_row("Open Document", "doc", d.file_row() + 1, name)) }
+        out.push(drop_row("Show in Finder", "folder", d.file_row(), name))
+    }
+    if !d.feedback.is_empty() { out.push(state.info(d.feedback)) }
+    out
+}
+
+/// Flags and counts only: names, paths and IDs never reach `status.json`.
+fn Drop.status(d: Drop) -> Vec<(str, str)> {
+    [("dropEnabled", "${d.available}"), ("dropSending", "${d.sending()}"), ("dropReceiving", "${d.receiving()}"),
+     ("dropSent", "${d.sent}"), ("dropReceived", "${d.saved}")]
+}
+
+fn Drop.say(mut d: Drop, message: str, now_ms: u64) {
+    d.feedback = message.clone()
+    d.refresh(now_ms, false)
+}
+/// The connection went away while the user was choosing files.
+fn Drop.say_unavailable(mut d: Drop, now_ms: u64) { if !d.available { d.say(Reason.Unavailable.explain(), now_ms) } }

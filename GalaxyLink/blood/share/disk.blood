@@ -1,0 +1,330 @@
+/// The disk side of Universal Drop. It runs on one serial queue, never loads a whole file, and
+/// never follows a symbolic link put in place of a file or folder.
+namespace share
+
+@repr(C) @derive(Copy)
+priv struct Facts { size: i64 = 0, sec: i64 = 0, nsec: i64 = 0, dev: u64 = 0, ino: u64 = 0, regular: u32 = 0, directory: u32 = 0 }
+
+pub extern service Disk {
+    priv fn open_file(path: std.ffi.CStr) -> i32 = "gl_share_open_file"
+    priv fn open_dir(path: std.ffi.CStr) -> i32 = "gl_share_open_dir"
+    priv fn subdir(dir: i32, name: std.ffi.CStr) -> i32 = "gl_share_subdir"
+    priv fn create(dir: i32, name: std.ffi.CStr) -> i32 = "gl_share_create"
+    priv fn dup(fd: i32) -> i32 = "gl_share_dup"
+    priv fn facts(fd: i32, mut out: Facts) -> i32 = "gl_share_facts"
+    priv fn facts_at(path: std.ffi.CStr, mut out: Facts) -> i32 = "gl_share_facts_at"
+    priv fn rename(dir: i32, from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "gl_share_publish"
+    priv fn read(fd: i32, mut out: [u8]) -> i64 = "gl_share_read"
+    priv fn write(fd: i32, data: [u8]) -> i32 = "gl_share_write"
+    priv fn sync(fd: i32) -> i32 = "fsync"
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn unlink(dir: i32, name: std.ffi.CStr, flags: i32) -> i32 = "unlinkat"
+    priv fn hash() -> u64 = "gl_share_hash"
+    priv fn hash_add(h: u64, data: [u8]) = "gl_share_hash_add"
+    priv fn hash_end(h: u64, mut out: [u8]) = "gl_share_hash_end"
+    priv fn live(serial: u64) = "gl_share_live"
+    priv fn is_live(serial: u64) -> bool = "gl_share_is_live"
+    fn wall_ms() -> u64 = "gl_share_wall_ms"
+    priv fn uuid(mut out: [u8]) = "gl_share_uuid"
+    priv fn is_alias(path: std.ffi.CStr, folder: bool) -> i32 = "gl_share_is_alias"
+    priv fn quarantine(path: std.ffi.CStr) -> bool = "gl_share_quarantine"
+
+    @objc_class("NSURL") priv fn url_cls() -> ns.Cls
+    @objc("fileURLWithPath:") priv fn file_url(c: ns.Cls, p: ns.Obj) -> ns.Obj
+    @objc("pathExtension") priv fn path_extension(s: ns.Obj) -> ns.Obj
+    @objc("stringByDeletingPathExtension") priv fn path_base(s: ns.Obj) -> ns.Obj
+    priv fn image(u: ns.Obj, o: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCreateWithURL"
+    priv fn image_type(s: ns.Obj) -> Option<ns.Obj> = "CGImageSourceGetType"
+    priv fn image_status(s: ns.Obj) -> i32 = "CGImageSourceGetStatus"
+    priv fn image_count(s: ns.Obj) -> u64 = "CGImageSourceGetCount"
+    priv fn image_facts(s: ns.Obj, i: u64, o: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCopyPropertiesAtIndex"
+    priv fn image_small(s: ns.Obj, i: u64, o: ns.Obj) -> Option<ns.Obj> = "CGImageSourceCreateThumbnailAtIndex"
+    priv fn pdf(u: ns.Obj) -> Option<ns.Obj> = "CGPDFDocumentCreateWithURL"
+    priv fn pdf_pages(d: ns.Obj) -> u64 = "CGPDFDocumentGetNumberOfPages"
+    priv fn cf_release(o: ns.Obj) = "CFRelease"
+    @objc_class("NSMutableDictionary") priv fn dict_cls() -> ns.Cls
+    @objc("dictionary") priv fn dict(c: ns.Cls) -> ns.Obj
+    @objc("setObject:forKey:") priv fn dict_set(d: ns.Obj, v: ns.Obj, k: ns.Obj)
+    @objc("objectForKey:") priv fn dict_get(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSNumber") priv fn number_cls() -> ns.Cls
+    @objc("numberWithLongLong:") priv fn number(c: ns.Cls, n: i64) -> ns.Obj
+    @objc("numberWithBool:") priv fn boolean(c: ns.Cls, b: bool) -> ns.Obj
+    @objc("longLongValue") priv fn int(n: ns.Obj) -> i64
+}
+
+priv const COMPLETE: i32 = 0
+priv const FOLDER: str = "Galaxy Link"
+priv const EEXIST: i32 = -17
+
+/// Calls `f` with `s` as a C string. Text with a NUL inside names no file.
+priv fn with_c(s: str, f: |std.ffi.CStr| -> i32) -> i32 {
+    provide { std.mem.Arena } {
+        f(try { std.ffi.CStr.from_str(s)? } catch { std.Malformed { .. } => return -1 })
+    }
+}
+
+/// A fresh lowercase UUID.
+fn new_id() -> str needs { Disk } {
+    let b: [u8; 36] = [0u8; 36]
+    Disk.uuid(mut b)
+    std.text.from_utf8_slice(b) ?? ""
+}
+
+/// A folder pinned when the user approved it. If it is moved while the camera is open, a
+/// replacement at the same path does not match.
+@derive(Eq, Show)
+struct Folder { path: str, fd: i32 }
+
+fn Folder.open(path: str) -> Option<Folder> needs { Disk } {
+    if with_c(path, { p => Disk.is_alias(p, true) }) != 0 { return .None }
+    let fd = with_c(path) { p => Disk.open_dir(p) }
+    if fd < 0 { .None } else { .Some(Folder { path: path.clone(), fd }) }
+}
+
+fn Folder.share(f: Folder) -> Option<Folder> needs { Disk } {
+    let fd = Disk.dup(f.fd)
+    if fd < 0 { .None } else { .Some(Folder { path: f.path.clone(), fd }) }
+}
+
+fn Folder.close(f: Folder) needs { Disk } { let _ = Disk.close(f.fd) }
+
+/// Whether `path` still names the open file `fd`.
+priv fn same_file(path: str, fd: i32) -> bool needs { Disk } {
+    let now = Facts {}
+    let open = Facts {}
+    if with_c(path, { p => Disk.facts_at(p, mut now) }) != 0 || Disk.facts(fd, mut open) != 0 { return false }
+    now.dev == open.dev && now.ino == open.ino
+}
+
+struct Source { fd: i32, hash: u64, size: u64, sec: i64, nsec: i64 }
+/// `pinned` is a photo folder, whose path must keep naming the same folder.
+struct Target { folder: Folder, pinned: bool, fd: i32, hash: u64, partial: str }
+enum Open { Source(Source), Target(Target) }
+
+/// A job, and where its files belong: the approved folder for a photo, else `downloads`.
+struct Work { job: DiskJob, downloads: str = "", folder: Option<Folder> = .None }
+
+priv fn keep(move o: Open) -> u64 { std.hot.box_new_shared<Open>(move o) }
+
+priv fn open_source(path: str) -> Result<Source, Reason> needs { Disk } {
+    let fd = with_c(path) { p => Disk.open_file(p) }
+    if fd < 0 { return .Err(.Invalid) }
+    let f = Facts {}
+    let why: Option<Reason> = if Disk.facts(fd, mut f) != 0 || f.regular == 0 || with_c(path, { p => Disk.is_alias(p, false) }) != 0 {
+        .Some(.Invalid)
+    } else if f.size < 0 || f.size.to_u64() > MAX_SIZE {
+        .Some(.TooLarge)
+    } else {
+        .None
+    }
+    if why is .Some(r) {
+        let _ = Disk.close(fd)
+        return .Err(r)
+    }
+    .Ok(Source { fd, hash: Disk.hash(), size: f.size.to_u64(), sec: f.sec, nsec: f.nsec })
+}
+
+priv fn hash_hex(h: u64) -> str needs { Disk } {
+    let b: [u8; 32] = [0u8; 32]
+    Disk.hash_end(h, mut b)
+    std.enc.hex_32(b)
+}
+
+priv fn read_chunk(s: Source, count: u64) -> Option<str> needs { Disk } {
+    let b: Vec<u8> = Vec.filled(count, 0u8)
+    if Disk.read(s.fd, mut b.items.slice_mut(0, count)) != count.to_i64() { return .None }
+    Disk.hash_add(s.hash, b)
+    .Some(std.enc.base64_str(b, .Standard))
+}
+
+/// The digest, unless the file changed while it was read.
+priv fn finish_source(s: Source) -> Option<str> needs { Disk } {
+    let f = Facts {}
+    let same = Disk.facts(s.fd, mut f) == 0 && f.size == s.size.to_i64() && f.sec == s.sec && f.nsec == s.nsec
+    let _ = Disk.close(s.fd)
+    let hex = hash_hex(s.hash)
+    if same { .Some(hex) } else { .None }
+}
+
+/// Opens Downloads/Galaxy Link, making it if needed, without following a link at either step.
+priv fn own_folder(downloads: str) -> Option<Folder> needs { Disk } {
+    let parent = with_c(downloads) { p => Disk.open_dir(p) }
+    if parent < 0 { return .None }
+    let fd = with_c(FOLDER) { n => Disk.subdir(parent, n) }
+    let _ = Disk.close(parent)
+    if fd < 0 { .None } else { .Some(Folder { path: std.path.join(downloads, FOLDER), fd }) }
+}
+
+priv fn create(folder: Folder, pinned: bool) -> Result<Target, Reason> needs { Disk } {
+    if pinned && !same_file(folder.path, folder.fd) { return .Err(.Changed) }
+    let partial = ".galaxylink-${new_id()}.part"
+    let fd = with_c(partial) { n => Disk.create(folder.fd, n) }
+    if fd < 0 { .Err(.Storage) } else { .Ok(Target { folder: folder.clone(), pinned, fd, hash: Disk.hash(), partial }) }
+}
+
+/// Closes a target, removing the partial file unless it was published.
+priv fn drop_target(t: Target, published: bool) needs { Disk } {
+    if !published { let _ = with_c(t.partial) { n => Disk.unlink(t.folder.fd, n, 0) } }
+    let _ = Disk.close(t.fd)
+    t.folder.close()
+}
+
+/// Gives the finished file its final name. An exclusive rename means that nothing is ever
+/// replaced, even when another app creates the same name meanwhile.
+priv fn publish(t: Target, serial: u64, name: str, digest: str, kind: str) -> Result<str, Reason> needs { Disk, ns.Rt } {
+    if hash_hex(t.hash) != digest { return .Err(.Invalid) }
+    if Disk.sync(t.fd) != 0 { return .Err(.Storage) }
+    let staging = std.path.join(t.folder.path, t.partial)
+    if t.pinned && !same_file(t.folder.path, t.folder.fd) { return .Err(.Changed) }
+    if !kind.is_empty() && !is_photo(staging, kind) { return .Err(.Invalid) }
+    let marked = with_c(staging) { p => if Disk.quarantine(p) { 0 } else { 1 } } == 0
+    if !marked { return .Err(.Storage) }
+    let whole = ns.text(name)
+    let ext = ns.str_of(Disk.path_extension(whole))
+    let base = ns.str_of(Disk.path_base(whole))
+    for n in 1..=1000u64 {
+        if !Disk.is_live(serial) { return .Err(.Canceled) }
+        if (t.pinned && !same_file(t.folder.path, t.folder.fd)) || !same_file(staging, t.fd) { return .Err(.Changed) }
+        let final = if n == 1 { name.clone() } else if ext.is_empty() { "$base ($n)" } else { "$base ($n).$ext" }
+        let r = provide { std.mem.Arena } {
+            try { Disk.rename(t.folder.fd, std.ffi.CStr.from_str(t.partial)?, std.ffi.CStr.from_str(final)?) } catch { std.Malformed { .. } => -1 }
+        }
+        if r == 0 { return .Ok(std.path.join(t.folder.path, final)) }
+        if r != EEXIST { break }
+    }
+    .Err(.Storage)
+}
+
+/// Runs one job. Answers nothing for `Close`.
+fn perform(move w: Work) -> Option<Answer> needs { Disk, ns.Rt } {
+    match w.job {
+        .Open { serial, path } => .Some(match open_source(path) {
+            .Ok(s) => {
+                let size = s.size
+                Answer.Opened { serial, file: keep(.Source(move s)), size }
+            }
+            .Err(reason) => .Failed { serial, reason }
+        })
+        .Read { serial, file, count } => {
+            let data = std.hot.try_with_box<Open, Option<str>>(file) { o => if o is .Source(s) { read_chunk(s, count) } else { .None } } ?? .None
+            .Some(match data { .Some(data) => Answer.Chunk { serial, data }, .None => .Failed { serial, reason: .Changed } })
+        }
+        .Finish { serial, file } => {
+            let hex: Option<str> = match std.hot.try_box_into_inner<Open>(file) { .Some(.Source(s)) => finish_source(s), _ => .None }
+            .Some(match hex { .Some(sha256) => Answer.Digest { serial, sha256 }, .None => .Failed { serial, reason: .Changed } })
+        }
+        .Create { serial, photo } => {
+            let folder = if photo && w.folder.is_some() { w.folder } else { own_folder(w.downloads) }
+            let pinned = photo && w.folder.is_some()
+            let .Some(f) = folder else { return .Some(.Failed { serial, reason: .Storage }) }
+            .Some(match create(f, pinned) {
+                .Ok(t) => Answer.Created { serial, file: keep(.Target(move t)) }
+                .Err(_) => {
+                    f.close()
+                    .Failed { serial, reason: .Storage }
+                }
+            })
+        }
+        .Write { serial, file, bytes } => {
+            let ok = std.hot.try_with_box<Open, bool>(file) { o =>
+                if o is .Target(t) {
+                    let done = Disk.write(t.fd, bytes) == 0
+                    if done { Disk.hash_add(t.hash, bytes) }
+                    done
+                } else {
+                    false
+                }
+            } ?? false
+            .Some(if ok { Answer.Written { serial, count: bytes.len() } } else { .Failed { serial, reason: .Storage } })
+        }
+        .Publish { serial, file, name, digest, kind } => {
+            let .Some(.Target(t)) = std.hot.try_box_into_inner<Open>(file) else { return .Some(.Failed { serial, reason: .Storage }) }
+            let done = ns.pooled() { publish(t, serial, name, digest, kind) }
+            drop_target(t, done is .Ok)
+            .Some(match done { .Ok(path) => Answer.Published { serial, path }, .Err(reason) => .Failed { serial, reason } })
+        }
+        .Close { file } => {
+            match std.hot.try_box_into_inner<Open>(file) {
+                .Some(.Source(s)) => {
+                    let _ = Disk.close(s.fd)
+                    let _ = hash_hex(s.hash)
+                }
+                .Some(.Target(t)) => {
+                    let _ = hash_hex(t.hash)
+                    drop_target(t, false)
+                }
+                .None => {}
+            }
+            .None
+        }
+    }
+}
+
+// What a file really is
+
+priv fn image_at(path: str) -> Option<ns.Obj> needs { Disk, ns.Rt } {
+    Disk.image(Disk.file_url(Disk.url_cls(), ns.text(path)), .None)
+}
+
+priv fn whole_image(src: ns.Obj, kind: str) -> bool needs { Disk, ns.Rt } {
+    let actual = match Disk.image_type(src) { .Some(t) => ns.str_of(t), .None => "" }
+    let heif = (actual == "public.heic" || actual == "public.heif") && (kind == "public.heic" || kind == "public.heif")
+    (actual == kind || heif) && Disk.image_status(src) == COMPLETE && Disk.image_count(src) > 0
+}
+
+/// A complete raster image of type `kind` with plausible dimensions that actually decodes.
+priv fn is_photo(path: str, kind: str) -> bool needs { Disk, ns.Rt } {
+    let .Some(src) = image_at(path) else { return false }
+    defer Disk.cf_release(src)
+    if !whole_image(src, kind) { return false }
+    let .Some(facts) = Disk.image_facts(src, 0, .None) else { return false }
+    defer Disk.cf_release(facts)
+    let w = side(facts, "PixelWidth")
+    let h = side(facts, "PixelHeight")
+    if w < 1 || h < 1 || w > 32_768 || h > 32_768 || w * h > 220_000_000 { return false }
+    let options = Disk.dict(Disk.dict_cls())
+    Disk.dict_set(options, Disk.number(Disk.number_cls(), 128), ns.text("kCGImageSourceThumbnailMaxPixelSize"))
+    Disk.dict_set(options, Disk.boolean(Disk.number_cls(), true), ns.text("kCGImageSourceCreateThumbnailFromImageAlways"))
+    let .Some(small) = Disk.image_small(src, 0, options) else { return false }
+    Disk.cf_release(small)
+    true
+}
+
+priv fn side(facts: ns.Obj, key: str) -> i64 needs { Disk, ns.Rt } {
+    match Disk.dict_get(facts, ns.text(key)) { .Some(n) => Disk.int(n), .None => 0 }
+}
+
+/// The system viewer that may open a received document, or nothing. A received file is inert until
+/// the user opens it, and only a few verified formats open directly.
+fn viewer(path: str) -> str needs { Disk, ns.Rt } {
+    let f = Facts {}
+    if with_c(path, { p => Disk.facts_at(p, mut f) }) != 0 || f.regular == 0 || f.size < 1 || f.size.to_u64() > MAX_SIZE { return "" }
+    let preview = "com.apple.Preview"
+    let ext = extension(last_component(path))
+    match ext {
+        "txt" => if is_text(path, f.size.to_u64()) { "com.apple.TextEdit" } else { "" }
+        "pdf" => {
+            let .Some(d) = Disk.pdf(Disk.file_url(Disk.url_cls(), ns.text(path))) else { return "" }
+            let pages = Disk.pdf_pages(d)
+            Disk.cf_release(d)
+            if pages > 0 { preview } else { "" }
+        }
+        "jpg" | "jpeg" | "png" | "webp" => {
+            let .Some(src) = image_at(path) else { return "" }
+            defer Disk.cf_release(src)
+            if whole_image(src, photo_type("x.$ext")) { preview } else { "" }
+        }
+        _ => ""
+    }
+}
+
+priv fn is_text(path: str, size: u64) -> bool needs { Disk } {
+    if size > 8_388_608 { return false }
+    let fd = with_c(path) { p => Disk.open_file(p) }
+    if fd < 0 { return false }
+    defer { let _ = Disk.close(fd) }
+    let b: Vec<u8> = Vec.filled(size, 0u8)
+    if Disk.read(fd, mut b.items.slice_mut(0, size)) != size.to_i64() { return false }
+    for c in b { if c == 0 { return false } }
+    std.bytes.is_valid_utf8(b)
+}

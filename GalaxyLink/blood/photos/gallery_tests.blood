@@ -1,0 +1,217 @@
+/// The request machine from tests/photo-mac.swift, without files or images.
+namespace photos
+
+priv const ON: Drop = Drop { available: true }
+priv const ARRIVING: Drop = Drop { available: true, receiving: true }
+
+priv fn token(n: u64) -> str {
+    let d = "$n"
+    "00000000-0000-4000-8000-${"000000000000"[0..12 - d.len()]}$d"
+}
+priv fn ready_gallery() -> Gallery {
+    let g = Gallery {}
+    g.configure(true, "wifi", ON)
+    let _ = g.take()
+    g
+}
+priv fn thumb(id: str, t: str) -> Vec<u8> { std.bytes.of_str("{\"kind\":\"photoThumb\",\"id\":\"$id\",\"token\":\"$t\",\"data\":\"AAAA\"}") }
+priv fn result(id: str, reason: str) -> Vec<u8> { std.bytes.of_str("{\"kind\":\"photoResult\",\"id\":\"$id\",\"reason\":\"$reason\"}") }
+
+/// Decodes every queued thumbnail as readable.
+priv fn decode_all(mut g: Gallery, now: u64) {
+    for e in g.take() { if e is .Thumb { request, token: t } { let _ = g.decoded(request, t, true, now) } }
+}
+
+priv fn recent(mut g: Gallery, id: str, tokens: Vec<str>, now: u64) {
+    assert_ok(g.begin(.Recent, "", now, id, ON).is_some())
+    for t in tokens { g.receive(thumb(id, t), now, ON) }
+    decode_all(mut g, now)
+    g.receive(result(id, "ready"), now, ON)
+}
+priv fn assert_ok(ok: bool) requires ok {}
+
+priv fn sent(effects: Vec<PhotoEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in effects { if e is .Send { line } { out.push(line.clone()) } }
+    out
+}
+
+test "nothing starts before the phone allows photos" {
+    let g = Gallery {}
+    assert g.begin(.Camera, "", 1, token(1), ON) is .None
+    g.configure(true, "wifi", Drop { available: false })
+    assert !g.enabled && g.rows(false, ON).is_empty()
+    g.configure(true, "wifi", ON)
+    let rows = g.rows(false, ON)
+    assert rows.len() == 2 && rows[0].title == "Take Photo with Galaxy" && rows[1].title == "Recent Photos…"
+    assert rows[0].enabled && rows[1].enabled
+}
+
+test "one request at a time, with an exact wire format" {
+    let g = ready_gallery()
+    let .Some(a) = g.begin(.Camera, "", 5_000, token(1), ON) else { assert false; return }
+    assert request_line(a, 5_000) == "{\"kind\":\"photoRequest\",\"id\":\"${token(1)}\",\"at\":5000,\"action\":\"camera\",\"token\":\"\"}"
+    assert a.until == 215_000
+    assert wire.frame(std.bytes.of_str(request_line(a, 5_000)), false) is .Some
+    assert g.begin(.Recent, "", 5_000, token(2), ON) is .None && g.begin(.Camera, "", 5_000, token(2), ON) is .None
+    assert g.feedback == "Review the photo request on your Galaxy."
+    g.receive(result(token(9), "denied"), 5_000, ON)
+    assert g.pending is .Some
+    g.receive(result(token(1), "sending"), 5_000, ON)
+    assert g.feedback == "Receiving photo from Galaxy…"
+    g.completed(token(9), true)
+    assert g.pending is .Some && g.saved == 0
+    g.completed(token(1), true)
+    assert g.pending is .None && g.saved == 1
+}
+
+test "thumbnails must be new, well formed and for the pending request" {
+    let g = ready_gallery()
+    let id = token(1)
+    assert g.begin(.Recent, "", 0, id, ON) is .Some
+    let _ = g.take()
+    g.receive(thumb(token(8), token(9)), 0, ON)
+    g.receive(thumb(id, "malformed"), 0, ON)
+    g.receive(thumb(id, "ABCDEF00-0000-4000-8000-000000000001"), 0, ON)
+    assert g.take().is_empty()
+    g.receive(thumb(id, token(2)), 0, ON)
+    g.receive(thumb(id, token(2)), 0, ON)
+    g.receive(thumb(id, token(3)), 0, ON)
+    let jobs = g.take()
+    assert jobs.len() == 2
+    // "ready" waits for the decoder, and an unreadable picture is left out.
+    g.receive(result(id, "ready"), 0, ON)
+    assert g.pending is .Some && g.shown() == 0
+    g.receive(thumb(id, token(4)), 0, ON)
+    assert g.take().is_empty()
+    assert g.decoded(1, token(2), true, 0)
+    assert !g.decoded(1, token(2), true, 0) && !g.decoded(7, token(3), true, 0) && !g.decoded(1, token(5), true, 0)
+    assert !g.decoded(1, token(3), false, 0)
+    assert g.pending is .None && g.shown() == 1 && g.tokens[0] == token(2)
+    assert g.begin(.Download, token(3), 0, token(6), ON) is .None
+}
+
+test "at most twelve previews, gone after five minutes" {
+    let g = ready_gallery()
+    let many: Vec<str> = []
+    for i in 0..15u64 { many.push(token(100 + i)) }
+    recent(mut g, token(1), many, 1_000)
+    assert g.shown() == 12
+    g.expire(300_999, ON)
+    assert g.shown() == 12
+    g.expire(301_000, ON)
+    assert g.shown() == 0 && g.feedback == "Previews expired. Refresh to request more."
+    assert g.begin(.Download, token(100), 301_000, token(2), ON) is .None
+}
+
+test "nothing readable" {
+    let g = ready_gallery()
+    recent(mut g, token(1), [], 0)
+    assert g.pending is .None && g.expires == 0 && g.feedback == "No readable previews. Refresh to try again."
+}
+
+test "a token buys one download, and survives a refusal but not an expiry" {
+    let g = ready_gallery()
+    recent(mut g, token(1), [token(50), token(51)], 0)
+    let .Some(a) = g.begin(.Download, token(50), 10, token(2), ON) else { assert false; return }
+    assert request_line(a, 10).contains("\"action\":\"download\",\"token\":\"${token(50)}\"") && a.until == 60_010
+    assert wire.frame(std.bytes.of_str(request_line(a, 10)), false) is .Some
+    g.receive(result(token(2), "ready"), 10, ON)
+    assert g.pending is .Some
+    g.receive(result(token(2), "denied"), 10, ON)
+    assert g.pending is .None && g.shown() == 2
+    assert g.begin(.Download, token(50), 10, token(3), ON) is .Some
+    g.completed(token(3), true)
+    assert g.shown() == 1 && g.begin(.Download, token(50), 10, token(4), ON) is .None
+    assert g.begin(.Download, token(51), 10, token(5), ON) is .Some
+    g.receive(result(token(5), "expired"), 10, ON)
+    assert g.shown() == 0
+}
+
+test "a silent request expires and tells the phone, unless the file is arriving" {
+    let g = ready_gallery()
+    assert g.begin(.Camera, "", 0, token(1), ON) is .Some
+    let _ = g.take()
+    g.expire(210_000, ARRIVING)
+    assert g.pending is .Some
+    g.expire(210_000, ON)
+    let done = g.take()
+    let end: PhotoEffect = .CancelDrop { id: token(1), notify: true }
+    assert g.pending is .None && done.contains(end)
+    let lines = sent(done)
+    assert lines.len() == 1 && lines[0] == "{\"kind\":\"dropCancel\",\"id\":\"${token(1)}\",\"reason\":\"timeout\"}"
+    assert wire.frame(std.bytes.of_str(lines[0]), false) is .Some
+}
+
+test "the cancel row belongs to one request" {
+    let g = ready_gallery()
+    assert g.begin(.Recent, "", 0, token(1), ON) is .Some
+    let old = g.rows(true, ON)[2]
+    assert old.title == "Cancel Photo Request"
+    assert g.rows(true, ARRIVING).len() == 2 && g.rows(false, ON).len() == 4
+    g.receive(result(token(1), "busy"), 0, ON)
+    assert g.begin(.Recent, "", 0, token(2), ON) is .Some
+    let _ = g.take()
+    g.cancel_row(old.action, ON)
+    assert g.pending is .Some
+    g.cancel_row(g.rows(true, ON)[2].action, ON)
+    assert g.pending is .None && sent(g.take())[0].contains("\"reason\":\"canceled\"")
+    g.receive(thumb(token(2), token(3)), 0, ON)
+    g.receive(result(token(2), "ready"), 0, ON)
+    assert g.shown() == 0 && g.take().is_empty()
+}
+
+test "every refusal ends the request with its own message" {
+    for reason in ["expired", "busy", "denied", "unavailable", "canceled", "empty", "failed"] {
+        let g = ready_gallery()
+        assert g.begin(.Camera, "", 0, token(1), ON) is .Some
+        let before = g.feedback.clone()
+        g.receive(result(token(1), reason), 0, ON)
+        let end: PhotoEffect = .CancelDrop { id: token(1), notify: true }
+        assert g.pending is .None && g.feedback != before && g.take().contains(end)
+    }
+}
+
+test "a new session forgets everything without telling the phone" {
+    let g = ready_gallery()
+    recent(mut g, token(1), [token(50)], 0)
+    assert g.begin(.Download, token(50), 0, token(2), ON) is .Some
+    let _ = g.take()
+    g.configure(true, "bluetooth", ON)
+    let out = g.take()
+    let end: PhotoEffect = .CancelDrop { id: token(2), notify: false }
+    assert out[0] == end && sent(out).is_empty()
+    assert g.enabled && g.pending is .None && g.shown() == 0 && g.feedback.is_empty()
+    g.receive(result(token(2), "sending"), 0, ON)
+    g.completed(token(2), true)
+    assert g.saved == 0 && g.take().is_empty()
+}
+
+test "closing the window cancels only a preview request" {
+    let g = ready_gallery()
+    assert g.begin(.Recent, "", 0, token(1), ON) is .Some
+    let _ = g.take()
+    g.dismissed(ON)
+    assert g.pending is .None && g.feedback.is_empty() && sent(g.take()).len() == 1
+    assert g.begin(.Camera, "", 0, token(2), ON) is .Some
+    let _ = g.take()
+    g.dismissed(ON)
+    assert g.pending is .Some && sent(g.take()).is_empty()
+}
+
+test "failures before anything was sent" {
+    let g = ready_gallery()
+    assert g.begin(.Camera, "", 0, token(1), ON) is .Some
+    g.refused()
+    assert g.pending is .None && g.feedback == "Check the destination folder or finish the current download."
+    assert g.begin(.Camera, "", 0, token(2), ON) is .Some
+    g.unsent()
+    assert g.pending is .None && g.feedback == "Couldn’t send the request. Reconnect and try again."
+}
+
+test "status names no token, request or folder" {
+    let g = ready_gallery()
+    recent(mut g, token(1), [token(50)], 0)
+    let text = std.text.join(g.status().map { s => "${s.0}=${s.1}" }, ",")
+    assert text == "photosEnabled=true,photoPending=false,photoPreviews=1,photosSaved=0"
+}

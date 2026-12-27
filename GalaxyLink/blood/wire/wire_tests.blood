@@ -178,7 +178,9 @@ test "Mac route choice" {
     // A standby link that drops still changes what the menu shows.
     assert r.close(.Bluetooth, 8)
     assert r.change(before) == .Some("{\"kind\":\"connected\",\"medium\":\"wifi\",\"nearby\":false}\n")
+    before = r
     assert r.open(.Wifi, 10) == 9
+    assert r.change(before) == .Some("{\"kind\":\"connected\",\"medium\":\"wifi\",\"nearby\":false,\"replacement\":true}\n")
     assert !r.close(.Wifi, 9) && r.active() == 10
     before = r
     assert r.close(.Wifi, 10)

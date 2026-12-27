@@ -8,8 +8,10 @@ db="$PWD/build/blood-mac.db"
 app="$out/Galaxy Link.app"
 bin="$app/Contents/MacOS"
 rm -rf "$out"
-mkdir -p "$bin"
+resources="$app/Contents/Resources"
+mkdir -p "$bin" "$resources"
 cp mac/Info.plist "$app/Contents/"
+cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt brand/GalaxyLink.icns brand/GalaxyLinkTemplate.pdf "$resources/"
 [[ -e blood/direct/vendor/macos/lib/libdatachannel-static.a ]] || bash blood/direct/build-deps.sh macos
 (cd blood && blood --db "$db" build app.main -o "$bin/GalaxyLink")
 (cd blood && blood --db "$db" build direct.main -o "$bin/galaxyp2p")

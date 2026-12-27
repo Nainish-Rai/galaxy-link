@@ -1,0 +1,93 @@
+/// Ported from `tests/macAutomation.swift` and extended. Pure: no test can lock the Mac.
+namespace auto
+
+priv struct Walk { p: Proximity = Proximity {}, now: f64 = 0.0 }
+
+priv fn Walk.step(mut w: Walk, s: Sample, advance: f64 = 1.0) -> bool {
+    w.now += advance
+    w.p.sample(w.now, s)
+}
+priv fn Walk.arm(mut w: Walk) -> bool {
+    for _ in 0..31u64 { if w.step(Sample { nearby: true }, 1.0) { return false } }
+    w.p.phase == .Armed
+}
+priv fn Walk.lose(mut w: Walk) -> bool {
+    for _ in 0..31u64 { if w.step(Sample {}, 1.0) { return false } }
+    w.p.phase == .Warning { deadline: w.now + 20.0 }
+}
+/// Nothing may lock during a long absence that did not start armed.
+priv fn Walk.stay_away(mut w: Walk) -> bool {
+    for _ in 0..111u64 { if w.step(Sample {}, 1.0) { return false } }
+    w.p.phase == .Waiting
+}
+
+test "arming, sustained loss, hands-free, input, radio, warning and one-shot guards" {
+    let w = Walk {}
+    assert w.stay_away()
+    for _ in 0..30u64 { assert !w.step(Sample { nearby: true }, 1.0) }
+    assert w.stay_away()
+    assert w.arm()
+    for _ in 0..61u64 { assert !w.step(Sample { hands_free: true }, 1.0) }
+    assert w.lose()
+    assert !w.step(Sample { nearby: true }, 1.0) && w.p.phase == .Armed
+    assert w.lose()
+    assert !w.step(Sample { active: true }, 1.0) && w.stay_away()
+    assert w.arm() && w.lose()
+    assert !w.step(Sample { eligible: false }, 1.0) && w.stay_away()
+    assert w.arm() && w.lose()
+    assert !w.step(Sample { warned: false }, 1.0) && w.stay_away()
+    assert w.arm() && w.lose()
+    // A stalled run loop, such as sleep, never fires an overdue lock.
+    assert !w.step(Sample {}, 40.0) && w.stay_away()
+    assert w.arm() && w.lose()
+    w.p = Proximity {}
+    assert w.stay_away()
+    assert w.arm() && w.lose()
+    for _ in 0..19u64 { assert !w.step(Sample {}, 1.0) }
+    assert w.step(Sample {}, 1.0)
+    assert w.stay_away()
+}
+
+test "a flapping signal keeps starting over" {
+    let w = Walk {}
+    for _ in 0..20u64 {
+        for _ in 0..29u64 { assert !w.step(Sample { nearby: true }, 1.0) }
+        assert !w.step(Sample {}, 1.0)
+    }
+    assert w.p.phase == .Waiting
+    assert w.arm()
+    for _ in 0..20u64 {
+        for _ in 0..29u64 { assert !w.step(Sample {}, 1.0) }
+        assert !w.step(Sample { nearby: true }, 1.0) && w.p.phase == .Armed
+    }
+    // Hands-free alone never arms.
+    let h = Walk {}
+    for _ in 0..90u64 { assert !h.step(Sample { hands_free: true }, 1.0) }
+    assert h.p.phase == .Waiting
+}
+
+test "clock jumps start over in every phase" {
+    for jump in [6.0f64, -3.0, 100_000.0] {
+        let w = Walk {}
+        assert w.arm()
+        assert !w.step(Sample {}, jump) && w.p.phase == .Waiting
+        assert w.arm()
+        assert !w.step(Sample {}, 1.0) && w.p.phase is .Absent
+        assert !w.step(Sample {}, jump) && w.p.phase == .Waiting
+        assert w.arm() && w.lose()
+        assert !w.step(Sample {}, jump) && w.p.phase == .Waiting
+        assert w.stay_away()
+    }
+}
+
+test "input while the phone is away cancels, and the countdown reads well" {
+    let w = Walk {}
+    assert w.arm()
+    assert !w.step(Sample {}, 1.0) && w.p.counting()
+    assert !w.step(Sample { active: true }, 1.0) && w.p.phase == .Waiting && !w.p.counting()
+    assert countdown(120.0, 100.0) == "Locking Mac in 20 seconds"
+    assert countdown(120.0, 100.2) == "Locking Mac in 20 seconds"
+    assert countdown(120.0, 118.5) == "Locking Mac in 2 seconds"
+    assert countdown(120.0, 119.0) == "Locking Mac in 1 second"
+    assert countdown(120.0, 121.0) == "Locking Mac in 1 second"
+}

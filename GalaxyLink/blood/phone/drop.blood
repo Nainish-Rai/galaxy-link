@@ -1,0 +1,267 @@
+/// Universal Drop: one bounded, ordered file each way. Blood owns the slots, offsets, frames and
+/// every check. Java owns the streams, the SHA-256 (hardware accelerated there, and the bytes are
+/// already in Java) and MediaStore.
+namespace phone
+
+pub const DROP_LIMIT: i64 = 268_435_456
+
+/// The Mac's canonical lowercase UUIDs.
+pub fn is_id(s: str) -> bool {
+    if !is_uuid(s) { return false }
+    for i in 0..s.len() { let c = s.byte(i); if c >= 'A' && c <= 'F' { return false } }
+    true
+}
+
+/// Unicode space separators (category Z).
+priv fn is_space(c: u32) -> bool {
+    c == 0x20 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+/// Control and format characters (Cc, Cf), which can hide or reorder text.
+priv fn is_hidden(c: u32) -> bool {
+    if c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0xAD { return true }
+    if c < 0x600 { return false }
+    c <= 0x605 || c == 0x61C || c == 0x6DD || c == 0x70F || c == 0x890 || c == 0x891 || c == 0x8E2 || c == 0x180E ||
+        (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF ||
+        (c >= 0xFFF9 && c <= 0xFFFB) || c == 0x110BD || c == 0x110CD || (c >= 0x13430 && c <= 0x1343F) ||
+        (c >= 0x1BCA0 && c <= 0x1BCA3) || (c >= 0x1D173 && c <= 0x1D17A) || (c >= 0xE0000 && c <= 0xE007F)
+}
+
+/// A plain file name. Java also requires NFC, which Blood has no tables for.
+pub fn valid_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 200 || name.starts_with(".") || name.ends_with(".") { return false }
+    let first = true
+    let spaced = false
+    for c in name.chars() {
+        if c == '/' || c == '\\' || c == ':' || c == 0x2028 || c == 0x2029 || is_hidden(c) { return false }
+        spaced = is_space(c)
+        if first && spaced { return false }
+        first = false
+    }
+    !spaced
+}
+
+/// A free slot has an empty ID. `size` is -1 while the file is being measured.
+pub struct Sender { priv id: str = "", priv size: i64 = -1, priv sent: i64 = 0, priv window: u64 = 1, priv owed: Vec<i64> = [], priv ended: bool = false, priv acked: i64 = 0 }
+pub struct Receiver { priv id: str = "", priv size: i64 = 0, priv offset: i64 = 0, priv chunk: u64 = 32768, priv ended: bool = false }
+
+pub struct Drop {
+    priv up: Sender = Sender {}
+    priv down: Receiver = Receiver {}
+    /// The newest 256 incoming IDs, so none is accepted twice.
+    priv recent: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way { Up, Down }
+
+@derive(Eq, Show)
+pub enum Arrival {
+    Ignore,
+    /// A new file for the incoming slot, which is now taken. Java still checks NFC.
+    Start { id: str, name: str, size: i64, document: bool },
+    Refuse { id: str, reason: str },
+    /// For that transfer's worker.
+    Deliver { way: Way },
+    /// End that transfer. `tell` sends the reason to the Mac.
+    Stop { way: Way, reason: str, tell: bool },
+    /// The Mac canceled something that has no transfer yet, such as a photo request.
+    Canceled { id: str, reason: str },
+}
+
+priv fn Drop.owner(d: Drop, id: str) -> Option<Way> {
+    if id.is_empty() { return .None }
+    if d.down.id == id { return .Some(.Down) }
+    if d.up.id == id { .Some(.Up) } else { .None }
+}
+/// Whether a transfer already uses or used `id`.
+pub fn Drop.knows(d: Drop, id: str) -> bool { d.owner(id) is .Some || d.recent.contains(id) }
+pub fn Drop.sending(d: Drop) -> bool { !d.up.id.is_empty() }
+
+priv fn refuse(id: str, reason: str) -> Arrival { .Refuse { id: id.clone(), reason: reason.clone() } }
+
+/// `files` and `documents` say whether each may arrive now.
+pub fn Drop.receive(mut d: Drop, line: [u8], files: bool, documents: bool) -> Arrival {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Ignore }
+    let id = text_at(v, "id") ?? ""
+    let kind = text_at(v, "kind") ?? ""
+    if !is_id(id) { return .Ignore }
+    if kind == "dropStart" {
+        if d.owner(id) is .Some(way) { return .Stop { way, reason: "invalid", tell: true } }
+        let .Some(name) = text_at(v, "name") else { return refuse(id, "invalid") }
+        let .Some(size) = int_at(v, "size") else { return refuse(id, "invalid") }
+        let .Some(document) = flag_at(v, "document") else { return refuse(id, "invalid") }
+        if v.len() != 5 || size < 0 || !valid_name(name) { return refuse(id, "invalid") }
+        if size > DROP_LIMIT { return refuse(id, "tooLarge") }
+        if !(if document { documents } else { files }) { return refuse(id, "unavailable") }
+        if !d.down.id.is_empty() { return refuse(id, "busy") }
+        if d.recent.contains(id) { return refuse(id, "invalid") }
+        d.recent.push(id.clone())
+        if d.recent.len() > 256 { let _ = d.recent.remove(0) ?? "" }
+        d.down = Receiver { id: id.clone(), size }
+        return .Start { id, name, size, document }
+    }
+    if d.owner(id) is .Some(way) {
+        if kind == "dropCancel" { return .Stop { way, reason: text_at(v, "reason") ?? "", tell: false } }
+        return .Deliver { way }
+    }
+    if kind == "dropCancel" && v.len() == 3 { return .Canceled { id, reason: text_at(v, "reason") ?? "" } }
+    .Ignore
+}
+
+/// Takes the outgoing slot. The frame is empty when the file or the slot is not acceptable.
+pub fn Drop.send(mut d: Drop, id: str, name: str, size: i64, document: bool, bluetooth: bool) -> std.bytes.Bytes {
+    if id.is_empty() || d.up.id != id || d.up.size >= 0 || !valid_name(name) || size < 0 || size > DROP_LIMIT { return std.bytes.Bytes.new() }
+    d.up = Sender { id: id.clone(), size, window: if bluetooth { 1 } else { 4 }, owed: [0] }
+    let f = Frame.new("dropStart")
+    f.text("id", id)
+    f.text("name", name)
+    f.int("size", size)
+    f.flag("document", document)
+    f.done()
+}
+/// Reserves the outgoing slot while the file is measured and opened.
+pub fn Drop.reserve(mut d: Drop, id: str) -> bool {
+    if d.sending() || !is_id(id) || d.knows(id) { return false }
+    d.up = Sender { id: id.clone() }
+    true
+}
+
+/// The next chunk and whether an acknowledgment must arrive before another. Empty when refused.
+pub fn Drop.chunk(mut d: Drop, id: str, part: [u8]) -> (std.bytes.Bytes, bool) {
+    let refused = std.bytes.Bytes.new()
+    let most = chunk_size(d.up.window == 1)
+    let n = part.len().to_i64()
+    if id.is_empty() || d.up.id != id || d.up.ended || d.up.owed.len() >= d.up.window || n == 0 || part.len() > most || n > d.up.size - d.up.sent { return (refused, false) }
+    let f = Frame.new("dropChunk")
+    f.text("id", id)
+    f.int("offset", d.up.sent)
+    f.text("data", std.enc.base64_str(part, .Standard))
+    d.up.sent += n
+    d.up.owed.push(d.up.sent)
+    (f.done(), d.up.owed.len() == d.up.window)
+}
+
+/// Checks the acknowledgment that is due. `.Some(more)` tells whether others are still owed.
+pub fn Drop.acked(mut d: Drop, id: str, line: [u8]) -> Option<bool> {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .None }
+    if id.is_empty() || d.up.id != id || d.up.owed.len() == 0 || v.len() != 4 || (text_at(v, "kind") ?? "") != "dropAck" || (text_at(v, "id") ?? "") != id { return .None }
+    if int_at(v, "offset") != .Some(d.up.owed[0]) || flag_at(v, "done") != .Some(d.up.ended) { return .None }
+    d.up.acked = d.up.owed.remove(0) ?? 0
+    .Some(d.up.owed.len() > 0)
+}
+
+/// The closing frame, once everything was sent and acknowledged.
+pub fn Drop.finish(mut d: Drop, id: str, sha256: [u8]) -> std.bytes.Bytes {
+    if id.is_empty() || d.up.id != id || d.up.ended || d.up.sent != d.up.size || d.up.owed.len() > 0 || sha256.len() != 32 { return std.bytes.Bytes.new() }
+    d.up.ended = true
+    d.up.owed.push(d.up.size)
+    let f = Frame.new("dropEnd")
+    f.text("id", id)
+    f.text("sha256", std.enc.hex_str(sha256))
+    f.done()
+}
+
+priv fn drop_ack(id: str, offset: i64, done: bool) -> std.bytes.Bytes {
+    let f = Frame.new("dropAck")
+    f.text("id", id)
+    f.int("offset", offset)
+    f.flag("done", done)
+    f.done()
+}
+
+/// Storage is ready. Acknowledges the start.
+pub fn Drop.ready(mut d: Drop, id: str, bluetooth: bool) -> std.bytes.Bytes {
+    if id.is_empty() || d.down.id != id || d.down.offset != 0 { return std.bytes.Bytes.new() }
+    d.down.chunk = chunk_size(bluetooth)
+    drop_ack(id, 0, false)
+}
+
+/// The file bytes of the next chunk, then the acknowledgment to send once they are written.
+pub fn Drop.data(mut d: Drop, id: str, line: [u8]) -> Option<(Vec<u8>, std.bytes.Bytes)> {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .None }
+    if id.is_empty() || d.down.id != id || d.down.ended || v.len() != 4 || (text_at(v, "kind") ?? "") != "dropChunk" || (text_at(v, "id") ?? "") != id { return .None }
+    if int_at(v, "offset") != .Some(d.down.offset) { return .None }
+    let .Some(field) = v.get_view("data") else { return .None }
+    let .Some(text) = field.as_str_view() else { return .None }
+    if text.len() == 0 || text.len() > 4 * ((d.down.chunk + 2) / 3) { return .None }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? []
+    let n = bytes.len().to_i64()
+    if n == 0 || bytes.len() > d.down.chunk || n > d.down.size - d.down.offset { return .None }
+    // Unused bits in the last character must be zero, so one file has one encoding.
+    let tail = if n % 3 == 0 { 0 } else { (n - n % 3).to_u64() }
+    if n % 3 != 0 && !text.ends_with(std.enc.base64_str(bytes.view_of()[tail..bytes.len()], .Standard)) { return .None }
+    d.down.offset += n
+    .Some((bytes, drop_ack(id, d.down.offset, false)))
+}
+
+/// Whether the closing frame matches what was written.
+pub fn Drop.verified(mut d: Drop, id: str, line: [u8], sha256: [u8]) -> bool {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return false }
+    if id.is_empty() || d.down.id != id || d.down.ended || d.down.offset != d.down.size || sha256.len() != 32 { return false }
+    if v.len() != 3 || (text_at(v, "kind") ?? "") != "dropEnd" || (text_at(v, "id") ?? "") != id { return false }
+    d.down.ended = (text_at(v, "sha256") ?? "") == std.enc.hex_str(sha256)
+    d.down.ended
+}
+
+/// The final acknowledgment. Only for a verified file that Java has just published.
+pub fn Drop.saved(d: Drop, id: str) -> std.bytes.Bytes {
+    if !id.is_empty() && d.down.id == id && d.down.ended { drop_ack(id, d.down.size, true) } else { std.bytes.Bytes.new() }
+}
+
+pub fn Drop.close(mut d: Drop, id: str) {
+    match d.owner(id) {
+        .Some(.Up) => d.up = Sender {}
+        .Some(.Down) => d.down = Receiver {}
+        .None => {}
+    }
+}
+
+pub fn drop_cancel(id: str, reason: str) -> std.bytes.Bytes {
+    let f = Frame.new("dropCancel")
+    f.text("id", id)
+    f.text("reason", reason)
+    f.done()
+}
+
+priv fn moving(action: str, done: i64, size: i64) -> str {
+    if size < 0 { return "Preparing file…" }
+    if done == size { return "Verifying transfer…" }
+    "$action · ${done * 100 / size}%"
+}
+/// One line for each active transfer. Empty when idle.
+pub fn Drop.status(d: Drop) -> str {
+    let down = if d.down.id.is_empty() { "" } else { moving("Receiving from Mac", d.down.offset, d.down.size) }
+    let up = if d.up.id.is_empty() { "" } else { moving("Sending to Mac", d.up.acked, d.up.size) }
+    if down.is_empty() { return up }
+    if up.is_empty() { down } else { "$down\n$up" }
+}
+
+pub fn drop_failure(reason: str) -> str {
+    match reason {
+        "timeout" => "Transfer timed out. Check Downloads before trying again."
+        "canceled" => "Transfer canceled."
+        "tooLarge" => "Choose a file up to 256 MiB."
+        "busy" => "Another transfer is in progress."
+        "changed" => "File or connection changed. Try again."
+        "storage" => "Couldn’t read or save this file. Check permissions and storage."
+        "invalid" => "File verification failed."
+        _ => "Transfer unavailable. Check both devices."
+    }
+}
+
+/// The type a received file may be opened as, from its name and first 12 bytes. Anything else is
+/// only shown in Downloads. Java still checks that a text file is UTF-8.
+pub fn view_type(name: str, head: [u8]) -> str {
+    let n = std.text.ascii_lower_str(name)
+    if n.ends_with(".txt") { return "text/plain" }
+    if n.ends_with(".pdf") && begins(head, b"%PDF-") { return "application/pdf" }
+    if (n.ends_with(".jpg") || n.ends_with(".jpeg")) && begins(head, [0xFFu8, 0xD8u8, 0xFFu8]) { return "image/jpeg" }
+    if n.ends_with(".png") && begins(head, [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 13u8, 10u8, 26u8, 10u8]) { return "image/png" }
+    if n.ends_with(".webp") && head.len() >= 12 && begins(head, b"RIFF") && begins(head[8..12], b"WEBP") { return "image/webp" }
+    ""
+}
+priv fn begins(b: [u8], p: [u8]) -> bool {
+    if b.len() < p.len() { return false }
+    for i in 0..p.len() { if b[i] != p[i] { return false } }
+    true
+}

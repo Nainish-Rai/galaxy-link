@@ -1,0 +1,63 @@
+/// One short-lived, non-replayable hotspot request. Only a tap on the phone can use it.
+namespace phone
+
+pub const HOTSPOT_MS: u64 = 90_000
+
+pub struct Hotspot {
+    priv seen: Vec<Seen> = []
+    priv current: str = ""
+    priv expires: u64 = 0
+    priv route: u64 = 0
+}
+
+/// `now` and `at` are wall-clock milliseconds, `elapsed` is monotonic and `route` 0 without a session.
+pub fn Hotspot.accept(mut h: Hotspot, id: str, at: i64, now: i64, elapsed: u64, route: u64) -> str {
+    if route == 0 || !lower_uuid(id) || at < now - 20000 || at > now + 5000 { return "expired" }
+    h.seen.retain { s => s.expires > elapsed }
+    for s in h.seen { if s.id == id { return "expired" } }
+    if h.seen.len() >= 32 { return "busy" }
+    h.seen.push(Seen { id: id.clone(), expires: elapsed + 30000 })
+    if !h.active(elapsed, route).is_empty() { return "busy" }
+    h.current = id.clone()
+    h.expires = elapsed + HOTSPOT_MS
+    h.route = route
+    "waiting"
+}
+
+/// The waiting request, or empty.
+pub fn Hotspot.active(h: Hotspot, elapsed: u64, route: u64) -> str {
+    if h.route != 0 && h.route == route && elapsed < h.expires { h.current.clone() } else { "" }
+}
+
+/// Forgets a request that expired or lost its session. True if there was one.
+pub fn Hotspot.expire(mut h: Hotspot, elapsed: u64, route: u64) -> bool {
+    if h.current.is_empty() || !h.active(elapsed, route).is_empty() { return false }
+    h.current = ""
+    h.route = 0
+    true
+}
+
+pub fn Hotspot.consume(mut h: Hotspot, id: str, elapsed: u64, route: u64) -> bool {
+    if id.is_empty() || id != h.active(elapsed, route) { return false }
+    h.current = ""
+    h.route = 0
+    true
+}
+
+pub fn hotspot_result(id: str, reason: str) -> std.bytes.Bytes {
+    let f = Frame.new("hotspotResult")
+    f.text("id", id)
+    f.text("reason", reason)
+    f.done()
+}
+
+/// The answer to a request line. `waiting` is true when the phone should show it.
+pub fn Hotspot.receive(mut h: Hotspot, line: [u8], enabled: bool, now: i64, elapsed: u64, route: u64) -> (str, str) {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return ("", "") }
+    if v.len() != 3 || (text_at(v, "kind") ?? "") != "hotspot" { return ("", "") }
+    let .Some(id) = text_at(v, "id") else { return ("", "") }
+    let .Some(at) = int_at(v, "at") else { return ("", "") }
+    if !enabled { return (id, "denied") }
+    let state = h.accept(id, at, now, elapsed, route)
+    (id, state)
+}

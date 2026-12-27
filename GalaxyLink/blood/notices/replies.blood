@@ -1,0 +1,178 @@
+/// Replying to a phone message from its Mac notification. Pure: `notices.blood` carries out effects.
+namespace notices
+
+priv const REPLY_LIFE: u64 = 600_000
+priv const CONFIRM_WITHIN: u64 = 12_000
+priv const UNCONFIRMED: str = "Reply unconfirmed. Check your phone before trying again."
+
+@derive(Copy, Eq, Show)
+enum Timer { Reply, Dismiss, Page, Outgoing, Feedback }
+
+@derive(Eq, Show)
+enum Effect {
+    /// Rows or status changed.
+    Changed,
+    /// A sentence about a reply. It never contains message text or an identifier.
+    Feedback { text: str },
+    After { ms: u64, timer: Timer, token: u64 },
+    Send { line: str },
+    /// Show or remove the notice for a waiting webpage.
+    Show { id: str },
+    Hide { id: str },
+}
+
+/// What a notification response led to. `Ready` still has to be sent, then reported to `sent`.
+@derive(Eq, Show)
+enum Submit { NotMine, Done { effects: Vec<Effect> }, Ready { line: str, id: str } }
+
+@derive(Eq, Show)
+struct Waiting { id: str, token: u64 }
+
+struct Replies {
+    enabled: bool = false
+    offers: Offers = Offers {}
+    pending: Vec<Waiting> = []
+    next: u64 = 1
+    submitted: u64 = 0
+    confirmed: u64 = 0
+}
+
+priv fn feedback(text: str) -> Vec<Effect> { [Effect.Feedback { text: text.clone() }] }
+
+fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+priv fn Replies.invalidate(mut r: Replies) -> Vec<Effect> {
+    r.offers.clear()
+    if r.pending.is_empty() { return [] }
+    r.pending.clear()
+    feedback(UNCONFIRMED)
+}
+
+/// Turning replies off forgets every offer, even when they were already off.
+fn Replies.enable(mut r: Replies, on: bool) -> Vec<Effect> {
+    r.enabled = on
+    if on { [] } else { r.invalidate() }
+}
+
+/// The session ended. A banner still on screen works again only after the phone refreshes it.
+fn Replies.suspend(mut r: Replies, now: u64) -> Vec<Effect> {
+    r.offers.suspend(now)
+    let kept = std.mem.replace(mut r.offers, Offers {})
+    let done = r.enable(false)
+    r.offers = move kept
+    done
+}
+
+/// Whether a notice may offer a reply. If so, `nonce` goes into the notification.
+fn Replies.offer(mut r: Replies, id: str, body: str, token: Option<str>, nonce: str, now: u64) -> bool {
+    r.offers.remove(id)
+    let .Some(t) = token else { return false }
+    if !r.enabled || id.is_empty() || body.is_empty() || body == "New notification" || !is_token(t) { return false }
+    r.offers.add(id, nonce, t, now, REPLY_LIFE)
+    true
+}
+
+/// What the person pressed, on which notification.
+struct Press { category: str, action: str, id: str, nonce: str }
+
+fn Replies.submit(mut r: Replies, p: Press, text: str, new_id: str, now: u64) -> Submit {
+    if (p.category != MESSAGE && p.category != SYNCED_MESSAGE) || p.action != REPLY { return .NotMine }
+    let token: Option<str> = if r.enabled { r.offers.claim(p.id, p.nonce, now) } else { .None }
+    let .Some(t) = token else { return .Done { effects: feedback("Reply expired. Open the latest message on your phone.") } }
+    if !wire.valid_reply_text(text) { return .Done { effects: feedback("Reply not sent. Enter a shorter, nonempty message.") } }
+    let line = "{\"kind\":\"reply\",\"id\":\"$new_id\",\"token\":\"$t\",\"text\":${quoted(text)},\"at\":$now}"
+    .Ready { line, id: new_id.clone() }
+}
+
+fn Replies.sent(mut r: Replies, id: str, ok: bool) -> Vec<Effect> {
+    if !ok { return feedback("Reply not sent. Reconnect to your phone.") }
+    r.submitted += 1
+    let token = r.next
+    r.next += 1
+    r.pending.push(Waiting { id: id.clone(), token })
+    [Effect.After { ms: CONFIRM_WITHIN, timer: .Reply, token }]
+}
+
+fn Replies.timed_out(mut r: Replies, token: u64) -> Vec<Effect> {
+    if take_waiting(mut r.pending, "", token) { feedback(UNCONFIRMED) } else { [] }
+}
+
+/// Removes a request by ID, or by timer token when `id` is empty.
+fn take_waiting(mut list: Vec<Waiting>, id: str, token: u64) -> bool {
+    for i in 0..list.len() {
+        if (if id.is_empty() { list[i].token == token } else { list[i].id == id }) {
+            let gone = list[i].token
+            list.retain { w => w.token != gone }
+            return true
+        }
+    }
+    false
+}
+
+fn Replies.receive(mut r: Replies, f: Fields, now: u64) -> Vec<Effect> {
+    let .Some(id) = f.text("id") else { return [] }
+    match f.kind {
+        "replyRefresh" => {
+            if r.enabled && f.count == 3 { if f.text("token") is .Some(t) { r.offers.refresh(id, t, now) } }
+            []
+        }
+        "replyResult" => {
+            let .Some(ok) = f.flag("ok") else { return [] }
+            let .Some(reason) = f.text("reason") else { return [] }
+            let message = if ok {
+                if reason == "sent" { "Reply handed to the phone app." } else { "" }
+            } else {
+                match reason {
+                    "expired" => "Message changed or expired. Reply on your phone."
+                    "blocked" => "Reply blocked. Check the message on your phone."
+                    "invalid" => "Reply not sent. Check the message on your phone."
+                    "unavailable" => "Reply unavailable. Open the app on your phone."
+                    _ => ""
+                }
+            }
+            if message.is_empty() || !take_waiting(mut r.pending, id, 0) { return [] }
+            if ok { r.confirmed += 1 }
+            feedback(message)
+        }
+        _ => []
+    }
+}
+
+/// A flat JSON object, read once.
+struct Fields { kind: str, count: u64, texts: Vec<(str, str)>, flags: Vec<(str, bool)>, at: Option<i64> }
+
+fn Fields.text(f: Fields, key: str) -> Option<str> {
+    for t in f.texts { if t.0 == key { return .Some(t.1.clone()) } }
+    .None
+}
+fn Fields.flag(f: Fields, key: str) -> Option<bool> {
+    for t in f.flags { if t.0 == key { return .Some(t.1) } }
+    .None
+}
+
+/// `.None` for anything but an object. `wire` writes keys plainly, so an escaped or repeated key is refused.
+fn fields(line: [u8]) -> Option<Fields> {
+    let f = Fields { kind: "", count: 0, texts: [], flags: [], at: .None }
+    let seen: Set<str> = Set.new<str>()
+    try {
+        let c = std.json.Cursor.new(line)
+        if c.kind()? != std.json.Kind.Object { return .None }
+        while c.next_field()? is .Some(e) {
+            let key = std.text.from_utf8_slice(e.key_raw) ?? "\\"
+            if key.contains("\\") || !seen.insert(key.clone()) { return .None }
+            f.count += 1
+            match e.value.kind()? {
+                .Str => f.texts.push((key, e.value.as_str()?))
+                .Bool => f.flags.push((key, e.value.as_bool()?))
+                .Number => if key == "at" { f.at = .Some(e.value.as_i64()?) }
+                _ => {}
+            }
+        }
+    } catch { std.json.Bad { .. } => return .None }
+    f.kind = f.text("kind") ?? ""
+    .Some(f)
+}

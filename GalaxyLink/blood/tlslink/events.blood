@@ -13,6 +13,7 @@ pub fn configure(o: TlsOptions, identity: Identity) {
         Nw.tickets(o, false)
         Nw.resumption(o, false)
         Nw.renegotiation(o, false)
+        Nw.offer(o, IDLE_PROTOCOL)
         Nw.require_verify(o)
     }
 }
@@ -98,7 +99,7 @@ pub fn on_accept(listener: u64, conn: Conn) {
         l.next += 1
         let m = medium(at)
         l.peers.push(Peer {
-            id, conn, medium: m, open: false, deadline: std.perf.now_ns() + handshake_ms(m) * MS,
+            id, conn, medium: m, open: false, idle: false, deadline: std.perf.now_ns() + handshake_ms(m) * MS,
             lines: wire.Lines.new(), unsent: 0, front: 0, watched: false
         })
         Nw.start(conn, id)
@@ -151,14 +152,11 @@ pub fn on_conn(id: u64, state: u32) {
             return
         }
         l.peers[i].open = true
-        l.peers[i].deadline = std.perf.now_ns() + silence_ms(m) * MS
+        l.peers[i].idle = !(m is .Mobile) && Nw.negotiated(conn, IDLE_PROTOCOL)
+        l.peers[i].deadline = std.perf.now_ns() + silence_ms(m, l.peers[i].idle) * MS
         drop_medium(mut l, m)
         let _ = l.routes.open(m, id)
-        let group: u64 = if m is .Mobile { 1 } else { 0 }
-        if !l.pinging[group] {
-            l.pinging[group] = true
-            ns.main_after(ping_ms(group), l.gates[group].id, Nw.ping_cb())
-        }
+        keep_time(mut l, if m is .Mobile { 1 } else { 0 })
         finish(move l, before)
         Nw.read(conn, id)
     }
@@ -191,9 +189,10 @@ pub fn on_read(id: u64, data: [u8], ended: bool) {
             if more {
                 let deliver = l.routes.active() == id
                 if f is .Some(x) && x.kind == "pong" {
-                    l.peers[i].deadline = std.perf.now_ns() + silence_ms(l.peers[i].medium) * MS
+                    l.peers[i].deadline = std.perf.now_ns() + silence_ms(l.peers[i].medium, l.peers[i].idle) * MS
                     deliver = false
                 }
+                if f is .Some(x) && !carries(l.peers[i].medium, x) { deliver = false }
                 put(move l)
                 if deliver && f is .Some(x) { Nw.report(FRAME, x.data.view_of()) }
             } else if ended || l.peers[i].lines.overflowed() {
@@ -280,22 +279,18 @@ pub fn on_stall(id: u64) {
 pub fn on_ping(timer: u64) {
     provide { ns.Rt, Nw } {
         let .Some(l) = take() else { return }
-        // A timer left over from before a restart matches no group.
-        let group: u64 = if timer == l.gates[0].id { 0 } else if timer == l.gates[1].id { 1 } else { 2 }
-        if group > 1 || !l.pinging[group] {
-            put(move l)
-            return
-        }
-        let any = false
-        for i in 0..l.peers.len() {
-            let mobile = l.peers[i].medium is .Mobile
-            if l.peers[i].open && mobile == (group == 1) {
-                push(mut l, i, "{\"kind\":\"ping\"}\n")
-                any = true
+        let group: u64 = if timer == l.beats[0].timer { 0 } else if timer == l.beats[1].timer { 1 } else { 2 }
+        if group < 2 {
+            let tick = l.beats[group].next
+            l.beats[group].timer = 0
+            for i in 0..l.peers.len() {
+                let mobile = l.peers[i].medium is .Mobile
+                if l.peers[i].open && mobile == (group == 1) && ping_due(l.peers[i].idle, tick) {
+                    push(mut l, i, "{\"kind\":\"ping\"}\n")
+                }
             }
+            keep_time(mut l, group)
         }
-        l.pinging[group] = any
-        if any { ns.main_after(ping_ms(group), timer, Nw.ping_cb()) }
         put(move l)
     }
 }

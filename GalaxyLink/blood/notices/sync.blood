@@ -1,0 +1,133 @@
+/// Dismissing a phone alert from the Mac, and hiding alerts whose Mac app is already in front.
+/// Only an explicit dismissal of the original, still current notification counts.
+namespace notices
+
+pub const MESSAGE: str = "local.galaxylink.message"
+pub const SYNCED_MESSAGE: str = "local.galaxylink.synced-message"
+pub const SYNCED_NOTICE: str = "local.galaxylink.synced-notice"
+const REPLY: str = "local.galaxylink.reply"
+const DISMISS: str = "local.galaxylink.dismiss"
+/// The value of `UNNotificationDismissActionIdentifier`.
+const CLOSED: str = "com.apple.UNNotificationDismissActionIdentifier"
+priv const DISMISS_LIFE: u64 = 86_400_000
+
+struct Dismissals {
+    enabled: bool = false
+    offers: Offers = Offers {}
+    pending: Vec<Waiting> = []
+    next: u64 = 1
+    submitted: u64 = 0
+    confirmed: u64 = 0
+    hidden: u64 = 0
+    feedback: str = ""
+}
+
+fn Dismissals.clear(mut d: Dismissals) {
+    d.enabled = false
+    d.offers.clear()
+    d.pending.clear()
+    d.feedback = ""
+}
+
+fn Dismissals.configure(mut d: Dismissals, on: bool) {
+    if !on { d.clear() }
+    d.enabled = on
+}
+
+/// The session ended. Banners stay inert until the phone revalidates their posting.
+fn Dismissals.suspend(mut d: Dismissals, now: u64) {
+    d.enabled = false
+    d.pending.clear()
+    d.offers.suspend(now)
+}
+
+fn Dismissals.offer(mut d: Dismissals, id: str, token: Option<str>, nonce: str, now: u64) -> bool {
+    d.offers.remove(id)
+    let .Some(t) = token else { return false }
+    if !d.enabled || id.is_empty() || !is_token(t) { return false }
+    d.offers.add(id, nonce, t, now, DISMISS_LIFE)
+    true
+}
+
+fn Dismissals.submit(mut d: Dismissals, p: Press, new_id: str, now: u64) -> Submit {
+    if (p.category != SYNCED_NOTICE && p.category != SYNCED_MESSAGE) || (p.action != CLOSED && p.action != DISMISS) { return .NotMine }
+    let token: Option<str> = if d.enabled { d.offers.claim(p.id, p.nonce, now) } else { .None }
+    let .Some(t) = token else { return .Done { effects: [] } }
+    .Ready { line: "{\"kind\":\"dismiss\",\"id\":\"$new_id\",\"token\":\"$t\",\"at\":$now}", id: new_id.clone() }
+}
+
+fn Dismissals.sent(mut d: Dismissals, id: str, ok: bool) -> Vec<Effect> {
+    if !ok {
+        d.feedback = "Dismissal unavailable. Check your Galaxy."
+        return [Effect.Changed]
+    }
+    d.submitted += 1
+    d.feedback = ""
+    let token = d.next
+    d.next += 1
+    d.pending.push(Waiting { id: id.clone(), token })
+    [Effect.Changed, Effect.After { ms: CONFIRM_WITHIN, timer: .Dismiss, token }]
+}
+
+fn Dismissals.timed_out(mut d: Dismissals, token: u64) -> Vec<Effect> {
+    if !take_waiting(mut d.pending, "", token) { return [] }
+    d.feedback = "Dismissal unconfirmed. Check your Galaxy."
+    [Effect.Changed]
+}
+
+fn Dismissals.receive(mut d: Dismissals, f: Fields, now: u64) -> Vec<Effect> {
+    if !d.enabled || f.count != 3 { return [] }
+    let .Some(id) = f.text("id") else { return [] }
+    match f.kind {
+        "dismissRefresh" => {
+            if f.text("token") is .Some(t) { d.offers.refresh(id, t, now) }
+            []
+        }
+        "dismissResult" => {
+            let .Some(ok) = f.flag("ok") else { return [] }
+            if !take_waiting(mut d.pending, id, 0) { return [] }
+            if ok { d.confirmed += 1 }
+            d.feedback = if ok { "" } else { "Notification changed or expired on Galaxy." }
+            [Effect.Changed]
+        }
+        _ => []
+    }
+}
+
+// Adaptive notifications
+
+@derive(Copy, Eq, Show)
+enum Family { WhatsApp, Slack, Gmail }
+const FAMILIES: [Family; 3] = [.WhatsApp, .Slack, .Gmail]
+
+fn Family.of(name: str) -> Option<Family> {
+    match name { "whatsapp" => .Some(.WhatsApp), "slack" => .Some(.Slack), "gmail" => .Some(.Gmail), _ => .None }
+}
+fn Family.label(f: Family) -> str { match f { .WhatsApp => "WhatsApp", .Slack => "Slack", .Gmail => "Gmail" } }
+/// The preference that turns this family off. Missing means on.
+fn Family.key(f: Family) -> str {
+    match f { .WhatsApp => "Adaptive.whatsapp", .Slack => "Adaptive.slack", .Gmail => "Adaptive.gmail" }
+}
+fn Family.bundle(f: Family) -> str {
+    match f { .WhatsApp => "net.whatsapp.WhatsApp", .Slack => "com.tinyspeck.slackmacgap", .Gmail => "com.google.Gmail" }
+}
+
+/// Exact bundle identifiers only. `mail` is the Gmail app the person chose, if any.
+fn Family.in_front(f: Family, active: str, mail: Option<str>) -> bool {
+    if f == .Gmail { active == (mail ?? f.bundle()) } else { active == f.bundle() }
+}
+
+/// The adaptive notifications submenu. `on` follows `FAMILIES`.
+fn adaptive_menu(on: [bool], mail: Option<str>, feedback: str) -> state.Row {
+    let items: Vec<state.Row> = [state.header("Hide when the Mac app is active")]
+    for i in 0..FAMILIES.len() { items.push(state.toggle(FAMILIES[i].label(), FAMILY + i, on[i])) }
+    items.push(state.separator())
+    let chosen: str = match mail { .Some(m) => m.clone(), .None => "" }
+    items.push(state.Row { title: "Choose Gmail App…", subtitle: chosen, action: CHOOSE_MAIL, enabled: true })
+    if mail.is_some() { items.push(state.item("Reset Gmail App", RESET_MAIL)) }
+    if !feedback.is_empty() {
+        items.push(state.separator())
+        items.push(state.info(feedback))
+    }
+    state.Row { title: "Adaptive Notifications", enabled: true, kind: .Submenu, children: move items }
+}

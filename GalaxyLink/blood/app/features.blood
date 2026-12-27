@@ -1,0 +1,438 @@
+/// The 2.0 feature packages: their effects, hooks, panel, notifications and menus.
+///
+/// Every call into a package happens with nothing borrowed, because packages call the `gl_app_*`
+/// hooks back synchronously.
+namespace app
+
+priv const EVENT_FILE: u32 = 1
+priv const EVENT_DOCUMENT: u32 = 2
+priv const EVENT_ADDRESS: u32 = 3
+priv const EVENT_REPLY: u32 = 4
+priv const EVENT_RESTORED: u32 = 5
+priv const EVENT_PANEL: u32 = 6
+priv const EVENT_RESIZED: u32 = 7
+priv const EVENT_PHOTO: u32 = 8
+
+priv const LEFT_OR_RIGHT_UP: u64 = 20
+priv const RIGHT_UP: u64 = 4
+priv const CONTROL: u64 = 0x40000
+priv const OPTION: u64 = 0x80000
+priv const TRANSIENT: i64 = 1
+/// Below the button.
+priv const MIN_Y: u64 = 1
+priv const BROWSE_CLIPBOARD: i64 = 801
+priv const DEFAULT_ACTION: str = "com.apple.UNNotificationDefaultActionIdentifier"
+
+/// A notification click on its way to the main thread.
+struct Click { response: ns.Obj, handler: ns.Obj }
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_slice(b) ?? "" }
+priv fn is_on(list: Vec<(str, str)>, key: str) -> bool {
+    for e in list { if e.0 == key { return e.1 == "true" } }
+    false
+}
+
+// Effects
+
+fn start_features() needs { Mac } {
+    let cfg = peek() { a => .Some((a.cfg.downloads.clone(), a.cfg.system)) }
+    let .Some(c) = cfg else { return }
+    let .Some(prefs) = peek() { a => .Some(a.prefs) } else { return }
+    notices.start()
+    share.start(c.0)
+    photos.start()
+    auto.start_with(prefs, c.1)
+    history.start()
+}
+
+fn end_sharing() needs { Mac } {
+    notices.dismiss_suspend()
+    photos.clear()
+    auto.clear()
+    notices.replies_suspend()
+    notices.handoff_suspend()
+    share.clear()
+    share.documents_enabled(false)
+}
+
+fn stop_features() needs { Mac } {
+    close_popover()
+    let app = Kit.shared(Kit.app_cls())
+    Kit.set_services(app, .None)
+    if (peek() { a => .Some(a.target) }) is .Some(t) { Kit.unobserve(Kit.workspace_center(Kit.workspace(Kit.workspace_cls())), t) }
+    history.stop()
+    auto.stop()
+    photos.stop()
+}
+
+fn sleep_features() needs { Mac } {
+    close_popover()
+    auto.proximity_reset()
+    photos.clear()
+}
+
+fn apply_sharing(h: Sharing) needs { Mac } {
+    if h.clear_replies { notices.replies_enable(false) } else if h.replies is .Some(on) { notices.replies_enable(on) }
+    notices.handoff_notices(h.announce)
+    auto.hotspot_allow_alerts(h.announce)
+    if h.clear_dismiss { notices.dismiss_clear() } else if h.dismiss is .Some(on) { notices.dismiss_configure(on) }
+}
+
+fn apply_offer(o: Offered) needs { Mac } {
+    match o.handoff {
+        .Some(on) => notices.handoff_configure(on)
+        .None => notices.handoff_suspend()
+    }
+    share.set_route(read("") { a => a.core.m.route_name() })
+    share.documents_enabled(o.handoff == .Some(true))
+    share.configure(o.drop, o.medium)
+    photos.photos_configure(o.photos && share.available(), o.medium)
+    photos.webcam_configure(o.webcam, o.medium)
+    auto.hotspot_configure(o.hotspot)
+}
+
+fn deliver(to: Feature, line: str) needs { Mac } {
+    let bytes = std.bytes.of_str(line)
+    match to {
+        .Share => share.receive(bytes)
+        .Notices => notices.receive(bytes)
+        .Photos => photos.receive(bytes)
+        .Auto => auto.receive(bytes)
+    }
+}
+
+fn feature_act(id: u64) needs { Mac } {
+    match id / 100 {
+        4 => share.act(id)
+        5 => notices.act(id)
+        6 => photos.act(id)
+        7 => auto.act(id)
+        8 => history.act(id)
+        _ => {}
+    }
+}
+
+/// Tells the automations about calls and the radio. They ignore what did not change.
+fn observe() needs { Mac } {
+    let seen: Option<(bool, bool, state.Status)> = take() { mut a =>
+        if a.core.quitting { return .None }
+        let m = a.core.m
+        let radio = m.ready && !m.sleeping && m.bluetooth_on && m.radio == "Bluetooth ready"
+        .Some((m.nearby, radio, a.core.controls.status()))
+    }
+    let .Some(s) = seen else { return }
+    let hands = calls.status()
+    let phone: Option<str> = if s.2.calls_enabled { .Some(s.2.call_state.clone()) } else { .None }
+    auto.pause_observe(phone, if hands.connected { .Some(hands.call.clone()) } else { .None })
+    auto.proximity_observe(s.0, s.1, hands.connected)
+}
+
+/// Every feature's `status.json` pairs, in Swift's merge order.
+fn feature_status() -> Vec<(str, str)> needs { Mac } {
+    let out = share.status()
+    out.append_move(move notices.status())
+    out.append_move(move history.status())
+    out.append_move(move photos.status())
+    out.append_move(move auto.status())
+    out
+}
+
+fn parts() -> Parts needs { Mac } {
+    let camera = photos.photo_rows()
+    camera.append_move(move photos.webcam_rows())
+    Parts {
+        controls: edit([]) { mut a => a.core.controls.rows() }, calls: calls.row()
+        share: share.rows(), handoff: notices.handoff_rows(), photos: move camera, camera: photos.camera_rows()
+        history: history.rows(), hotspot: auto.hotspot_rows(), automations: automation_rows()
+    }
+}
+
+priv fn automation_rows() -> Vec<state.Row> needs { Mac } {
+    let out = auto.pause_rows()
+    out.append_move(move auto.proximity_rows())
+    out.append_move(move notices.adaptive_rows())
+    out
+}
+
+/// The one shortcut the menu shows, while the clipboard history owns it.
+fn show_shortcut(menu: ns.Obj) needs { Mac } {
+    if !history.shortcut_on() { return }
+    if Kit.item_tagged(menu, BROWSE_CLIPBOARD) is .Some(i) {
+        Kit.set_key(i, ns.text("v"))
+        Kit.set_modifiers(i, OPTION)
+    }
+}
+
+/// Fills a submenu that asks other packages for its rows only when it opens.
+fn fill_lazily(menu: ns.Obj, target: ns.Obj) needs { Mac } {
+    let .Some(parent) = Kit.parent_menu(menu) else { return }
+    let at = Kit.index_of_submenu(parent, menu)
+    if at < 0 { return }
+    let owner = Kit.tag(Kit.item_at(parent, at)).to_u64()
+    if owner == calls.PICKER {
+        fill(menu, calls.picker_rows(), target)
+    } else if owner == notices.HANDOFF_MENU {
+        fill(menu, notices.handoff_menu(), target)
+    }
+}
+
+// The panel
+
+fn bind_panel(item: ns.Obj, target: ns.Obj) needs { Mac } {
+    let p = ns.Rt.new(Kit.popover_cls())
+    Kit.set_behavior(p, TRANSIENT)
+    Kit.set_animates(p, false)
+    Kit.set_controller(p, panel.view_controller())
+    edit(()) { mut a => a.popover = .Some(p) }
+    if Kit.button(item) is .Some(b) {
+        Kit.set_target(b, target)
+        Kit.set_action(b, ns.sel("clicked:"))
+        let _ = Kit.send_action_on(b, LEFT_OR_RIGHT_UP)
+        share.attach(b)
+    }
+}
+
+priv fn popover() -> Option<ns.Obj> needs { ns.Rt } { peek() { a => a.popover } }
+fn is_shown() -> bool needs { Mac } { match popover() { .Some(p) => Kit.is_shown(p), .None => false } }
+fn close_popover() needs { Mac } { if popover() is .Some(p) { if Kit.is_shown(p) { Kit.perform_close(p, .None) } } }
+
+fn refresh_panel() needs { Mac } { if is_shown() { panel.refresh(panel_state()) } }
+
+@c_fn("gl_app_clicked")
+pub fn on_clicked(this: ns.Obj, cmd: ns.Sel, button: ns.Obj) {
+    provide { Mac } {
+        ns.pooled() {
+            let event = Kit.current_event(Kit.shared(Kit.app_cls()))
+            let all = match event { .Some(e) => Kit.event_type(e) == RIGHT_UP || (Kit.modifiers(e) & CONTROL) != 0, .None => false }
+            if all {
+                choose(.All)
+            } else if is_shown() {
+                close_popover()
+            } else {
+                open_panel(button)
+            }
+        }
+    }
+}
+
+priv fn open_panel(button: ns.Obj) needs { Mac } {
+    let .Some(p) = popover() else { return }
+    event() { mut c =>
+        c.push(.CheckAuthorization)
+        c.push(.CountAlerts)
+    }
+    edit(()) { mut a => a.asked = .None }
+    panel.start(panel_state())
+    Kit.set_content_size(p, move panel.size())
+    Kit.activate(Kit.shared(Kit.app_cls()), true)
+    Kit.show_popover(p, move Kit.bounds(button), button, MIN_Y)
+    if Kit.window_of(Kit.view_of(panel.view_controller())) is .Some(w) { Kit.make_key(w) }
+}
+
+fn panel_state() -> panel.PanelState needs { Mac } {
+    let camera = photos.status()
+    let web = notices.status()
+    let files = share.status()
+    let hands = calls.status()
+    let smart = is_on(history.status(), "smartClipboard")
+    let can_send = share.available()
+    let tether = auto.hotspot_ready()
+    let photo_note = photos.feedback()
+    let tether_note = auto.hotspot_feedback()
+    edit(panel.PanelState {}) { mut a =>
+        let m = a.core.m
+        let phone = a.core.controls.status()
+        a.ring = if m.connected { a.core.controls.choice(if phone.ringing { .StopRing } else { .Ring }) } else { .None }
+        panel.PanelState {
+            connected: m.connected, nearby: m.nearby
+            route: if m.medium == "mobile" { "Mobile data" } else { m.route_name() }
+            issue: m.last_error.clone(), battery: m.battery, can_send: m.connected && can_send
+            can_browse: is_on(camera, "photosEnabled"), photo_pending: is_on(camera, "photoPending")
+            webcam: is_on(camera, "webcamReady"), preview: is_on(camera, "webcamRequested") || is_on(camera, "webcamLive")
+            handoff: is_on(web, "handoffEnabled"), incoming_page: is_on(web, "webpagePending")
+            ringing: phone.ringing, can_ring: a.ring.is_some()
+            notice: match a.asked {
+                .Some(.Find) | .Some(.Silence) => a.core.controls.feedback()
+                .Some(.Camera) => photo_note.clone()
+                .Some(.Hotspot) => tether_note.clone()
+                _ => ""
+            }
+            media: phone.media_active, call: phone.call_state != "idle" || (hands.connected && hands.call != "idle")
+            transfer: is_on(files, "dropSending") || is_on(files, "dropReceiving"), clipboard: smart
+            sync_text: m.sync_text, sync_alerts: m.sync_alerts, bluetooth: m.bluetooth_on, mobile: m.mobile_on
+            hotspot: tether, testing: m.probe == "Checking…", test_result: m.probe.clone()
+        }
+    }
+}
+
+priv fn click(id: u64) needs { Mac } { event() { mut c => c.click(id) } }
+priv fn asked(a: panel.PanelAction) needs { Mac } { edit(()) { mut s => s.asked = .Some(a) } }
+
+/// Settings take effect in place. Everything else closes the panel first, then opens a menu, a
+/// window or a dialog.
+fn choose(action: panel.PanelAction) needs { Mac } {
+    match action {
+        .SyncText => return click(TOGGLE_TEXT)
+        .SyncAlerts => return click(TOGGLE_ALERTS)
+        .Bluetooth => return click(TOGGLE_BLUETOOTH)
+        .Mobile => return click(TOGGLE_MOBILE)
+        .Test => return click(TEST_LINK)
+        .Find | .Silence => {
+            let .Some(c) = peek() { a => a.ring.clone() } else { return }
+            if c.action != (if action == .Find { .Ring } else { .StopRing }) { return }
+            asked(action)
+            return event() { mut core => core.push(.Perform { choice: c.clone() }) }
+        }
+        .Camera => {
+            asked(action)
+            let _ = photos.take_photo("")
+            return refresh_panel()
+        }
+        .Hotspot => {
+            asked(action)
+            auto.hotspot_request()
+            return refresh_panel()
+        }
+        _ => {}
+    }
+    close_popover()
+    match action {
+        .Send => share.choose_files(false)
+        .Photos => photos.browse()
+        .ViewCamera => photos.show_preview()
+        .History => history.open_browser()
+        .EnableHistory => history.enable()
+        .Automations => pop_up(automation_rows())
+        .Call | .Media | .Calls => {
+            let list: Vec<state.Row> = edit([]) { mut a => if a.core.m.connected { a.core.controls.rows() } else { [] } }
+            list.push(calls.row())
+            pop_up(list)
+        }
+        .Handoff => pop_up(if is_on(notices.status(), "handoffEnabled") { notices.handoff_menu() } else { notices.handoff_rows() })
+        .Transfer => pop_up(share.rows())
+        .PhotoRequest => pop_up(photos.photo_rows())
+        .All | .Connection => if (peek() { a => a.menu }) is .Some(m) {
+            rebuild()
+            present(m)
+        }
+        _ => {}
+    }
+}
+
+priv fn pop_up(rows: Vec<state.Row>) needs { Mac } {
+    let .Some(target) = peek() { a => .Some(a.target) } else { return }
+    if rows.is_empty() { return }
+    let menu = Kit.autorelease(ns.Rt.new(Kit.menu_cls()))
+    Kit.set_autoenables(menu, false)
+    fill(menu, rows, target)
+    present(menu)
+}
+
+/// Runs the menu's own event loop until it closes.
+priv fn present(menu: ns.Obj) needs { Mac } {
+    let .Some(item) = peek() { a => a.item } else { return }
+    let .Some(b) = Kit.button(item) else { return }
+    let r = Kit.bounds(b)
+    let _ = Kit.pop_up(menu, .None, move ns.Point { x: 0.0, y: r.y + r.h + 4.0 }, .Some(b))
+}
+
+// Hooks
+
+@export("gl_app_send")
+pub fn on_send(line: [u8]) -> bool {
+    provide { Mac } {
+        if !(read(false) { a => a.core.m.connected && !a.core.quitting }) { return false }
+        let b = std.bytes.Bytes.with_capacity(line.len() + 1)
+        b.push_bytes(line)
+        b.push_byte('\n')
+        tlslink.send(b.view_of())
+    }
+}
+
+@export("gl_app_changed")
+pub fn on_changed() { provide { Mac } { event() { mut c => c.dirty = true } } }
+
+@export("gl_app_notify")
+pub fn on_notify(id: [u8], title: [u8], body: [u8], category: [u8]) {
+    provide { Mac } {
+        if (read(false) { a => !a.core.quitting && a.core.m.sync_alerts && a.core.m.phone_alerts }) {
+            ns.pooled() { post(text_of(id), text_of(title), text_of(body), text_of(category)) }
+        }
+    }
+}
+
+@export("gl_app_unnotify")
+pub fn on_unnotify(id: [u8]) { provide { Mac } { ns.pooled() { withdraw(text_of(id)) } } }
+
+@export("gl_app_event")
+pub fn on_event(kind: u32, text: [u8]) {
+    provide { Mac } {
+        ns.pooled() {
+            let s = text_of(text)
+            match kind {
+                EVENT_FILE | EVENT_DOCUMENT => file_saved(s, kind == EVENT_DOCUMENT)
+                EVENT_ADDRESS => notices.offer(s)
+                EVENT_REPLY => event() { mut c => c.replied(s) }
+                EVENT_RESTORED => {
+                    let v = std.num.parse_i64(s) ?? -1
+                    if v >= 0 { event() { mut c => c.restored(v) } }
+                }
+                EVENT_PANEL => if panel.PanelAction.parse(s) is .Some(a) { choose(a) }
+                EVENT_RESIZED => if popover() is .Some(p) { Kit.set_content_size(p, move panel.size()) }
+                EVENT_PHOTO => if !photos.take_photo(s) { share.photo_refused() }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Announces the latest file. Clicking the notice shows that file.
+priv fn file_saved(path: str, document: bool) needs { Mac } {
+    if !(read(false) { a => a.core.m.sync_alerts && a.core.m.phone_alerts }) { return }
+    let id = "local.galaxylink.drop.${try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => "file" }}"
+    let old = take() { mut a => std.mem.replace(mut a.last_drop, .Some((id.clone(), path.clone()))) }
+    if old is .Some(o) { withdraw(o.0) }
+    event() { mut c => c.saved(id, document) }
+}
+
+// Notification clicks
+
+@c_fn("gl_app_responded")
+pub fn on_response(this: ns.Obj, cmd: ns.Sel, center: ns.Obj, response: ns.Obj, handler: ns.Obj) {
+    provide { Mac } {
+        // This may be any thread. A block has to be copied before it is kept.
+        let c = Click { response: ns.Rt.retain(response), handler: Kit.copy(handler) }
+        ns.main_async(std.hot.box_new_shared<Click>(c), Kit.cb_click())
+    }
+}
+
+@c_fn("gl_app_click")
+pub fn on_click(ctx: u64) {
+    provide { Mac } {
+        let .Some(c) = std.hot.try_box_into_inner<Click>(ctx) else { return }
+        ns.pooled() { handle_click(c.response) }
+        ns.call_block(c.handler)
+        ns.Rt.release(c.handler)
+        ns.Rt.release(c.response)
+    }
+}
+
+priv fn handle_click(response: ns.Obj) needs { Mac } {
+    if (read(true) { a => a.core.quitting }) { return }
+    if auto.hotspot_respond(response) || notices.respond(response) { return }
+    if ns.str_of(Kit.action_of(response)) != DEFAULT_ACTION { return }
+    let id = ns.str_of(Kit.request_id(Kit.request_of(Kit.notification_of(response))))
+    if notices.handle_notification(id) { return }
+    let .Some(last) = peek() { a => a.last_drop.clone() } else { return }
+    if last.0 == id { share.reveal(last.1) }
+}
+
+/// Every action a notification can carry.
+fn categories() -> ns.Obj needs { Mac } { Kit.adding(notices.categories(), auto.hotspot_category()) }
+
+// Sleep
+
+@c_fn("gl_app_sleep")
+pub fn on_sleep(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) { provide { Mac } { event() { mut c => c.slept() } } }
+@c_fn("gl_app_wake")
+pub fn on_wake(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) { provide { Mac } { event() { mut c => c.woke() } } }

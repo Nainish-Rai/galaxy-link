@@ -1,0 +1,164 @@
+/// The AppKit calls behind the controls, public so that packages building Lime windows can share
+/// them. Rectangles, points and sizes pass by value.
+namespace lime
+
+pub extern service Kit {
+    // Colors
+    @objc_class("NSColor") fn color_cls() -> ns.Cls
+    @objc("colorWithSRGBRed:green:blue:alpha:") fn srgb(c: ns.Cls, r: f64, g: f64, b: f64, a: f64) -> ns.Obj
+    @objc("colorWithName:dynamicProvider:") priv fn dynamic(c: ns.Cls, name: Option<ns.Obj>, pick: objc.ObjcBlock<fn(ns.Obj) -> ns.Obj>) -> ns.Obj
+    @objc_block("repeatable") priv fn provider(f: ns.Obj -> ns.Obj) -> objc.ObjcBlock<fn(ns.Obj) -> ns.Obj>
+    @objc("labelColor") priv fn label_color(c: ns.Cls) -> ns.Obj
+    @objc("disabledControlTextColor") priv fn disabled_color(c: ns.Cls) -> ns.Obj
+    @objc("unemphasizedSelectedContentBackgroundColor") priv fn wash_color(c: ns.Cls) -> ns.Obj
+    @objc("separatorColor") priv fn line_color(c: ns.Cls) -> ns.Obj
+    @objc("systemRedColor") priv fn red_color(c: ns.Cls) -> ns.Obj
+    @objc("clearColor") priv fn clear_color(c: ns.Cls) -> ns.Obj
+    @objc("setFill") fn set_fill_color(c: ns.Obj)
+    @objc("setStroke") fn set_stroke_color(c: ns.Obj)
+    @objc("bestMatchFromAppearancesWithNames:") priv fn best_match(a: ns.Obj, names: ns.Obj) -> Option<ns.Obj>
+
+    // Collections
+    @objc_class("NSArray") fn array_cls() -> ns.Cls
+    @objc("arrayWithObject:") fn one(c: ns.Cls, o: ns.Obj) -> ns.Obj
+    @objc("arrayByAddingObject:") fn and(a: ns.Obj, o: ns.Obj) -> ns.Obj
+    @objc_class("NSMutableDictionary") fn dict_cls() -> ns.Cls
+    @objc("dictionaryWithObject:forKey:") fn dict_one(c: ns.Cls, v: ns.Obj, k: ns.Obj) -> ns.Obj
+    @objc("setObject:forKey:") fn dict_put(d: ns.Obj, v: ns.Obj, k: ns.Obj)
+    @objc_class("NSNumber") fn number_cls() -> ns.Cls
+    @objc("numberWithLongLong:") fn number(c: ns.Cls, n: i64) -> ns.Obj
+    @objc("numberWithBool:") fn number_flag(c: ns.Cls, b: bool) -> ns.Obj
+
+    // Fonts and text
+    @objc_class("NSFont") fn font_cls() -> ns.Cls
+    @objc("fontWithName:size:") priv fn font_named(c: ns.Cls, n: ns.Obj, size: f64) -> Option<ns.Obj>
+    @objc("systemFontOfSize:weight:") priv fn system_font(c: ns.Cls, size: f64, weight: f64) -> ns.Obj
+    @objc("fontDescriptor") priv fn descriptor(f: ns.Obj) -> ns.Obj
+    @objc("fontDescriptorByAddingAttributes:") priv fn with_attributes(d: ns.Obj, a: ns.Obj) -> ns.Obj
+    @objc("fontWithDescriptor:size:") priv fn font_from(c: ns.Cls, d: ns.Obj, size: f64) -> Option<ns.Obj>
+    @objc("familyName") fn family_name(f: ns.Obj) -> Option<ns.Obj>
+    priv fn register_fonts(url: ns.Obj, scope: u32, e: Option<ns.Obj>) -> bool = "CTFontManagerRegisterFontsForURL"
+    @objc_class("NSBundle") fn bundle_cls() -> ns.Cls
+    @objc("mainBundle") fn main_bundle(c: ns.Cls) -> ns.Obj
+    @objc("bundleIdentifier") fn bundle_id(b: ns.Obj) -> Option<ns.Obj>
+    @objc("URLForResource:withExtension:") fn resource(b: ns.Obj, n: ns.Obj, x: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSURL") fn url_cls() -> ns.Cls
+    @objc("fileURLWithPath:") fn file_url(c: ns.Cls, p: ns.Obj) -> ns.Obj
+    @objc("sizeWithAttributes:") fn text_size(s: ns.Obj, a: ns.Obj) -> ns.Size
+    @objc("drawAtPoint:withAttributes:") fn draw_text(s: ns.Obj, move at: ns.Point, a: ns.Obj)
+    @objc("length") fn length(s: ns.Obj) -> u64
+
+    // Views
+    @objc_class("NSView") fn view_cls() -> ns.Cls
+    @objc("initWithFrame:") fn init_frame(v: ns.Obj, move r: ns.Rect) -> ns.Obj
+    @objc("frame") fn frame(v: ns.Obj) -> ns.Rect
+    @objc("bounds") fn bounds(v: ns.Obj) -> ns.Rect
+    @objc("setFrame:") fn set_frame(v: ns.Obj, move r: ns.Rect)
+    @objc("setFrameSize:") fn set_frame_size(v: ns.Obj, move s: ns.Size)
+    @objc("addSubview:") fn add_subview(v: ns.Obj, s: ns.Obj)
+    @objc("setNeedsDisplay:") fn redraw(v: ns.Obj, on: bool)
+    @objc("setNeedsLayout:") fn relayout(v: ns.Obj, on: bool)
+    @objc("setHidden:") fn set_hidden(v: ns.Obj, on: bool)
+    @objc("isHidden") fn hidden(v: ns.Obj) -> bool
+    @objc("setToolTip:") fn set_tooltip(v: ns.Obj, t: Option<ns.Obj>)
+    @objc("window") fn window(v: ns.Obj) -> Option<ns.Obj>
+    @objc("isKeyWindow") fn is_key(w: ns.Obj) -> bool
+    @objc("firstResponder") fn first_responder(w: ns.Obj) -> Option<ns.Obj>
+    @objc("makeFirstResponder:") fn focus(w: ns.Obj, v: Option<ns.Obj>) -> bool
+    @objc("intrinsicContentSize") fn natural_size(v: ns.Obj) -> ns.Size
+    @objc("setAccessibilityElement:") fn ax_element(v: ns.Obj, on: bool)
+    @objc("setAccessibilityLabel:") fn ax_label(v: ns.Obj, t: Option<ns.Obj>)
+    @objc("setAccessibilityHelp:") fn ax_help(v: ns.Obj, t: Option<ns.Obj>)
+    @objc("setAccessibilityRole:") fn ax_role(v: ns.Obj, r: ns.Obj)
+    @objc("setAccessibilityValue:") fn ax_value(v: ns.Obj, o: Option<ns.Obj>)
+
+    // Controls
+    @objc_class("NSTextField") fn field_cls() -> ns.Cls
+    @objc("labelWithString:") fn label(c: ns.Cls, t: ns.Obj) -> ns.Obj
+    @objc("wrappingLabelWithString:") fn wrapping_label(c: ns.Cls, t: ns.Obj) -> ns.Obj
+    @objc("setStringValue:") fn set_text(f: ns.Obj, t: ns.Obj)
+    @objc("stringValue") fn text(f: ns.Obj) -> ns.Obj
+    @objc("setTextColor:") fn text_color(f: ns.Obj, c: ns.Obj)
+    @objc("setLineBreakMode:") fn line_break(f: ns.Obj, mode: u64)
+    @objc("setMaximumNumberOfLines:") fn max_lines(f: ns.Obj, n: i64)
+    @objc("setAlignment:") fn align(f: ns.Obj, a: i64)
+    @objc_class("NSButton") fn button_cls() -> ns.Cls
+    @objc("setTitle:") fn set_title(b: ns.Obj, t: ns.Obj)
+    @objc("title") fn title(b: ns.Obj) -> ns.Obj
+    @objc("setTarget:") fn set_target(b: ns.Obj, t: Option<ns.Obj>)
+    @objc("setAction:") fn set_action(b: ns.Obj, a: Option<ns.Sel>)
+    @objc("setFont:") fn set_font(b: ns.Obj, f: ns.Obj)
+    @objc("font") fn font_of(b: ns.Obj) -> Option<ns.Obj>
+    @objc("setImage:") fn set_image(b: ns.Obj, i: Option<ns.Obj>)
+    @objc("image") fn image_of(b: ns.Obj) -> Option<ns.Obj>
+    @objc("setEnabled:") fn set_enabled(b: ns.Obj, on: bool)
+    @objc("isEnabled") fn enabled(b: ns.Obj) -> bool
+    @objc("isHighlighted") fn highlighted(b: ns.Obj) -> bool
+    @objc("setBordered:") priv fn set_bordered(b: ns.Obj, on: bool)
+    @objc("setButtonType:") priv fn button_type(b: ns.Obj, t: u64)
+    @objc("setFocusRingType:") fn focus_ring(b: ns.Obj, t: u64)
+
+    // Images
+    @objc_class("NSImage") fn image_cls() -> ns.Cls
+    @objc("imageNamed:") fn image_named(c: ns.Cls, n: ns.Obj) -> Option<ns.Obj>
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(c: ns.Cls, n: ns.Obj, d: Option<ns.Obj>) -> Option<ns.Obj>
+    @objc_class("NSImageSymbolConfiguration") fn symbol_config_cls() -> ns.Cls
+    @objc("configurationWithPointSize:weight:") fn point_size(c: ns.Cls, size: f64, weight: f64) -> ns.Obj
+    @objc("imageWithSymbolConfiguration:") fn configured(i: ns.Obj, c: ns.Obj) -> Option<ns.Obj>
+    @objc("size") fn image_size(i: ns.Obj) -> ns.Size
+    @objc("copy") fn copy(o: ns.Obj) -> ns.Obj
+    @objc("setTemplate:") fn set_template(i: ns.Obj, on: bool)
+    @objc_class("NSImageView") fn image_view_cls() -> ns.Cls
+    @objc("setImageScaling:") fn image_scaling(v: ns.Obj, s: u64)
+    @objc("setContentTintColor:") fn tint(v: ns.Obj, c: ns.Obj)
+
+    // Drawing
+    @objc_class("NSBezierPath") fn path_cls() -> ns.Cls
+    @objc("bezierPathWithRoundedRect:xRadius:yRadius:") priv fn rounded(c: ns.Cls, move r: ns.Rect, x: f64, y: f64) -> ns.Obj
+    @objc("bezierPathWithOvalInRect:") fn oval(c: ns.Cls, move r: ns.Rect) -> ns.Obj
+    @objc("fill") fn fill(p: ns.Obj)
+    @objc("stroke") fn stroke(p: ns.Obj)
+    @objc("setLineWidth:") fn line_width(p: ns.Obj, w: f64)
+    @objc_class("NSGraphicsContext") fn context_cls() -> ns.Cls
+    @objc("currentContext") fn context(c: ns.Cls) -> Option<ns.Obj>
+    @objc("CGContext") fn cg(c: ns.Obj) -> ns.Obj
+    priv fn begin_layer(cg: ns.Obj, info: Option<ns.Obj>) = "CGContextBeginTransparencyLayer"
+    priv fn end_layer(cg: ns.Obj) = "CGContextEndTransparencyLayer"
+    @objc("drawInRect:fromRect:operation:fraction:respectFlipped:hints:")
+    fn draw_image(i: ns.Obj, move to: ns.Rect, move source: ns.Rect, op: u64, fraction: f64, flip: bool, hints: Option<ns.Obj>)
+    fn fill_using(move r: ns.Rect, op: u64) = "NSRectFillUsingOperation"
+
+    // Tracking and subclass plumbing
+    @objc_class("NSTrackingArea") priv fn area_cls() -> ns.Cls
+    @objc("initWithRect:options:owner:userInfo:") priv fn init_area(a: ns.Obj, move r: ns.Rect, options: u64, owner: ns.Obj, info: Option<ns.Obj>) -> ns.Obj
+    @objc("addTrackingArea:") priv fn add_area(v: ns.Obj, a: ns.Obj)
+    @objc("removeTrackingArea:") priv fn remove_area(v: ns.Obj, a: ns.Obj)
+    @objc_super("viewDidChangeEffectiveAppearance") priv fn super_appearance(v: ns.Obj, current: ns.Cls)
+    @objc_super("updateTrackingAreas") priv fn super_tracking(v: ns.Obj, current: ns.Cls)
+    priv fn add_ivar(c: ns.Cls, n: std.ffi.CStr, size: u64, align: u8, t: std.ffi.CStr) -> bool = "class_addIvar"
+    priv fn ivar_set(o: ns.Obj, n: std.ffi.CStr, v: u64) -> Option<ns.Cls> = "object_setInstanceVariable"
+    priv fn ivar_get(o: ns.Obj, n: std.ffi.CStr, mut v: Word) -> Option<ns.Cls> = "object_getInstanceVariable"
+    /// The object kept in a word, which must still be alive.
+    fn object_in(o: ns.Obj, n: std.ffi.CStr) -> Option<ns.Obj> = "gl_lime_object_in"
+    fn keep_object(o: ns.Obj, n: std.ffi.CStr, v: ns.Obj) = "gl_lime_keep_object"
+    fn add_draw(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_plain(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_event(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_size(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Size>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_lime_surface") priv fn cb_surface() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>
+    @c_symbol("gl_lime_button") priv fn cb_button() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>
+    @c_symbol("gl_lime_surface_appearance") priv fn cb_surface_appearance() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_lime_button_appearance") priv fn cb_button_appearance() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_lime_tracking") priv fn cb_tracking() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_lime_entered") priv fn cb_entered() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_lime_exited") priv fn cb_exited() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_lime_size") priv fn cb_size() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Size>
+}
+
+/// An array of two, and a dictionary of two.
+pub fn pair(a: ns.Obj, b: ns.Obj) -> ns.Obj needs { Kit } { Kit.and(Kit.one(Kit.array_cls(), a), b) }
+pub fn dict_pair(v: ns.Obj, k: ns.Obj, v2: ns.Obj, k2: ns.Obj) -> ns.Obj needs { Kit } {
+    let d = Kit.dict_one(Kit.dict_cls(), v, k)
+    Kit.dict_put(d, v2, k2)
+    d
+}

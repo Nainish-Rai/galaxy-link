@@ -1,0 +1,109 @@
+namespace history
+
+priv fn text(s: str) -> Content { .Text(s.clone()) }
+priv fn picture(key: u64, look: u8, cost: u64) -> Content {
+    let d: [u8; 32] = [0u8; 32]
+    d[0] = look
+    .Image(Picture { key, width: 64, height: 48, cost, digest: d })
+}
+priv fn same(a: str, b: str) -> bool { (std.text.find_fold_from(a, b, 0) ?? std.u64.MAX) != std.u64.MAX }
+priv fn titles(s: Store) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in s.clips { out.push(c.title()) }
+    out
+}
+
+test "newest first, and the same contents only once" {
+    let s = Store.new()
+    s.insert(text("one"), .Mac, 1_000, 1_000)
+    s.insert(text("two"), .Galaxy, 2_000, 2_000)
+    s.insert(text("one"), .Galaxy, 3_000, 3_000)
+    assert titles(s) == ["one", "two"] && s.clips[0].origin == Origin.Galaxy
+    assert s.take_changed() && !s.take_changed()
+    // A slow picture lands where it was copied, and not over a newer copy of itself.
+    s.insert(picture(1, 1, 10), .Mac, 2_500, 3_100)
+    assert titles(s) == ["one", "Image · 64 × 48", "two"]
+    s.insert(picture(2, 1, 10), .Mac, 2_400, 3_100)
+    assert s.clips.len() == 3 && s.take_dropped() == [2]
+    s.insert(picture(3, 1, 10), .Mac, 3_200, 3_200)
+    assert s.clips[0].content is .Image && s.take_dropped() == [1]
+}
+
+test "limits on age, count and bytes" {
+    let s = Store.new()
+    for i in 0..35u64 { s.insert(text("Sample number $i"), .Mac, i.to_i64(), i.to_i64()) }
+    assert s.clips.len() == 30 && s.clips[0].title() == "Sample number 34"
+    s.expire(3_600_010)
+    assert s.clips.len() == 24
+    s.expire(3_600_034)
+    assert s.clips.is_empty()
+    // A clock set back must not keep entries for longer.
+    s.insert(text("later"), .Mac, 5_000, 5_000)
+    s.expire(4_999)
+    assert s.clips.is_empty()
+    s.insert(text("old"), .Mac, 0, LIFETIME_MS)
+    assert s.clips.is_empty()
+
+    s.insert(picture(1, 1, BYTES / 2), .Mac, 1, 1)
+    s.insert(picture(2, 2, BYTES / 2), .Mac, 2, 2)
+    assert s.clips.len() == 2 && s.take_dropped().is_empty()
+    s.insert(text("x"), .Mac, 3, 3)
+    assert titles(s).len() == 2 && s.take_dropped() == [1]
+    s.insert(picture(3, 3, BYTES + 1), .Mac, 4, 4)
+    assert s.clips.len() == 2 && s.take_dropped() == [3]
+    s.clear()
+    assert s.clips.is_empty() && s.take_dropped() == [2]
+}
+
+test "search looks at titles and devices" {
+    let s = Store.new()
+    s.insert(text("  Meeting notes\nfor Wednesday \u{a0}"), .Mac, 1, 1)
+    s.insert(text("Bring a cable"), .Galaxy, 2, 2)
+    s.insert(picture(1, 1, 1), .Mac, 3, 3)
+    assert s.clips[2].title() == "Meeting notes\nfor Wednesday"
+    assert s.search("", same).len() == 3 && s.search(" \n", same).len() == 3
+    assert s.search(" MEETING ", same).len() == 1
+    assert s.search("galaxy", same)[0].title() == "Bring a cable"
+    assert s.search("image", same).len() == 1 && s.search("mac", same).len() == 2
+    assert s.search("missing", same).is_empty()
+    assert trimmed("") == "" && trimmed(" \u{2029}\u{200b}") == "" && trimmed("ä ") == "ä"
+}
+
+test "private, transient and file copies are refused" {
+    for t in PRIVATE { assert blocked([TEXT, t.clone()]) && blocked([t.upper()]) }
+    assert blocked(["org.nspasteboard.ConcealedType"]) && !blocked([TEXT, "public.html"])
+    assert picture_type(["public.tiff", "public.png"]) == .Some("public.png")
+    assert picture_type([TEXT]) is .None && !is_picture("com.compuserve.gif")
+}
+
+test "nothing is kept while off, asleep, locked or in another session" {
+    let c = Core.new()
+    assert !c.active()
+    c.enabled = true
+    for pair in [
+        ("NSWorkspaceWillSleepNotification", "NSWorkspaceDidWakeNotification"),
+        ("NSWorkspaceScreensDidSleepNotification", "NSWorkspaceScreensDidWakeNotification"),
+        ("NSWorkspaceSessionDidResignActiveNotification", "NSWorkspaceSessionDidBecomeActiveNotification"),
+    ] {
+        assert c.active() && c.session_changed(pair.0) && !c.active()
+        assert c.session_changed(pair.1) && c.active()
+    }
+    assert !c.session_changed("Something else")
+}
+
+test "one decode at a time, and a clear throws a running one away" {
+    let c = Core.new()
+    c.enabled = true
+    let w = Waiting { origin: .Mac, date: 1, session: c.session }
+    c.pending = .Some(w)
+    assert c.next_decode() == .Some(w) && c.decoding
+    c.pending = .Some(Waiting { origin: .Galaxy, date: 2, session: c.session })
+    assert c.next_decode() is .None
+    c.clear(9)
+    assert c.pending is .None && c.seen == 9
+    let .Image(p) = picture(7, 1, 5) else { return }
+    c.decoded(w, .Some(p), 3)
+    assert c.store.clips.is_empty() && c.store.take_dropped() == [7] && !c.decoding
+    c.decoded(Waiting { origin: .Mac, date: 1, session: c.session }, .Some(p), 3)
+    assert c.store.clips.len() == 1
+}

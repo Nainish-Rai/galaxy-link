@@ -31,7 +31,10 @@ pub enum Inbound {
     Ping,
     Route { active: bool },
     Control,
-    Probe { address: Option<str>, image: bool },
+    /// Older Macs leave out `continuity` and `v2`. An absent field keeps what the session already said.
+    Probe { address: Option<str>, continuity: Option<bool>, v2: Option<bool>, image: bool },
+    /// For the feature that owns `kind`, which reads the line itself.
+    Feature { kind: str },
     /// `job` is empty for a text receipt.
     Ack { job: str, progress: bool, diagnostic: bool, offset: i64 },
     Clip { text: str },
@@ -59,7 +62,9 @@ pub fn inbound(line: [u8]) -> Inbound {
     if kind == "control" { return .Control }
     if kind == "probe" {
         let address: Option<str> = if v.get_view("pairingAddress") is .Some(_) { .Some(text_at(v, "pairingAddress") ?? "") } else { .None }
-        return .Probe { address, image: flag_at(v, "imageTest") ?? false }
+        return .Probe {
+            address, continuity: offered(v, "continuity"), v2: offered(v, "v2"), image: flag_at(v, "imageTest") ?? false,
+        }
     }
     if kind == "clip" { return .Clip { text: text_at(v, "text") ?? "" } }
     if kind == "ack" {
@@ -70,11 +75,37 @@ pub fn inbound(line: [u8]) -> Inbound {
         if v.get_view("image") is .Some(_) { return .Ack { job: text_at(v, "image") ?? "?", progress: false, diagnostic: false, offset: 0 } }
         return .Ack { job: "", progress: false, diagnostic: false, offset: 0 }
     }
+    for known in FEATURES { if kind == known { return .Feature { kind } } }
     .Ignored
 }
 
+priv const FEATURES: [str; 12] = [
+    "reply", "dismiss", "hotspot", "photoRequest", "webcam", "handoff", "handoffResult",
+    "dropStart", "dropChunk", "dropEnd", "dropAck", "dropCancel",
+]
+
+/// None when absent. Anything but `true` counts as no.
+priv fn offered(v: std.json.Value, key: str) -> Option<bool> {
+    if v.get_view(key).is_some() { .Some(flag_at(v, key) ?? false) } else { .None }
+}
+
 @derive(Copy)
-pub struct Health { pub battery: i64, pub alerts: bool, pub auto: bool, pub previews: bool, pub clipboard: bool }
+pub struct Health {
+    pub battery: i64 = -1
+    pub alerts: bool = false
+    pub auto: bool = false
+    pub previews: bool = false
+    pub clipboard: bool = false
+    pub continuity: bool = false
+    pub replies: bool = false
+    pub drop: bool = false
+    pub handoff: bool = false
+    pub v2: bool = false
+    pub dismiss: bool = false
+    pub photos: bool = false
+    pub hotspot: bool = false
+    pub webcam: bool = false
+}
 
 pub fn status_frame(h: Health) -> std.bytes.Bytes {
     let f = Frame.new("status")
@@ -83,6 +114,15 @@ pub fn status_frame(h: Health) -> std.bytes.Bytes {
     f.flag("auto", h.auto)
     f.flag("previews", h.previews)
     f.flag("clipboard", h.clipboard)
+    f.flag("continuity", h.continuity)
+    f.flag("replies", h.continuity && h.replies)
+    f.flag("drop", h.continuity && h.drop)
+    f.flag("handoff", h.continuity && h.handoff)
+    f.flag("v2", h.v2)
+    f.flag("dismiss", h.v2 && h.dismiss)
+    f.flag("photos", h.v2 && h.photos)
+    f.flag("hotspot", h.v2 && h.hotspot)
+    f.flag("webcam", h.v2 && h.webcam)
     f.done()
 }
 

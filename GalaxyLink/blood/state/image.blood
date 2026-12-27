@@ -46,6 +46,8 @@ pub fn ImageCopy.new() -> ImageCopy { ImageCopy { current: .None, next_token: 1,
 
 pub fn ImageCopy.cancel(mut i: ImageCopy) { i.current = .None }
 
+/// Forgets a copy that stalled or lost its pasteboard. Only needed while `busy`.
+pub fn ImageCopy.busy(i: ImageCopy) -> bool { i.current.is_some() }
 pub fn ImageCopy.expire(mut i: ImageCopy, now_ms: u64, board: i64) {
     let stale = match i.current {
         .Some(t) => (now_ms > t.last_ms && now_ms - t.last_ms >= STALL_MS) || (!t.probe && t.board != board)

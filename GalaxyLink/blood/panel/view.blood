@@ -1,0 +1,436 @@
+/// The drawn panel. Everything sits at fixed positions on one flipped canvas, and `refresh`
+/// touches only the parts whose contents changed.
+namespace panel
+
+/// What `app` provides besides `lime.Ui`.
+pub extern service Entry {
+    priv fn event(kind: u32, text: [u8]) = "gl_app_event"
+    @objc_class("NSViewController") priv fn controller_cls() -> ns.Cls
+    @objc("setView:") priv fn set_view(c: ns.Obj, v: ns.Obj)
+    @objc("setPreferredContentSize:") priv fn set_size(c: ns.Obj, move s: ns.Size)
+    @objc_super("layout") priv fn super_layout(v: ns.Obj, current: ns.Cls)
+    @objc_super("hitTest:") priv fn super_hit(v: ns.Obj, current: ns.Cls, move p: ns.Point) -> Option<ns.Obj>
+    priv fn add_flag(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> bool>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_hit(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Point) -> Option<ns.Obj>>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_panel_flipped") priv fn cb_flipped() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> bool>
+    @c_symbol("gl_panel_outline") priv fn cb_outline() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>
+    @c_symbol("gl_panel_row") priv fn cb_row() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>
+    @c_symbol("gl_panel_row_layout") priv fn cb_layout() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_panel_row_hit") priv fn cb_hit() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Point) -> Option<ns.Obj>>
+    @c_symbol("gl_panel_choose") priv fn cb_choose() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_panel_page") priv fn cb_page() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_panel_primary") priv fn cb_primary() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_panel_all") priv fn cb_all() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+}
+
+bundle Draw = { lime.Ui, Entry }
+
+/// The views, all kept alive by the canvas, which the controller owns for good.
+@derive(Copy)
+struct Views {
+    controller: ns.Obj, canvas: ns.Obj, logo: ns.Obj, heading: ns.Obj, settings: ns.Obj, hero: ns.Obj,
+    device: ns.Obj, detail: ns.Obj, status: ns.Obj, light: ns.Obj, phone: ns.Obj, screen: ns.Obj,
+    primary: ns.Obj, section: ns.Obj, rule: ns.Obj, notice: ns.Obj, footer: ns.Obj, mark: Option<ns.Obj>,
+}
+
+struct Panel {
+    views: Views
+    rows: Vec<ns.Obj>
+    state: Option<PanelState> = .None
+    shown: Option<Page> = .None
+    settings: bool = false
+    size: ns.Size = ns.Size { w: 0.0, h: 0.0 }
+}
+
+priv fn handle() -> u64 needs { Draw } {
+    let h = ns.Rt.cell_get(ns.CELL_PANEL)
+    if h != 0 { return h }
+    let made = std.hot.box_new<Panel>(ns.pooled() { build() })
+    ns.Rt.cell_set(ns.CELL_PANEL, made)
+    made
+}
+priv fn read<R: ?Discard>(move or: R, f: |Panel| -> R from { f }) -> R needs { Draw } {
+    std.hot.try_with_box<Panel, R>(handle(), f) ?? or
+}
+priv fn edit<R: ?Discard>(move or: R, f: |mut Panel| -> R from { f }) -> R needs { Draw } {
+    std.hot.try_with_box_mut<Panel, R>(handle(), f) ?? or
+}
+priv fn peek<R: ?Discard>(f: |Panel| -> Option<R> from { f }) -> Option<R> needs { Draw } { read<Option<R>>(Option.None, f) }
+
+pub fn view_controller() -> ns.Obj needs { lime.Ui, Entry } {
+    let c: Option<ns.Obj> = peek() { p => .Some(p.views.controller) }
+    c ?? ns.Rt.new(Entry.controller_cls())
+}
+pub fn size() -> ns.Size needs { lime.Ui, Entry } { read(ns.Size { w: 0.0, h: 0.0 }) { p => p.size } }
+
+pub fn start(s: PanelState) needs { lime.Ui, Entry } {
+    edit(()) { mut p =>
+        p.settings = false
+        p.state = .None
+    }
+    refresh(s)
+}
+
+pub fn refresh(s: PanelState) needs { lime.Ui, Entry } {
+    let fresh = edit(false) { mut p =>
+        if p.state == .Some(s.clone()) { return false }
+        p.state = .Some(s.clone())
+        true
+    }
+    if fresh { render() }
+}
+
+// Building
+
+priv fn define() -> Option<ns.Obj> needs { Draw } {
+    if lime.surface_sub("GLPanelCanvas") is .Some(c) {
+        let _ = Entry.add_flag(c, ns.sel("isFlipped"), Entry.cb_flipped(), c"B@:")
+        ns.register(c)
+    }
+    if lime.surface_sub("GLPhoneOutline") is .Some(c) {
+        lime.add_word(c, c"_on")
+        let _ = lime.Kit.add_draw(c, ns.sel("drawRect:"), Entry.cb_outline(), lime.DRAW)
+        ns.register(c)
+    }
+    if lime.button_sub("GLActionRow") is .Some(c) {
+        for name in PARTS { lime.add_word(c, name) }
+        lime.add_word(c, c"_checked")
+        let _ = lime.Kit.add_draw(c, ns.sel("drawRect:"), Entry.cb_row(), lime.DRAW)
+        let _ = lime.Kit.add_plain(c, ns.sel("layout"), Entry.cb_layout(), c"v@:")
+        let _ = Entry.add_hit(c, ns.sel("hitTest:"), Entry.cb_hit(), c"@@:{CGPoint=dd}")
+        ns.register(c)
+    }
+    let .Some(t) = ns.begin("GLPanelTarget") else { return .None }
+    let _ = lime.Kit.add_event(t, ns.sel("choose:"), Entry.cb_choose(), c"v@:@")
+    let _ = lime.Kit.add_event(t, ns.sel("changePage:"), Entry.cb_page(), c"v@:@")
+    let _ = lime.Kit.add_event(t, ns.sel("pressPrimary:"), Entry.cb_primary(), c"v@:@")
+    let _ = lime.Kit.add_event(t, ns.sel("pressAll:"), Entry.cb_all(), c"v@:@")
+    .Some(ns.finish(t))
+}
+
+priv fn mark(name: str) -> Option<ns.Obj> needs { Draw } { lime.symbol(name, 16.0) }
+
+priv fn picture() -> ns.Obj needs { Draw } {
+    ns.Rt.autorelease(lime.Kit.init_frame(ns.Rt.alloc(lime.Kit.image_view_cls()), ns.rect(0.0, 0.0, 0.0, 0.0)))
+}
+
+priv fn build() -> Panel needs { Draw } {
+    let target = define()
+    let canvas = match ns.class_named("GLPanelCanvas") { .Some(c) => lime.surface_of(c, .Page, 0.0), .None => lime.surface(.Page, 0.0) }
+    let logo_image: Option<ns.Obj> = match lime.Kit.image_named(lime.Kit.image_cls(), ns.text("GalaxyLinkTemplate")) {
+        .Some(i) => .Some(ns.Rt.retain(i))
+        .None => match mark("link") { .Some(i) => .Some(ns.Rt.retain(i)), .None => .None }
+    }
+    let v = Views {
+        controller: ns.Rt.new(Entry.controller_cls()), canvas, mark: logo_image
+        logo: picture(), heading: lime.label("Galaxy Link", 22.0, .Semibold, .Fg)
+        settings: lime.button("", .Secondary, target, .Some(ns.sel("changePage:")))
+        hero: lime.surface(.Surface, 16.0), device: lime.label("Galaxy", 28.0, .Semibold, .Fg)
+        detail: lime.label("", 14.0, .Regular, .Fg2), status: lime.label("", 14.0, .Medium, .Fg2)
+        light: lime.surface(.Clear, 4.0)
+        phone: match ns.class_named("GLPhoneOutline") { .Some(c) => lime.surface_of(c, .Clear, 0.0), .None => lime.surface(.Clear, 0.0) }
+        screen: picture(), primary: lime.button("", .Primary, target, .Some(ns.sel("pressPrimary:")))
+        section: lime.label("Quick actions", 18.0, .Semibold, .Fg), rule: lime.surface(.Line, 0.0)
+        notice: lime.label("", 13.0, .Medium, .Fg2)
+        footer: lime.button("All controls", .Ghost, target, .Some(ns.sel("pressAll:")))
+    }
+    for s in [v.logo, v.heading, v.settings, v.hero, v.device, v.detail, v.status, v.light, v.phone, v.screen, v.primary, v.section, v.rule, v.notice, v.footer] {
+        lime.Kit.add_subview(canvas, s)
+    }
+    lime.Kit.set_image(v.logo, logo_image)
+    for i in [v.screen, v.logo] {
+        lime.Kit.tint(i, lime.color(.Fg))
+        lime.Kit.image_scaling(i, SCALE_BOTH)
+        lime.Kit.ax_element(i, false)
+    }
+    for t in [v.heading, v.section] { lime.Kit.ax_role(t, ns.text("AXHeading")) }
+    lime.Kit.set_image(v.footer, mark("ellipsis.circle"))
+    let rows: Vec<ns.Obj> = []
+    for _ in 0..LINES {
+        let r = make_row(target)
+        lime.Kit.add_subview(canvas, r)
+        rows.push(r)
+    }
+    Entry.set_view(v.controller, canvas)
+    Panel { views: v, rows }
+}
+
+priv const SCALE_DOWN: u64 = 0
+priv const SCALE_BOTH: u64 = 3
+priv const ALIGN_RIGHT: i64 = 2
+
+// Rows
+
+priv const PARTS: [std.ffi.CStr; 6] = [c"_glyph", c"_name", c"_note", c"_accessory", c"_track", c"_dot"]
+
+@derive(Copy)
+priv struct Parts { glyph: ns.Obj, name: ns.Obj, note: ns.Obj, accessory: ns.Obj, track: ns.Obj, dot: ns.Obj }
+
+priv fn parts(row: ns.Obj) -> Option<Parts> needs { lime.Kit } {
+    let .Some(glyph) = lime.Kit.object_in(row, PARTS[0]) else { return .None }
+    let .Some(name) = lime.Kit.object_in(row, PARTS[1]) else { return .None }
+    let .Some(note) = lime.Kit.object_in(row, PARTS[2]) else { return .None }
+    let .Some(accessory) = lime.Kit.object_in(row, PARTS[3]) else { return .None }
+    let .Some(track) = lime.Kit.object_in(row, PARTS[4]) else { return .None }
+    let .Some(dot) = lime.Kit.object_in(row, PARTS[5]) else { return .None }
+    .Some(Parts { glyph, name, note, accessory, track, dot })
+}
+
+priv fn make_row(target: Option<ns.Obj>) -> ns.Obj needs { Draw } {
+    let action = ns.sel("choose:")
+    let row = match ns.class_named("GLActionRow") {
+        .Some(c) => lime.button_of(c, "", .Ghost, target, .Some(action))
+        .None => return lime.button("", .Ghost, target, .Some(action))
+    }
+    let views: [ns.Obj; 6] = [
+        picture(), lime.label("", 14.0, .Medium, .Fg), lime.label("", 12.0, .Regular, .Fg3), picture(),
+        lime.surface(.Clear, 11.0), lime.surface(.Clear, 8.0),
+    ]
+    for i in 0..6u64 {
+        lime.Kit.ax_element(views[i], false)
+        lime.Kit.add_subview(row, views[i])
+        lime.Kit.keep_object(row, PARTS[i], views[i])
+    }
+    lime.Kit.image_scaling(views[0], SCALE_DOWN)
+    lime.Kit.image_scaling(views[3], SCALE_DOWN)
+    lime.Kit.align(views[2], ALIGN_RIGHT)
+    row
+}
+
+priv fn show(row: ns.Obj, l: Line) needs { Draw } {
+    let .Some(p) = parts(row) else { return }
+    let hint: Option<ns.Obj> = if l.hint.is_empty() { .None } else { .Some(ns.text(l.hint)) }
+    let title = ns.text(l.title)
+    lime.set_word(row, c"_checked", match l.toggle { .None => 0, .Some(on) => if on { 2 } else { 1 } })
+    lime.Kit.set_enabled(row, l.enabled)
+    lime.Kit.set_image(p.glyph, mark(l.icon))
+    lime.Kit.tint(p.glyph, lime.color(if l.enabled { .Fg2 } else { .Disabled }))
+    lime.Kit.text_color(p.name, lime.color(if l.enabled { .Fg } else { .Disabled }))
+    lime.Kit.set_text(p.name, title)
+    lime.Kit.set_text(p.note, ns.text(l.hint))
+    lime.Kit.ax_label(row, .Some(title))
+    lime.Kit.ax_help(row, hint)
+    lime.Kit.ax_role(row, ns.text(if l.toggle is .None { "AXButton" } else { "AXCheckBox" }))
+    lime.Kit.ax_value(row, match l.toggle { .None => .None, .Some(on) => .Some(lime.Kit.number_flag(lime.Kit.number_cls(), on)) })
+    lime.Kit.set_tooltip(row, hint)
+    lime.Kit.set_hidden(p.track, l.toggle is .None)
+    lime.Kit.set_hidden(p.dot, l.toggle is .None)
+    if l.toggle is .Some(on) {
+        lime.set_fill(p.track, if on { .Accent } else { .Surface3 })
+        lime.set_fill(p.dot, if on { lime.ON_ACCENT } else { .Fg3 })
+    }
+    lime.Kit.set_image(p.accessory, lime.symbol("chevron.right", 11.0))
+    lime.Kit.tint(p.accessory, lime.color(.Fg3))
+    lime.Kit.set_hidden(p.accessory, !l.arrow || l.toggle is .Some || !l.enabled)
+    lime.Kit.relayout(row, true)
+    lime.Kit.redraw(row, true)
+}
+
+@c_fn("gl_panel_row_layout")
+pub fn layout_row(this: ns.Obj, cmd: ns.Sel) {
+    provide { Draw } {
+        if ns.class_named("GLActionRow") is .Some(c) { Entry.super_layout(this, c) }
+        let .Some(p) = parts(this) else { return }
+        let checked = lime.word(this, c"_checked")
+        let b = lime.Kit.bounds(this)
+        let y = b.y + b.h / 2.0
+        let right = b.x + b.w - 12.0
+        lime.Kit.set_frame(p.glyph, ns.rect(12.0, y - 10.0, 20.0, 20.0))
+        lime.Kit.set_frame(p.accessory, ns.rect(right - 10.0, y - 8.0, 10.0, 16.0))
+        lime.Kit.set_frame(p.track, ns.rect(right - 38.0, y - 11.0, 38.0, 22.0))
+        lime.Kit.set_frame(p.dot, ns.rect(right - if checked == 2 { 19.0 } else { 35.0 }, y - 8.0, 16.0, 16.0))
+        let end = right - if checked != 0 { 46.0 } else if lime.Kit.hidden(p.accessory) { 0.0 } else { 18.0 }
+        let hint = std.num.min(118.0, lime.Kit.natural_size(p.note).w.ceil() + 10.0)
+        lime.Kit.set_frame(p.note, ns.rect(end - hint, y - 10.0, hint, 20.0))
+        lime.Kit.set_frame(p.name, ns.rect(44.0, y - 10.0, std.num.max(0.0, end - hint - 48.0), 20.0))
+    }
+}
+
+/// The row is one control, so its labels never take a click.
+@c_fn("gl_panel_row_hit")
+pub fn hit_row(this: ns.Obj, cmd: ns.Sel, move at: ns.Point) -> Option<ns.Obj> {
+    provide { Draw } {
+        let .Some(c) = ns.class_named("GLActionRow") else { return .None }
+        if Entry.super_hit(this, c, at) is .None { .None } else { .Some(this) }
+    }
+}
+
+@c_fn("gl_panel_row")
+pub fn draw_row(this: ns.Obj, cmd: ns.Sel, move dirty: ns.Rect) {
+    provide { Draw } {
+        ns.pooled() {
+            let path = lime.rounded(lime.Kit.bounds(this).inset(1.0, 1.0), 10.0)
+            let pressed = lime.Kit.highlighted(this)
+            if lime.Kit.enabled(this) && (pressed || lime.hovered(this)) {
+                lime.Kit.set_fill_color(lime.color(if pressed { .Surface2 } else { .Surface }))
+                lime.Kit.fill(path)
+            }
+            if lime.focused(this) {
+                lime.Kit.set_stroke_color(lime.color(lime.ACCENT_LINE))
+                lime.Kit.line_width(path, 2.0)
+                lime.Kit.stroke(path)
+            }
+        }
+    }
+}
+
+@c_fn("gl_panel_flipped")
+pub fn canvas_flipped(this: ns.Obj, cmd: ns.Sel) -> bool { true }
+
+/// The Galaxy's display carries the same interlocking mark as the Mac shown on the phone.
+@c_fn("gl_panel_outline")
+pub fn draw_outline(this: ns.Obj, cmd: ns.Sel, move dirty: ns.Rect) {
+    provide { Draw } {
+        ns.pooled() {
+            let outline = lime.rounded(ns.rect(3.0, 2.0, 42.0, 72.0), 9.0)
+            lime.Kit.set_stroke_color(lime.color(if lime.word(this, c"_on") != 0 { .Fg } else { .Fg3 }))
+            lime.Kit.line_width(outline, 2.0)
+            lime.Kit.stroke(outline)
+            lime.Kit.set_fill_color(lime.color(.Fg))
+            lime.Kit.fill(lime.Kit.oval(lime.Kit.path_cls(), ns.rect(22.5, 66.5, 3.0, 3.0)))
+            lime.Kit.fill(lime.rounded(ns.rect(17.0, 7.0, 14.0, 1.5), 1.0))
+        }
+    }
+}
+
+// Showing a page
+
+priv fn render() needs { Draw } { ns.pooled() { draw_page() } }
+
+priv fn draw_page() needs { Draw } {
+    let now: Option<(PanelState, bool, Views, Option<Page>)> = peek() { p =>
+        match p.state { .Some(s) => .Some((s.clone(), p.settings, p.views, p.shown.clone())), .None => .None }
+    }
+    let .Some(n) = now else { return }
+    let (s, settings, v, before) = move n
+    let next = page(s, settings)
+    let first = before is .None
+    let old = before ?? blank()
+    if first || old.settings != settings { draw_frame(v, settings) }
+    if first || old.status != next.status { draw_connection(v, next.status, s.connected) }
+    if first || old.summary != next.summary || old.short != next.short { draw_summary(v, next, s.connected) }
+    if first || old.primary_title != next.primary_title {
+        lime.Kit.set_title(v.primary, ns.text(next.primary_title))
+        lime.Kit.set_image(v.primary, mark(next.primary_icon))
+        lime.Kit.redraw(v.primary, true)
+    }
+    if first || old.settings != settings {
+        lime.Kit.set_text(v.section, ns.text(next.section))
+        lime.Kit.set_frame(v.section, ns.rect(20.0, next.section_y, WIDTH - 40.0, 24.0))
+    }
+    let rows: Vec<ns.Obj> = read([]) { p => p.rows.clone() }
+    for i in 0..rows.len() {
+        let shown = i < next.lines.len()
+        let was = !first && i < old.lines.len()
+        if shown && !(was && old.lines[i] == next.lines[i]) { show(rows[i], next.lines[i]) }
+        if first || shown != was { lime.Kit.set_hidden(rows[i], !shown) }
+        if first || old.top != next.top { lime.Kit.set_frame(rows[i], ns.rect(12.0, next.top + i.to_f64() * ROW, WIDTH - 24.0, ROW)) }
+    }
+    draw_foot(v, next)
+    let size = ns.Size { w: WIDTH, h: next.height }
+    let grew = edit(false) { mut p =>
+        p.shown = .Some(next.clone())
+        if p.size == size { return false }
+        p.size = size
+        true
+    }
+    if grew {
+        Entry.set_size(v.controller, size)
+        lime.Kit.set_frame_size(v.canvas, size)
+        Entry.event(7, [])
+    }
+}
+
+priv fn blank() -> Page { page(PanelState {}, false) }
+
+priv fn draw_frame(v: Views, settings: bool) needs { Draw } {
+    lime.Kit.set_text(v.heading, ns.text(if settings { "Settings" } else { "Galaxy Link" }))
+    lime.Kit.set_image(v.settings, mark(if settings { "xmark" } else { "gearshape" }))
+    let name = ns.text(if settings { "Close settings" } else { "Settings" })
+    lime.Kit.ax_label(v.settings, .Some(name))
+    lime.Kit.set_tooltip(v.settings, .Some(name))
+    for o in [v.hero, v.device, v.status, v.detail, v.light, v.phone, v.screen, v.primary] { lime.Kit.set_hidden(o, settings) }
+    lime.Kit.set_frame(v.logo, ns.rect(20.0, 24.0, 24.0, 24.0))
+    lime.Kit.set_frame(v.heading, ns.rect(54.0, 21.0, 208.0, 30.0))
+    lime.Kit.set_frame(v.settings, ns.rect(WIDTH - 56.0, 18.0, 36.0, 36.0))
+    lime.Kit.set_frame(v.hero, ns.rect(20.0, 72.0, WIDTH - 40.0, 172.0))
+    lime.Kit.set_frame(v.light, ns.rect(40.0, 98.0, 8.0, 8.0))
+    lime.Kit.set_frame(v.status, ns.rect(54.0, 92.0, 192.0, 22.0))
+    lime.Kit.set_frame(v.device, ns.rect(39.0, 115.0, 210.0, 36.0))
+    lime.Kit.set_frame(v.phone, ns.rect(WIDTH - 90.0, 91.0, 48.0, 76.0))
+    lime.Kit.set_frame(v.screen, ns.rect(WIDTH - 76.0, 118.0, 20.0, 20.0))
+    lime.Kit.set_frame(v.detail, ns.rect(40.0, 152.0, WIDTH - 136.0, 22.0))
+    lime.Kit.set_frame(v.primary, ns.rect(40.0, 184.0, WIDTH - 80.0, 40.0))
+}
+
+priv fn draw_connection(v: Views, status: str, connected: bool) needs { Draw } {
+    lime.Kit.set_text(v.status, ns.text(status))
+    lime.set_fill(v.light, if connected { .Success } else { .Fg3 })
+    lime.set_word(v.phone, c"_on", if connected { 1 } else { 0 })
+    lime.Kit.redraw(v.phone, true)
+    lime.Kit.set_image(v.screen, if connected { v.mark } else { match mark("link.badge.plus") { .Some(i) => .Some(i), .None => mark("link") } })
+}
+
+priv fn draw_summary(v: Views, p: Page, connected: bool) needs { Draw } {
+    let text = ns.text(p.summary)
+    lime.Kit.set_text(v.detail, text)
+    lime.Kit.set_tooltip(v.detail, .Some(text))
+    if connected && lime.Kit.natural_size(v.detail).w > WIDTH - 136.0 { lime.Kit.set_text(v.detail, ns.text(p.short)) }
+}
+
+priv fn draw_foot(v: Views, p: Page) needs { Draw } {
+    let empty = p.notice.is_empty()
+    lime.Kit.set_text(v.notice, ns.text(p.notice))
+    lime.Kit.set_hidden(v.notice, empty)
+    if !empty {
+        lime.Kit.max_lines(v.notice, 2)
+        lime.Kit.line_break(v.notice, lime.WORD_WRAP)
+        lime.Kit.set_tooltip(v.notice, .Some(ns.text(p.notice)))
+        lime.Kit.set_frame(v.notice, ns.rect(24.0, p.notice_y, WIDTH - 48.0, 38.0))
+    }
+    lime.Kit.set_frame(v.rule, ns.rect(20.0, p.line_y, WIDTH - 40.0, 1.0))
+    lime.Kit.set_frame(v.footer, ns.rect(12.0, p.line_y + 7.0, WIDTH - 24.0, 40.0))
+}
+
+// Clicks
+
+priv fn tell(a: PanelAction) needs { Entry } { Entry.event(6, std.bytes.of_str(a.name())) }
+
+@c_fn("gl_panel_choose")
+pub fn on_choose(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) {
+    provide { Draw } {
+        if lime.Kit.hidden(sender) || !lime.Kit.enabled(sender) { return }
+        let picked: Option<PanelAction> = peek() { p =>
+            let .Some(shown) = p.shown.clone() else { return .None }
+            for i in 0..shown.lines.len() { if p.rows[i] == sender { return .Some(shown.lines[i].action) } }
+            .None
+        }
+        if picked is .Some(a) { tell(a) }
+    }
+}
+
+@c_fn("gl_panel_page")
+pub fn on_page(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) {
+    provide { Draw } {
+        let ready = edit(false) { mut p =>
+            if p.state is .None { return false }
+            p.settings = !p.settings
+            true
+        }
+        if !ready { return }
+        render()
+        if lime.Kit.window(sender) is .Some(w) { let _ = lime.Kit.focus(w, .Some(sender)) }
+    }
+}
+
+@c_fn("gl_panel_primary")
+pub fn on_primary(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) {
+    provide { Draw } {
+        if lime.Kit.hidden(sender) || !lime.Kit.enabled(sender) { return }
+        let action: Option<PanelAction> = peek() { p => match p.shown.clone() { .Some(s) => .Some(s.primary), .None => .None } }
+        if action is .Some(a) { tell(a) }
+    }
+}
+
+@c_fn("gl_panel_all")
+pub fn on_all(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) { provide { Entry } { tell(.All) } }

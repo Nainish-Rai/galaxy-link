@@ -1,1 +1,366 @@
+/// Notification replies, dismissal on the phone, adaptive hiding and web Handoff.
+///
+/// - Notifications: `categories`, `decorate`, `respond`, `suppress`, `remove`.
+/// - Replies: `replies_enable`, `replies_suspend`. Turning them off is Swift's `clear`.
+/// - Dismissal: `dismiss_configure`, `dismiss_clear`, `dismiss_suspend`.
+/// - Handoff: `handoff_configure`, `handoff_suspend`, `handoff_notices`, `handle_notification`, `offer`.
+/// - Everything: `start`, `receive`, `status`, `act`.
+/// - Rows: `handoff_rows`, `handoff_menu` for the `HANDOFF_MENU` submenu, `adaptive_rows`.
+///
+/// `clear` forgets offers. `suspend` keeps the local nonces, so a banner already on screen works
+/// again once the phone revalidates it. A handoff page the phone was told about survives `suspend`.
+/// Reply feedback goes to `gl_app_event` kind 4.
 namespace notices
+
+priv const REPLY_NONCE: str = "replyNonce"
+priv const DISMISS_NONCE: str = "dismissNonce"
+priv const MAIL_APP: str = "Adaptive.MailApp"
+priv const EVENT_FEEDBACK: u32 = 4
+
+/// A dialog waiting for the run loop.
+@derive(Eq, Show)
+enum Ask { Preview { raw: str }, Review { id: str }, Enter, Browser { index: u64 }, MailApp }
+
+priv struct Agent {
+    prefs: ns.Obj
+    replies: Replies = Replies {}
+    dismissals: Dismissals = Dismissals {}
+    web: Web = Web {}
+    asks: std.VecDeque<Ask>
+}
+
+priv fn read<R: ?Discard>(move or: R, f: |Agent| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box<Agent, R>(ns.Rt.cell_get(ns.CELL_NOTICES), f) ?? or
+}
+priv fn edit<R: ?Discard>(move or: R, f: |mut Agent| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box_mut<Agent, R>(ns.Rt.cell_get(ns.CELL_NOTICES), f) ?? or
+}
+priv fn change(f: |mut Agent| -> Vec<Effect> from { f }) needs { ns.Rt, Un } { carry_out(edit([], f)) }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
+/// Empty when the system has no randomness, which every caller treats as a refusal.
+priv fn new_id() -> str needs { std.sys.Random } { try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => "" } }
+priv fn text_or(o: Option<ns.Obj>, other: str) -> str needs { ns.Rt } { match o { .Some(s) => ns.str_of(s), .None => other.clone() } }
+
+pub fn start() needs { ns.Rt, Un } { ns.pooled() { begin(Un.standard(Un.defaults_cls())) } }
+
+/// `start` with explicit preferences, so tests never see the real ones.
+priv fn begin(store: ns.Obj) needs { ns.Rt } {
+    if prefs().is_some() { return }
+    let a = Agent { prefs: ns.Rt.retain(store), asks: std.VecDeque.new() }
+    ns.Rt.cell_set(ns.CELL_NOTICES, std.hot.box_new<Agent>(move a))
+}
+
+/// Runs with nothing borrowed.
+priv fn carry_out(move effects: Vec<Effect>) needs { ns.Rt, Un } {
+    for e in move effects {
+        match e {
+            .Changed => Un.app_changed()
+            .Feedback { text } => Un.app_event(EVENT_FEEDBACK, std.bytes.of_str(text))
+            .After { ms, timer, token } => ns.main_after(ms, token * 8 + timer_code(timer), Un.cb_timer())
+            .Send { line } => { let _ = Un.app_send(std.bytes.of_str(line)) }
+            .Show { id } => Un.app_notify(
+                std.bytes.of_str(id), std.bytes.of_str("Continue from your Galaxy"),
+                std.bytes.of_str("Click to review the webpage before opening it."), std.bytes.of_str(""),
+            )
+            .Hide { id } => Un.app_unnotify(std.bytes.of_str(id))
+        }
+    }
+}
+
+priv const TIMERS: [Timer; 5] = [.Reply, .Dismiss, .Page, .Outgoing, .Feedback]
+priv fn timer_code(t: Timer) -> u64 {
+    for i in 0..TIMERS.len() { if TIMERS[i] == t { return i } }
+    0
+}
+
+@c_fn("gl_notices_timer")
+pub fn on_timer(ctx: u64) {
+    provide { ns.Rt, Un } {
+        if ctx % 8 >= TIMERS.len() { return }
+        let token = ctx / 8
+        ns.pooled() {
+            change() { mut a =>
+                match TIMERS[ctx % 8] {
+                    .Reply => a.replies.timed_out(token)
+                    .Dismiss => a.dismissals.timed_out(token)
+                    .Page => a.web.page_timer(token)
+                    .Outgoing => a.web.request_timer(token)
+                    .Feedback => a.web.feedback_timer(token)
+                }
+            }
+        }
+    }
+}
+
+// Sessions
+
+pub fn replies_enable(on: bool) needs { ns.Rt, Un } { change() { mut a => a.replies.enable(on) } }
+pub fn replies_suspend() needs { ns.Rt, Un, std.sys.Clock } {
+    let now = now_ms()
+    change() { mut a => a.replies.suspend(now) }
+}
+pub fn dismiss_configure(on: bool) needs { ns.Rt } { edit(()) { mut a => a.dismissals.configure(on) } }
+pub fn dismiss_clear() needs { ns.Rt } { edit(()) { mut a => a.dismissals.clear() } }
+pub fn dismiss_suspend() needs { ns.Rt, std.sys.Clock } {
+    let now = now_ms()
+    edit(()) { mut a => a.dismissals.suspend(now) }
+}
+pub fn handoff_configure(on: bool) needs { ns.Rt, Un } { change() { mut a => a.web.configure(on) } }
+pub fn handoff_suspend() needs { ns.Rt } { edit(()) { mut a => a.web.suspend() } }
+/// Whether a waiting page may also show a notification.
+pub fn handoff_notices(on: bool) needs { ns.Rt, Un } { change() { mut a => a.web.show_notices(on) } }
+
+/// A frame `wire` accepted: replies, dismissals and webpages. Others are ignored.
+pub fn receive(line: [u8]) needs { ns.Rt, Un, std.sys.Clock } {
+    let .Some(f) = fields(line) else { return }
+    let now = now_ms()
+    change() { mut a =>
+        match f.kind {
+            "replyRefresh" | "replyResult" => a.replies.receive(f, now)
+            "dismissRefresh" | "dismissResult" => a.dismissals.receive(f, now)
+            "handoff" | "handoffResult" => a.web.receive(f, now)
+            _ => []
+        }
+    }
+}
+
+pub fn status() -> Vec<(str, str)> needs { ns.Rt, std.sys.Clock } {
+    let now = now_ms()
+    read([]) { a =>
+        [
+            ("repliesEnabled", "${a.replies.enabled}"), ("repliesSent", "${a.replies.submitted}"),
+            ("repliesConfirmed", "${a.replies.confirmed}"),
+            ("dismissEnabled", "${a.dismissals.enabled}"), ("dismissSent", "${a.dismissals.submitted}"),
+            ("dismissConfirmed", "${a.dismissals.confirmed}"), ("adaptiveSuppressed", "${a.dismissals.hidden}"),
+            ("handoffEnabled", "${a.web.enabled}"), ("webpagesSent", "${a.web.submitted}"),
+            ("webpagesReceived", "${a.web.received}"), ("webpagePending", "${a.web.waiting(now)}"),
+        ]
+    }
+}
+
+// Notifications
+
+/// An `NSSet` of the three message categories. Union it with the others before registering.
+pub fn categories() -> ns.Obj needs { ns.Rt, Un } {
+    let reply = Un.make_input(Un.input_cls(), ns.text(REPLY), ns.text("Reply"), 1, ns.text("Send"), ns.text("Reply via Galaxy"))
+    let dismiss = Un.make_action(Un.action_cls(), ns.text(DISMISS), ns.text("Dismiss on Galaxy"), 1)
+    let replies = Un.one(Un.array_cls(), reply)
+    let all = Un.no_members(Un.set_cls())
+    Un.add(all, category(SYNCED_NOTICE, Un.one(Un.array_cls(), dismiss)))
+    Un.add(all, category(MESSAGE, replies))
+    Un.add(all, category(SYNCED_MESSAGE, Un.and(replies, dismiss)))
+    all
+}
+
+/// Option 1 reports the notification's own close button.
+priv fn category(id: str, actions: ns.Obj) -> ns.Obj needs { ns.Rt, Un } {
+    Un.make_category(Un.category_cls(), ns.text(id), actions, Un.no_items(Un.array_cls()), 1)
+}
+
+/// Adds the actions this notice allows to a `UNMutableNotificationContent`. Always call it before
+/// posting: it also revokes what an earlier notice with the same `id` allowed. Pass no
+/// `reply_token` unless the person sees the real message.
+pub fn decorate(content: ns.Obj, id: str, reply_token: Option<str>, dismiss_token: Option<str>) needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+    ns.pooled() {
+        let now = now_ms()
+        let body = ns.str_of(Un.body(content))
+        let nonces = (new_id(), new_id())
+        let reply = edit(false) { mut a => a.replies.offer(id, body, if nonces.0.is_empty() { .None } else { reply_token.clone() }, nonces.0, now) }
+        let dismiss = edit(false) { mut a => a.dismissals.offer(id, if nonces.1.is_empty() { .None } else { dismiss_token.clone() }, nonces.1, now) }
+        if !reply && !dismiss { return }
+        let info = Un.copy_of(Un.mutable_cls(), Un.info(content))
+        if reply { Un.put(info, ns.text(nonces.0), ns.text(REPLY_NONCE)) }
+        if dismiss { Un.put(info, ns.text(nonces.1), ns.text(DISMISS_NONCE)) }
+        Un.set_info(content, info)
+        Un.set_category(content, ns.text(if !dismiss { MESSAGE } else if reply { SYNCED_MESSAGE } else { SYNCED_NOTICE }))
+    }
+}
+
+/// The notice is gone or replaced, so its actions no longer apply.
+pub fn remove(id: str) needs { ns.Rt } {
+    edit(()) { mut a =>
+        a.replies.offers.remove(id)
+        a.dismissals.offers.remove(id)
+    }
+}
+
+/// Whether a `UNNotificationResponse` was a reply or a dismissal, handled here.
+pub fn respond(response: ns.Obj) -> bool needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+    ns.pooled() {
+        let request = Un.request(Un.notification(response))
+        let action = ns.str_of(Un.action(response))
+        let typed: Option<str> = if Un.is_kind(response, Un.typed_cls()) { .Some(ns.str_of(Un.typed(response))) } else { .None }
+        submit(action, request, typed)
+    }
+}
+
+/// `respond` for a `UNNotificationRequest`. Only a text response carries `typed`.
+priv fn submit(action: str, request: ns.Obj, typed: Option<str>) -> bool needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+    let content = Un.content(request)
+    let info = Un.info(content)
+    let now = now_ms()
+    let fresh = new_id()
+    if fresh.is_empty() { return false }
+    let press = Press {
+        category: ns.str_of(Un.category(content)), action: action.clone()
+        id: ns.str_of(Un.identifier(request)), nonce: nonce_in(info, DISMISS_NONCE)
+    }
+    let dismissal = edit(Submit.NotMine) { mut a => a.dismissals.submit(press, fresh, now) }
+    match dismissal {
+        .Ready { line, id: sent } => {
+            let ok = Un.app_send(std.bytes.of_str(line))
+            change() { mut a => a.dismissals.sent(sent, ok) }
+            return true
+        }
+        .Done { effects } => {
+            carry_out(move effects)
+            return true
+        }
+        .NotMine => {}
+    }
+    let .Some(text) = typed else { return false }
+    press.nonce = nonce_in(info, REPLY_NONCE)
+    let reply = edit(Submit.NotMine) { mut a => a.replies.submit(press, text, fresh, now) }
+    match reply {
+        .Ready { line, id: sent } => {
+            let ok = Un.app_send(std.bytes.of_str(line))
+            change() { mut a => a.replies.sent(sent, ok) }
+            true
+        }
+        .Done { effects } => {
+            carry_out(move effects)
+            true
+        }
+        .NotMine => false
+    }
+}
+
+priv fn nonce_in(info: ns.Obj, key: str) -> str needs { ns.Rt, Un } {
+    match Un.get(info, ns.text(key)) {
+        .Some(v) => if Un.is_kind(v, Un.string_cls()) { ns.str_of(v) } else { "" }
+        .None => ""
+    }
+}
+
+// Adaptive notifications
+
+priv fn prefs() -> Option<ns.Obj> needs { ns.Rt } { read(.None) { a => .Some(a.prefs) } }
+
+priv fn family_on(f: Family) -> bool needs { ns.Rt, Un } {
+    let .Some(p) = prefs() else { return true }
+    match Un.get(p, ns.text(f.key())) {
+        .Some(v) => !(Un.is_kind(v, Un.number_cls()) && Un.double(v) == 0.0)
+        .None => true
+    }
+}
+
+priv fn mail_app() -> Option<str> needs { ns.Rt, Un } {
+    let .Some(p) = prefs() else { return .None }
+    match Un.get_text(p, ns.text(MAIL_APP)) { .Some(s) => .Some(ns.str_of(s)), .None => .None }
+}
+
+/// Whether to hide a phone notice because its Mac app is in front. Only the frontmost bundle
+/// identifier is read, and only for a notice from a known app.
+pub fn suppress(line: [u8]) -> bool needs { ns.Rt, Un } {
+    ns.pooled() {
+        let .Some(f) = known_family(line) else { return false }
+        let active: Option<ns.Obj> = match Un.frontmost(Un.workspace(Un.workspace_cls())) { .Some(app) => Un.bundle_id(app), .None => .None }
+        hide_if_front(f, text_or(active, ""))
+    }
+}
+
+priv fn known_family(line: [u8]) -> Option<Family> needs { ns.Rt, Un } {
+    let .Some(j) = fields(line) else { return .None }
+    if j.kind != "notice" { return .None }
+    let .Some(f) = Family.of(j.text("family") ?? "") else { return .None }
+    if family_on(f) { .Some(f) } else { .None }
+}
+
+priv fn hide_if_front(f: Family, active: str) -> bool needs { ns.Rt, Un } {
+    if active.is_empty() || !f.in_front(active, mail_app()) { return false }
+    change() { mut a =>
+        a.dismissals.hidden += 1
+        [Effect.Changed]
+    }
+    true
+}
+
+/// Whether an app's `Info.plist` claims web links, which makes it a browser rather than a mail app.
+priv fn handles_web_links(info: Option<ns.Obj>) -> bool needs { ns.Rt, Un } {
+    let .Some(d) = info else { return false }
+    let .Some(types) = Un.get(d, ns.text("CFBundleURLTypes")) else { return false }
+    if !Un.is_kind(types, Un.array_cls()) { return false }
+    for i in 0..Un.count(types) {
+        let t = Un.at(types, i)
+        if !Un.is_kind(t, Un.dictionary_cls()) { continue }
+        let .Some(schemes) = Un.get(t, ns.text("CFBundleURLSchemes")) else { continue }
+        if !Un.is_kind(schemes, Un.array_cls()) { continue }
+        for k in 0..Un.count(schemes) {
+            let s = Un.at(schemes, k)
+            if !Un.is_kind(s, Un.string_cls()) { continue }
+            let scheme = ns.str_of(s).lower()
+            if scheme == "http" || scheme == "https" { return true }
+        }
+    }
+    false
+}
+
+// Menu
+
+pub fn adaptive_rows() -> Vec<state.Row> needs { ns.Rt, Un } {
+    ns.pooled() {
+        let on: [bool; 3] = [family_on(FAMILIES[0]), family_on(FAMILIES[1]), family_on(FAMILIES[2])]
+        [adaptive_menu(on, mail_app(), read("") { a => a.dismissals.feedback.clone() })]
+    }
+}
+
+pub fn handoff_rows() -> Vec<state.Row> needs { ns.Rt, std.sys.Clock } {
+    let now = now_ms()
+    read([]) { a => a.web.rows(now) }
+}
+
+/// The Web Handoff submenu. Call it when the submenu opens: it checks which browsers are running.
+pub fn handoff_menu() -> Vec<state.Row> needs { ns.Rt, Un, std.sys.Clock } {
+    ns.pooled() {
+        let running: [bool; 4] = [is_running(0), is_running(1), is_running(2), is_running(3)]
+        let now = now_ms()
+        read([]) { a => a.web.menu(running, now) }
+    }
+}
+
+priv fn is_running(i: u64) -> bool needs { ns.Rt, Un } { Un.count(Un.running(Un.running_cls(), ns.text(BROWSERS[i].0))) > 0 }
+
+pub fn act(id: u64) needs { ns.Rt, Un } {
+    ns.pooled() {
+        if id >= FAMILY && id < FAMILY + FAMILIES.len() {
+            let f = FAMILIES[id - FAMILY]
+            if prefs() is .Some(p) { Un.set_flag(p, !family_on(f), ns.text(f.key())) }
+            Un.app_changed()
+        } else if id == RESET_MAIL {
+            if prefs() is .Some(p) { Un.remove(p, ns.text(MAIL_APP)) }
+            Un.app_changed()
+        } else if id == CHOOSE_MAIL {
+            ask(.MailApp)
+        } else {
+            let click = read(Click.None) { a => a.web.resolve(id) }
+            match click {
+                .None => {}
+                .Enter => ask(.Enter)
+                .Browser { index } => ask(.Browser { index })
+                .Review { id: page } => ask(.Review { id: page })
+                .Discard { id: page } => change() { mut a => a.web.clear_page(page) }
+            }
+        }
+    }
+}
+
+/// Whether `id` was the notice for a waiting page. Reviews that page.
+pub fn handle_notification(id: str) -> bool needs { ns.Rt, Un } {
+    if !id.starts_with(WEB_NOTICE) { return false }
+    ask(.Review { id: id[WEB_NOTICE.len()..id.len()].clone() })
+    true
+}
+
+/// Asks whether to send an address, such as a link dropped on the menu bar icon.
+pub fn offer(url: str) needs { ns.Rt, Un } { ask(.Preview { raw: url.clone() }) }

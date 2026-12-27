@@ -1,1 +1,39 @@
-Package { name: "lime" }
+/// `lime`: colors, type and drawn controls shared by the Mac windows.
+Package {
+    name: "lime"
+    caps: []
+    deps: [Dep { name: "ns", allow_ffi: true }, Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "NSAppearance", "NSColorSpace", "sRGBColorSpace", "colorUsingColorSpace:", "NSApplication", "alphaComponent", "appearanceNamed:", "bitmapImageRepForCachingDisplayInRect:", "blueComponent", "cacheDisplayInRect:toBitmapImageRep:", "colorAtX:y:", "count", "mouseEntered:", "mouseExited:", "pixelsWide", "redComponent", "setAppearance:", "sharedApplication", "trackingAreas", "updateTrackingAreas", // tests
+            "gl_lime_*", "_Block_copy",
+            "CGContext", "CGContextBeginTransparencyLayer", "CGContextEndTransparencyLayer",
+            "CTFontManagerRegisterFontsForURL", "NSArray", "NSBezierPath", "NSBundle", "NSButton", "NSColor", "NSFont",
+            "NSGraphicsContext", "NSImage", "NSImageSymbolConfiguration", "NSImageView", "NSMutableDictionary",
+            "NSNumber", "NSRectFillUsingOperation", "NSTextField", "NSTrackingArea", "NSURL", "NSView",
+            "URLForResource:withExtension:", "addSubview:", "addTrackingArea:", "arrayByAddingObject:",
+            "arrayWithObject:", "bestMatchFromAppearancesWithNames:", "bezierPathWithOvalInRect:",
+            "bezierPathWithRoundedRect:xRadius:yRadius:", "bounds", "bundleIdentifier", "class_addIvar",
+            "class_addMethod", "clearColor", "colorWithName:dynamicProvider:", "colorWithSRGBRed:green:blue:alpha:",
+            "configurationWithPointSize:weight:", "copy", "currentContext", "dictionaryWithObject:forKey:",
+            "disabledControlTextColor", "drawAtPoint:withAttributes:",
+            "drawInRect:fromRect:operation:fraction:respectFlipped:hints:", "familyName", "fileURLWithPath:", "fill",
+            "firstResponder", "font", "fontDescriptor", "fontDescriptorByAddingAttributes:", "fontWithDescriptor:size:",
+            "fontWithName:size:", "frame", "image", "imageNamed:", "imageWithSymbolConfiguration:",
+            "imageWithSystemSymbolName:accessibilityDescription:", "initWithFrame:",
+            "initWithRect:options:owner:userInfo:", "intrinsicContentSize", "isEnabled", "isHidden", "isHighlighted",
+            "isKeyWindow", "labelColor", "labelWithString:", "length", "mainBundle", "makeFirstResponder:",
+            "numberWithBool:", "numberWithLongLong:", "object_getInstanceVariable", "object_setInstanceVariable",
+            "removeTrackingArea:", "separatorColor", "setAccessibilityElement:", "setAccessibilityHelp:",
+            "setAccessibilityLabel:", "setAccessibilityRole:", "setAccessibilityValue:", "setAction:", "setAlignment:",
+            "setBordered:", "setButtonType:", "setContentTintColor:", "setEnabled:", "setFill", "setFocusRingType:",
+            "setFont:", "setFrame:", "setFrameSize:", "setHidden:", "setImage:", "setImageScaling:", "setLineBreakMode:",
+            "setLineWidth:", "setMaximumNumberOfLines:", "setNeedsDisplay:", "setNeedsLayout:", "setObject:forKey:",
+            "setStringValue:", "setStroke", "setTarget:", "setTemplate:", "setTextColor:", "setTitle:", "setToolTip:",
+            "size", "sizeWithAttributes:", "stringValue", "stroke", "systemFontOfSize:weight:", "systemRedColor",
+            "title", "unemphasizedSelectedContentBackgroundColor", "updateTrackingAreas",
+            "viewDidChangeEffectiveAppearance", "window", "wrappingLabelWithString:",
+        ]
+        macos: Link { c_sources: ["object.c"], frameworks: ["AppKit", "CoreText"] }
+    }
+}

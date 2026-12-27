@@ -1,1 +1,61 @@
-Package { name: "history" }
+/// `history`: Smart Clipboard, the opt-in list of recent copies.
+Package {
+    name: "history"
+    caps: []
+    test_caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "lime", allow_ffi: true }
+        Dep { name: "state" }
+        Dep { name: "wire" }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "gl_history_*", "gl_app_event", "gl_app_changed", "_Block_copy",
+            "CC_SHA256", "CFRelease", "CGImageDestinationAddImage", "CGImageDestinationCreateWithData",
+            "CGImageDestinationFinalize", "CGImageGetBytesPerRow", "CGImageGetHeight", "CGImageGetWidth",
+            "CGImageSourceCopyPropertiesAtIndex", "CGImageSourceCreateThumbnailAtIndex", "CGImageSourceCreateWithData",
+            "CGImageSourceGetCount", "CGImageSourceGetStatus", "CGImageSourceGetType", "GetApplicationEventTarget",
+            "GetEventParameter", "InstallEventHandler", "NSAlert", "NSApplication", "NSBeep", "NSDate",
+            "NSDateFormatter", "NSIndexSet", "NSMutableData", "NSPanel", "NSPasteboard", "NSPasteboardItem",
+            "NSScrollView", "NSSearchField", "NSTableCellView", "NSTableColumn", "NSTableView", "NSUserDefaults",
+            "NSWorkspace", "RegisterEventHotKey", "RemoveEventHandler", "UnregisterEventHotKey",
+            "activateIgnoringOtherApps:", "activateWithOptions:", "addButtonWithTitle:",
+            "addObserver:selector:name:object:", "addTableColumn:", "boolForKey:", "bottomAnchor", "bytes", "center",
+            "centerXAnchor", "centerYAnchor", "changeCount", "class_addMethod", "clearContents", "close",
+            "constraintEqualToAnchor:constant:", "constraintEqualToConstant:", "count", "dataForType:", "date",
+            "dateWithTimeIntervalSince1970:", "dispatch_async_f", "dispatch_queue_create", "frontmostApplication",
+            "generalPasteboard", "getpid", "heightAnchor", "indexSetWithIndex:", "initWithCGImage:size:",
+            "initWithContentRect:styleMask:backing:defer:", "initWithIdentifier:", "isVisible", "layer",
+            "leadingAnchor", "length", "localizedCaseInsensitiveContainsString:",
+            "localizedStringFromDate:dateStyle:timeStyle:", "longLongValue", "makeKeyAndOrderFront:", "name",
+            "notificationCenter", "objectAtIndex:", "objectForKey:", "pasteboardItems", "processIdentifier",
+            "reloadData", "removeObserver:", "runModal", "scrollRowToVisible:",
+            "selectRowIndexes:byExtendingSelection:", "selectedRow", "setActive:", "setAutohidesScrollers:",
+            "setBackgroundColor:", "setBezeled:", "setBool:forKey:", "setCollectionBehavior:",
+            "setColumnAutoresizingStyle:", "setContentCompressionResistancePriority:forOrientation:",
+            "setContentView:", "setControlSize:", "setCornerRadius:", "setData:forType:", "setDataSource:",
+            "setDelegate:", "setDocumentView:", "setDoubleAction:", "setDrawsBackground:", "setHasVerticalScroller:",
+            "setHeaderView:", "setInformativeText:", "setIntercellSpacing:", "setKeyEquivalent:", "setLevel:",
+            "setMasksToBounds:", "setMaximumRecents:", "setMessageText:", "setPlaceholderString:",
+            "setRecentsAutosaveName:", "setReleasedWhenClosed:", "setRestorable:", "setRowHeight:",
+            "setSelectionHighlightStyle:", "setSharingType:", "setString:forType:", "setStyle:",
+            "setSymbolConfiguration:", "setTitle:", "setTitleVisibility:", "setTitlebarAppearsTransparent:",
+            "setTranslatesAutoresizingMaskIntoConstraints:", "setWantsLayer:", "sharedApplication", "sharedWorkspace",
+            "standardUserDefaults", "stringForType:", "timeIntervalSince1970", "topAnchor", "trailingAnchor", "types",
+            "widthAnchor", "writeObjects:",
+            "CGColorSpaceCreateDeviceRGB", "CGDataProviderCreateWithCFData", "CGImageCreate", "CreateEvent", // tests
+            "NSAppearance", "NSBitmapImageRep", "NSNotification", "NSRunLoop", "ReleaseEvent", // tests
+            "SendEventToEventTarget", "SetEventParameter", "TIFFRepresentation", "appearanceNamed:", // tests
+            "bitmapImageRepForCachingDisplayInRect:", "cacheDisplayInRect:toBitmapImageRep:", "contentView", // tests
+            "control:textView:doCommandBySelector:", "controlTextDidChange:", "dateWithTimeIntervalSinceNow:", // tests
+            "dictionary", "initWithCGImage:", "initWithPasteboard:", "initWithSuiteName:", "isRestorable", // tests
+            "layoutSubtreeIfNeeded", "mainRunLoop", "notificationWithName:object:", "numberOfRows", // tests
+            "pasteboardWithUniqueName", "performClick:", "releaseGlobally", "representationUsingType:properties:", // tests
+            "runUntilDate:", "sessionChanged:", "setActivationPolicy:", "setAppearance:", "sharingType", // tests
+            "sizeLastColumnToFit", "viewAtColumn:row:makeIfNecessary:", "writeToFile:atomically:", // tests
+        ]
+        macos: Link { frameworks: ["AppKit", "Carbon", "ImageIO", "CoreGraphics"] }
+    }
+}

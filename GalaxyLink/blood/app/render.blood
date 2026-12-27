@@ -1,9 +1,6 @@
 /// Draws `state.Row`s as an `NSMenu`. Clicks carry the row's action ID in the item's tag.
 namespace app
 
-@derive(Copy)
-@repr(C) struct Rect { x: f64, y: f64, w: f64, h: f64 }
-
 priv const FLEXIBLE_WIDTH: u64 = 2
 priv const MOMENTARY: u64 = 2
 priv const SEPARATED: i64 = 8
@@ -43,15 +40,15 @@ priv fn menu_item(r: state.Row, target: ns.Obj) -> ns.Obj needs { Kit, ns.Rt } {
 priv fn submenu(r: state.Row, target: ns.Obj) -> ns.Obj needs { Kit, ns.Rt } {
     let sub = Kit.autorelease(Kit.init_title(ns.Rt.alloc(Kit.menu_cls()), ns.text(r.title)))
     Kit.set_autoenables(sub, false)
-    // The phone picker asks Bluetooth for its rows, so it fills itself when it opens.
-    if r.action == calls.PICKER { Kit.set_delegate(sub, .Some(target)) } else { fill(sub, r.children, target) }
+    // These two ask Bluetooth or the running browsers for their rows, so they fill when they open.
+    if r.action == calls.PICKER || r.action == notices.HANDOFF_MENU { Kit.set_delegate(sub, .Some(target)) } else { fill(sub, r.children, target) }
     sub
 }
 
 priv fn segments(rows: Vec<state.Row>, target: ns.Obj) -> ns.Obj needs { Kit, ns.Rt } {
-    let box = Kit.autorelease(Kit.init_frame(ns.Rt.alloc(Kit.view_cls()), Rect { x: 0.0, y: 0.0, w: 225.0, h: 36.0 }))
+    let box = Kit.autorelease(Kit.init_frame(ns.Rt.alloc(Kit.view_cls()), ns.Rect { x: 0.0, y: 0.0, w: 225.0, h: 36.0 }))
     Kit.set_autoresizing(box, FLEXIBLE_WIDTH)
-    let bar = Kit.autorelease(Kit.init_frame(ns.Rt.alloc(Kit.segmented_cls()), Rect { x: 15.0, y: 4.0, w: 195.0, h: 28.0 }))
+    let bar = Kit.autorelease(Kit.init_frame(ns.Rt.alloc(Kit.segmented_cls()), ns.Rect { x: 15.0, y: 4.0, w: 195.0, h: 28.0 }))
     Kit.set_autoresizing(bar, FLEXIBLE_WIDTH)
     Kit.set_tracking(bar, MOMENTARY)
     Kit.set_style(bar, SEPARATED)

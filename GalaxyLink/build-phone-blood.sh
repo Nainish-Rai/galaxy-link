@@ -37,12 +37,13 @@ else
   fi
 fi
 
-mkdir -p "$work"/{res/raw,gen,classes,lib/arm64-v8a}
+mkdir -p "$work"/{res/raw,gen,classes,assets,lib/arm64-v8a}
+cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt "$work/assets/"
 cp "$config/mac.der" "$work/res/raw/mac.der"
 printf 'package local.galaxylink; final class BuildSeed { static final String HOST="%s"; }\n' "$host" > "$work/gen/BuildSeed.java"
 aapt2 compile --dir android/res -o "$work/base.zip"
 aapt2 compile --dir "$work/res" -o "$work/device.zip"
-aapt2 link -I "$jar" --manifest android/AndroidManifest.xml --java "$work/gen" -o "$work/app.apk" "$work/base.zip" "$work/device.zip"
+aapt2 link -A "$work/assets" -I "$jar" --manifest android/AndroidManifest.xml --java "$work/gen" -o "$work/app.apk" "$work/base.zip" "$work/device.zip"
 javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar" -d "$work/classes" $(find blood/phone/java -name '*.java') "$work/gen/BuildSeed.java" "$work/gen/local/galaxylink/R.java"
 
 (cd blood && blood build phone --emit cdylib --target android-arm64 --opt z --lto full -o "$work/lib/arm64-v8a/libgalaxy.so")

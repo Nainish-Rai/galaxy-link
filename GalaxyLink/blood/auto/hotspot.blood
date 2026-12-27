@@ -1,0 +1,157 @@
+/// Asking the phone for its hotspot, and offering to when Wi-Fi drops. The phone's owner always
+/// turns the hotspot on; the Mac only asks.
+namespace auto
+
+/// A brief Wi-Fi outage should not start a request. Wait for another authenticated connection and
+/// offer once, after a grace period.
+@derive(Copy)
+struct Offer { priv wifi: Option<bool> = .None, priv lost: Option<f64> = .None }
+
+fn Offer.observe(mut o: Offer, wifi: bool, now: f64) {
+    if wifi { o.lost = .None } else if o.wifi == .Some(true) { o.lost = .Some(now) }
+    o.wifi = .Some(wifi)
+}
+
+fn Offer.take(mut o: Offer, connected: bool, now: f64) -> bool {
+    let .Some(lost) = o.lost else { return false }
+    if now - lost < 8.0 { return false }
+    if now - lost > 120.0 {
+        o.lost = .None
+        return false
+    }
+    if !connected { return false }
+    o.lost = .None
+    true
+}
+
+@derive(Eq, Show)
+enum HotspotEffect {
+    Changed,
+    /// Call `expire(token)` after `ms`.
+    After { ms: u64, token: u64 },
+    /// Show the offer, and call `withdraw(id)` after 90 seconds.
+    Offer { id: str },
+    Withdraw { id: str },
+}
+
+struct Hotspot {
+    offer: Offer = Offer {}
+    enabled: bool = false
+    /// Alerts are allowed. Set it with `allow`.
+    alerts: bool = false
+    /// The local preference to offer at all.
+    offers: bool = true
+    feedback: str = ""
+    priv notice: Option<str> = .None
+    priv request: Option<str> = .None
+    priv acknowledged: bool = false
+    /// Names the current feedback timer.
+    priv timer: u64 = 0
+}
+
+fn Hotspot.waiting(h: Hotspot) -> bool { h.request.is_some() }
+
+/// Takes back the offer on screen, if any.
+fn Hotspot.withdraw(mut h: Hotspot) -> Vec<HotspotEffect> {
+    match std.mem.replace<Option<str>>(mut h.notice, .None) { .Some(id) => [.Withdraw { id }], .None => [] }
+}
+
+fn Hotspot.withdraw_if(mut h: Hotspot, id: str) -> Vec<HotspotEffect> {
+    if h.is_offer(id) { h.withdraw() } else { [] }
+}
+
+fn Hotspot.is_offer(h: Hotspot, id: str) -> bool { if h.notice is .Some(n) { n == id } else { false } }
+
+fn Hotspot.wifi(mut h: Hotspot, up: bool, now: f64) -> Vec<HotspotEffect> {
+    h.offer.observe(up, now)
+    if up { h.withdraw() } else { [] }
+}
+
+/// Offers if Wi-Fi has been gone long enough. `id` is fresh and names the notification.
+fn Hotspot.consider(mut h: Hotspot, now: f64, id: str) -> Vec<HotspotEffect> {
+    if !h.offers || !h.alerts || h.waiting() || !h.offer.take(h.enabled, now) { return [] }
+    h.notice = .Some(id.clone())
+    [.Offer { id: id.clone() }]
+}
+
+fn Hotspot.allow(mut h: Hotspot, on: bool) -> Vec<HotspotEffect> {
+    h.alerts = on
+    if on { [] } else { h.withdraw() }
+}
+
+fn Hotspot.clear(mut h: Hotspot) -> Vec<HotspotEffect> {
+    h.enabled = false
+    h.timer += 1
+    h.request = .None
+    h.feedback = ""
+    h.withdraw()
+}
+
+fn Hotspot.can_request(h: Hotspot) -> bool { h.enabled && !h.waiting() }
+
+fn request_frame(id: str, now_ms: i64) -> str { "{\"at\":$now_ms,\"id\":\"$id\",\"kind\":\"hotspot\"}" }
+
+/// Records whether the request `id` was handed to the link.
+fn Hotspot.requested(mut h: Hotspot, id: str, sent: bool) -> Vec<HotspotEffect> {
+    if !sent { return h.show("Request failed. Check the connection.", 12_000) }
+    h.request = .Some(id.clone())
+    h.acknowledged = false
+    h.show("Requesting hotspot…", 22_000)
+}
+
+priv fn Hotspot.show(mut h: Hotspot, text: str, ms: u64) -> Vec<HotspotEffect> {
+    h.feedback = text.clone()
+    h.timer += 1
+    [.Changed, .After { ms, token: h.timer }]
+}
+
+/// The phone's answer. Only the current request's own result counts.
+fn Hotspot.receive(mut h: Hotspot, line: [u8]) -> Vec<HotspotEffect> {
+    let .Some(want) = h.request.clone() else { return [] }
+    if !h.enabled { return [] }
+    let c = std.json.Cursor.new(line)
+    if (json_text(c, "kind") ?? "") != "hotspotResult" || (json_text(c, "id") ?? "") != want { return [] }
+    match json_text(c, "reason") ?? "" {
+        "waiting" => {
+            if h.acknowledged { return [] }
+            h.acknowledged = true
+            h.show("Open the request on your Galaxy", 90_000)
+        }
+        "opened" => {
+            h.request = .None
+            h.show("Turn on Mobile Hotspot, then join it in Wi-Fi", 35_000)
+        }
+        "busy" => {
+            h.request = .None
+            h.show("Check the existing request on your Galaxy", 12_000)
+        }
+        "denied" | "expired" | "failed" | "unavailable" => {
+            h.request = .None
+            h.show("Check Mobile Hotspot on your Galaxy", 12_000)
+        }
+        _ => []
+    }
+}
+
+fn Hotspot.expire(mut h: Hotspot, token: u64) -> Vec<HotspotEffect> {
+    if token != h.timer { return [] }
+    let unanswered = h.waiting() && !h.acknowledged
+    h.request = .None
+    if unanswered { return h.show("No confirmation. Check your Galaxy.", 12_000) }
+    h.feedback = ""
+    [.Changed]
+}
+
+priv fn json_text(c: std.json.Cursor, key: str) -> Option<str> {
+    try { .Some(c.field(key)?.as_str()?) } catch { std.json.Bad { .. } => .None }
+}
+
+fn Hotspot.rows(h: Hotspot) -> Vec<state.Row> {
+    let hint = if !h.feedback.is_empty() { h.feedback.clone() }
+        else if !h.enabled { "Connect and enable hotspot requests on Galaxy" }
+        else { "" }
+    [
+        state.Row { title: "Request Galaxy Hotspot", subtitle: hint, symbol: "personalhotspot", action: HOTSPOT_REQUEST, enabled: h.can_request() },
+        state.toggle("Offer Hotspot When Wi-Fi Drops", HOTSPOT_OFFERS, h.offers),
+    ]
+}

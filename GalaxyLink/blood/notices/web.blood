@@ -1,0 +1,227 @@
+/// Continuing one webpage on the other device. The latest accepted page stays in memory for five
+/// minutes. The phone learns that it is ready for review, never that it was opened.
+namespace notices
+
+priv const PAGE_LIFE: u64 = 300_000
+priv const WEB_NOTICE: str = "local.galaxylink.web."
+
+struct Page { id: str, address: Address, until: u64 }
+
+struct Web {
+    enabled: bool = false
+    incoming: Option<Page> = .None
+    outgoing: Option<str> = .None
+    /// Request IDs already seen, with the time each may be forgotten.
+    recent: Vec<(str, u64)> = []
+    feedback: str = ""
+    /// Name the current page, request and feedback in timers and menu rows.
+    page: u64 = 0
+    request: u64 = 0
+    note: u64 = 0
+    submitted: u64 = 0
+    received: u64 = 0
+    /// The notice on screen for the waiting page.
+    notified: Option<str> = .None
+    notify: bool = false
+}
+
+priv fn Web.unnotify(mut w: Web) -> Vec<Effect> {
+    match std.mem.replace(mut w.notified, .None) { .Some(id) => [Effect.Hide { id }], .None => [] }
+}
+
+fn Web.show_notices(mut w: Web, on: bool) -> Vec<Effect> {
+    w.notify = on
+    if on { [] } else { w.unnotify() }
+}
+
+/// The session ended. A page already acknowledged stays for review.
+fn Web.suspend(mut w: Web) {
+    w.enabled = false
+    w.outgoing = .None
+    w.feedback = ""
+}
+
+fn Web.configure(mut w: Web, on: bool) -> Vec<Effect> {
+    if w.enabled == on && (on || w.incoming.is_none()) { return [] }
+    w.enabled = on
+    let out: Vec<Effect> = []
+    if !on {
+        w.incoming = .None
+        w.outgoing = .None
+        w.feedback = ""
+        out = w.unnotify()
+    }
+    out.push(.Changed)
+    out
+}
+
+fn Web.waiting(w: Web, now: u64) -> bool { match w.incoming { .Some(p) => p.until > now, .None => false } }
+
+/// Forgets the page named `id`.
+fn Web.clear_page(mut w: Web, id: str) -> Vec<Effect> {
+    let mine = match w.incoming { .Some(p) => p.id == id, .None => false }
+    if !mine { return [] }
+    w.incoming = .None
+    let out = w.unnotify()
+    out.push(.Changed)
+    out
+}
+
+fn Web.expire(mut w: Web, now: u64) -> Vec<Effect> {
+    let old: Option<str> = match w.incoming { .Some(p) => if p.until <= now { .Some(p.id.clone()) } else { .None }, .None => .None }
+    match old { .Some(id) => w.clear_page(id), .None => [] }
+}
+
+priv fn Web.report(mut w: Web, text: str) -> Vec<Effect> {
+    w.feedback = text.clone()
+    w.note += 1
+    [Effect.Changed, Effect.After { ms: 15_000, timer: .Feedback, token: w.note }]
+}
+
+fn Web.receive(mut w: Web, f: Fields, now: u64) -> Vec<Effect> {
+    let .Some(id) = f.text("id") else { return [] }
+    if !is_token(id) { return [] }
+    match f.kind {
+        "handoffResult" => {
+            let mine = match w.outgoing { .Some(o) => o == id, .None => false }
+            let .Some(ok) = f.flag("ok") else { return [] }
+            if !mine || f.count != 3 { return [] }
+            w.outgoing = .None
+            if ok { w.submitted += 1 }
+            w.report(if ok { "Webpage ready on Galaxy" } else { "Check Handoff or dismiss the previous page on your Galaxy" })
+        }
+        "handoff" => {
+            let out = w.expire(now)
+            let ok = w.accept(f, id, now, mut out)
+            out.push(.Send { line: "{\"kind\":\"handoffResult\",\"id\":\"$id\",\"ok\":$ok}" })
+            out
+        }
+        _ => []
+    }
+}
+
+priv fn Web.accept(mut w: Web, f: Fields, id: str, now: u64, mut out: Vec<Effect>) -> bool {
+    w.recent.retain { r => r.1 > now }
+    if !w.enabled || f.count != 4 { return false }
+    let .Some(raw) = f.text("url") else { return false }
+    let at = f.at ?? -1
+    let ms = now.to_i64()
+    if at < ms - 30_000 || at > ms + 5_000 { return false }
+    let .Some(address) = Address.parse(raw) else { return false }
+    for r in w.recent { if r.0 == id { return false } }
+    if w.recent.len() >= 128 { return false }
+    w.recent.push((id.clone(), now + 36_000))
+    if w.incoming.is_some() { return false }
+    w.page += 1
+    w.incoming = .Some(Page { id: id.clone(), address, until: now + PAGE_LIFE })
+    w.received += 1
+    if w.notify {
+        w.notified = .Some("$WEB_NOTICE$id")
+        out.push(.Show { id: "$WEB_NOTICE$id" })
+    }
+    out.push(.Changed)
+    out.push(.After { ms: PAGE_LIFE, timer: .Page, token: w.page })
+    true
+}
+
+fn Web.page_timer(mut w: Web, token: u64) -> Vec<Effect> {
+    if token != w.page { return [] }
+    let id: Option<str> = match w.incoming { .Some(p) => .Some(p.id.clone()), .None => .None }
+    match id { .Some(i) => w.clear_page(i), .None => [] }
+}
+
+fn Web.can_send(w: Web) -> bool { w.enabled && w.outgoing.is_none() }
+
+/// The frame for an address the person approved. Send it, then call `sent`.
+fn Web.submit(w: Web, a: Address, id: str, now: u64) -> Option<str> {
+    if !w.can_send() { return .None }
+    .Some("{\"kind\":\"handoff\",\"id\":\"$id\",\"url\":${quoted(a.url)},\"at\":$now}")
+}
+
+fn Web.sent(mut w: Web, id: str) -> Vec<Effect> {
+    w.outgoing = .Some(id.clone())
+    w.feedback = ""
+    w.request += 1
+    [Effect.Changed, Effect.After { ms: 15_000, timer: .Outgoing, token: w.request }]
+}
+
+fn Web.request_timer(mut w: Web, token: u64) -> Vec<Effect> {
+    if token != w.request || w.outgoing.is_none() { return [] }
+    w.outgoing = .None
+    w.report("No confirmation. Check your Galaxy.")
+}
+
+fn Web.feedback_timer(mut w: Web, token: u64) -> Vec<Effect> {
+    if token != w.note { return [] }
+    w.feedback = ""
+    [Effect.Changed]
+}
+
+// Menu
+
+pub const FAMILY: u64 = 500
+pub const CHOOSE_MAIL: u64 = 503
+pub const RESET_MAIL: u64 = 504
+/// The Web Handoff submenu, which arrives empty. Fill it from `handoff_menu` when it opens.
+pub const HANDOFF_MENU: u64 = 510
+priv const ENTER: u64 = 511
+priv const BROWSER: u64 = 512
+/// Review and dismiss rows add the page's number modulo `PAGES`, so an old menu cannot act on a new page.
+priv const REVIEW: u64 = 520
+priv const DISCARD: u64 = 560
+priv const PAGES: u64 = 40
+
+/// Fixed AppleScript targets. Never interpolate user input or page data.
+const BROWSERS: [(str, str); 4] = [
+    ("com.apple.Safari", "Safari"), ("com.google.Chrome", "Chrome"),
+    ("com.brave.Browser", "Brave"), ("com.microsoft.edgemac", "Microsoft Edge"),
+]
+
+fn browser_script(bundle: str) -> str {
+    let tab = if bundle == "com.apple.Safari" { "current tab of front window" } else { "active tab of front window" }
+    "with timeout of 8 seconds\ntell application id \"$bundle\" to get URL of $tab\nend timeout"
+}
+
+/// The rows Handoff adds to the main menu.
+fn Web.rows(w: Web, now: u64) -> Vec<state.Row> {
+    let out: Vec<state.Row> = []
+    if w.waiting(now) { out.push(state.item("Continue from Galaxy…", REVIEW + w.page % PAGES)) }
+    if !w.enabled { return out }
+    out.push(state.Row { title: "Web Handoff", symbol: "safari", action: HANDOFF_MENU, enabled: true, kind: .Submenu })
+    if w.outgoing.is_some() { out.push(state.info("Sending webpage…")) } else if !w.feedback.is_empty() { out.push(state.info(w.feedback)) }
+    out
+}
+
+/// The Web Handoff submenu. `running` follows `BROWSERS`.
+fn Web.menu(w: Web, running: [bool], now: u64) -> Vec<state.Row> {
+    if !w.enabled { return [state.info("Handoff unavailable")] }
+    let out: Vec<state.Row> = []
+    if w.outgoing.is_none() {
+        for i in 0..BROWSERS.len() { if running[i] { out.push(state.item("Send Current ${BROWSERS[i].1} Tab…", BROWSER + i)) } }
+        out.push(state.item("Enter Web Address…", ENTER))
+    } else {
+        out.push(state.info("Waiting for Galaxy…"))
+    }
+    if w.waiting(now) {
+        out.push(state.separator())
+        out.push(state.item("Review Webpage…", REVIEW + w.page % PAGES))
+        out.push(state.item("Dismiss Webpage", DISCARD + w.page % PAGES))
+    }
+    out
+}
+
+@derive(Eq, Show)
+enum Click { None, Enter, Browser { index: u64 }, Review { id: str }, Discard { id: str } }
+
+/// What a row meant when it was drawn. `Review` has no ID once its page is gone.
+fn Web.resolve(w: Web, action: u64) -> Click {
+    if action == ENTER { return .Enter }
+    if action >= BROWSER && action < BROWSER + BROWSERS.len() { return .Browser { index: action - BROWSER } }
+    let current: Option<str> = match w.incoming { .Some(p) => .Some(p.id.clone()), .None => .None }
+    if action >= REVIEW && action < REVIEW + PAGES {
+        // An expired page still answers the click, with an explanation.
+        return .Review { id: if action == REVIEW + w.page % PAGES { current ?? "" } else { "" } }
+    }
+    if action == DISCARD + w.page % PAGES { if current is .Some(id) { return .Discard { id } } }
+    .None
+}

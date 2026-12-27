@@ -1,0 +1,243 @@
+/// Operations 200 and up: file drop, Handoff, photo requests, webcam and the home screen.
+/// `CoreShare.java` has the same numbers.
+namespace phone
+
+/// What sharing remembers between calls. Java serializes access.
+pub struct Share {
+    priv drop: Drop = Drop {}
+    priv handoff: Handoff = Handoff {}
+    priv photos: Photos = Photos {}
+    priv webcam: Webcam = Webcam {}
+}
+
+priv fn way_code(w: Way) -> i64 { if w == .Up { 1 } else { 2 } }
+
+priv fn read_home(mut a: Args) -> HomeFacts fails { std.Malformed } {
+    HomeFacts {
+        route: a.text()?, offline: a.text()?, radio: a.text()?, cellular: a.text()?, transfer: a.text()?, result: a.text()?,
+        received: a.int()?, delivered: a.int()?,
+        nearby: a.flag()?, continuity: a.flag()?, ringing: a.flag()?, busy: a.flag()?, file: a.flag()?, document: a.flag()?,
+        photo: a.flag()?, webcam: a.flag()?, hotspot: a.flag()?, page: a.flag()?, listening: a.flag()?, detecting: a.flag()?,
+        nearby_allowed: a.flag()?, notices_allowed: a.flag()?,
+        bond: match a.int()? { 1 => .None, 2 => .Bonding, 3 => .Bonded, _ => .Hidden },
+        sync: a.flag()?, drop: a.flag()?, handoff: a.flag()?, clip: a.flag()?, alerts: a.flag()?, preview: a.flag()?,
+        calls: a.flag()?, bluetooth: a.flag()?, find: a.flag()?, webcams: a.flag()?, hotspots: a.flag()?,
+    }
+}
+
+/// Runs operation `op`, which is 200 or more. An unknown one answers nothing, which Java reads as "no".
+pub fn run_share(mut s: Share, op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
+    match op {
+        200 => {
+            let files = a.flag()?
+            let documents = a.flag()?
+            match s.drop.receive(a.bytes()?, files, documents) {
+                .Ignore => r.int(0)
+                .Start { id, name, size, document } => { r.int(1); r.text(id); r.text(name); r.int(size); r.flag(document) }
+                .Refuse { id, reason } => { r.int(2); r.bytes(drop_cancel(id, reason).view_of()) }
+                .Deliver { way } => { r.int(3); r.int(way_code(way)) }
+                .Stop { way, reason, tell } => { r.int(4); r.int(way_code(way)); r.text(reason); r.flag(tell) }
+                .Canceled { id, reason } => { r.int(5); r.text(id); r.text(reason) }
+            }
+        }
+        201 => r.flag(s.drop.reserve(a.text()?))
+        202 => {
+            let id = a.text()?
+            let name = a.text()?
+            let size = a.int()?
+            let document = a.flag()?
+            r.bytes(s.drop.send(id, name, size, document, a.flag()?).view_of())
+        }
+        203 => {
+            let id = a.text()?
+            let (frame, wait) = s.drop.chunk(id, a.bytes()?)
+            r.bytes(frame.view_of())
+            r.flag(wait)
+        }
+        204 => {
+            let id = a.text()?
+            match s.drop.acked(id, a.bytes()?) { .Some(more) => { r.flag(true); r.flag(more) }, .None => r.flag(false) }
+        }
+        205 => {
+            let id = a.text()?
+            r.bytes(s.drop.finish(id, a.bytes()?).view_of())
+        }
+        206 => {
+            let id = a.text()?
+            r.bytes(s.drop.ready(id, a.flag()?).view_of())
+        }
+        207 => {
+            let id = a.text()?
+            if s.drop.data(id, a.bytes()?) is .Some(d) { r.bytes(d.0); r.bytes(d.1.view_of()) }
+        }
+        208 => {
+            let id = a.text()?
+            let line = a.bytes()?
+            r.flag(s.drop.verified(id, line, a.bytes()?))
+        }
+        209 => r.bytes(s.drop.saved(a.text()?).view_of())
+        210 => s.drop.close(a.text()?)
+        211 => {
+            let id = a.text()?
+            r.bytes(drop_cancel(id, a.text()?).view_of())
+        }
+        212 => r.text(s.drop.status())
+        213 => r.text(drop_failure(a.text()?))
+        214 => r.flag(valid_name(a.text()?))
+        215 => {
+            let name = a.text()?
+            r.text(view_type(name, a.bytes()?))
+        }
+        216 => r.flag(is_id(a.text()?))
+        220 => {
+            let found = if a.flag()? { shared_page(a.text()?) } else { page_of(a.text()?) }
+            if found is .Some(p) { r.text(p.url); r.text(p.origin) }
+        }
+        221 => {
+            let available = a.flag()?
+            let now = a.int()?
+            let elapsed = a.int()?
+            match s.handoff.receive(a.bytes()?, available, now, elapsed.to_u64()) {
+                .Ignore => r.int(0)
+                .Answered { ok } => { r.int(1); r.flag(ok) }
+                .Offered { id, accepted, reply } => { r.int(2); r.flag(accepted); r.text(id); r.bytes(reply.view_of()) }
+            }
+        }
+        222 => r.text(s.handoff.pending(a.int()?.to_u64()))
+        223 => {
+            let id = a.text()?
+            if s.handoff.page_for(id, a.int()?.to_u64()) is .Some(p) { r.text(p.url); r.text(p.origin) }
+        }
+        224 => s.handoff.clear()
+        225 => {
+            let id = a.text()?
+            let url = a.text()?
+            r.bytes(s.handoff.send(id, url, a.int()?).view_of())
+        }
+        226 => s.handoff.sent(a.text()?)
+        227 => r.flag(s.handoff.give_up(a.text()?))
+        228 => r.flag(s.handoff.waiting())
+        240 => {
+            let gate = PhotoGate { session: a.int()?, enabled: a.flag()?, busy: a.flag()?, unlocked: a.flag()?, access: a.flag()? }
+            let now = a.int()?
+            let elapsed = a.int()?
+            match s.photos.receive(a.bytes()?, gate, now, elapsed.to_u64()) {
+                .Ignore => r.int(0)
+                .Refuse { id, reason } => { r.int(1); r.bytes(photo_result(id, reason).view_of()) }
+                .Review { id, action } => { r.int(2); r.text(id); r.text(action) }
+                .Download { id, token } => { r.int(3); r.text(id); r.text(token) }
+            }
+        }
+        241 => {
+            let session = a.int()?
+            s.photos.expire(session, a.int()?.to_u64())
+            r.int(s.photos.album.len().to_i64())
+        }
+        242 => {
+            let session = a.int()?
+            let elapsed = a.int()?
+            let tokens: Vec<str> = []
+            for _ in 0..a.int()? { tokens.push(a.text()?) }
+            s.photos.publish(session, elapsed.to_u64(), tokens)
+        }
+        243 => s.photos.clear()
+        244 => {
+            let id = a.text()?
+            r.bytes(photo_result(id, a.text()?).view_of())
+        }
+        245 => {
+            let id = a.text()?
+            let token = a.text()?
+            r.bytes(photo_thumb(id, token, a.bytes()?).view_of())
+        }
+        246 => r.text(photo_extension(a.text()?))
+        260 => {
+            let gate = CamGate { ours: a.flag()?, route: a.flag()?, enabled: a.flag()? }
+            let now = a.int()?
+            let elapsed = a.int()?
+            let got = s.webcam.receive(a.bytes()?, gate, now, elapsed.to_u64())
+            r.text(got.ended)
+            match got.step {
+                .None => r.int(0)
+                .Report { id, state } => { r.int(1); r.bytes(webcam_state(id, state).view_of()) }
+                .Ask { id } => { r.int(2); r.bytes(webcam_state(id, "waiting").view_of()); r.text(id) }
+            }
+        }
+        261 => {
+            let id = a.text()?
+            s.webcam.started(id, a.int()?.to_u64())
+        }
+        262 => {
+            let ours = a.flag()?
+            r.text(s.webcam.pending(ours, a.int()?.to_u64()))
+        }
+        263 => {
+            let id = a.text()?
+            let ours = a.flag()?
+            r.flag(s.webcam.attach(id, ours, a.int()?.to_u64()))
+        }
+        264 => {
+            let ours = a.flag()?
+            let present = a.flag()?
+            let id = s.webcam.approve(ours, present, a.int()?.to_u64())
+            r.bytes(if id.is_empty() { std.bytes.Bytes.new() } else { webcam_state(id, "live") }.view_of())
+        }
+        265 => r.flag(s.webcam.ready())
+        266 => {
+            let ours = a.flag()?
+            let present = a.flag()?
+            let size = a.int()?
+            r.int(s.webcam.publish(ours, present, size, a.int()?.to_u64()))
+        }
+        267 => {
+            let id = a.text()?
+            let seq = a.int()?
+            r.bytes(webcam_frame(id, seq, a.bytes()?).view_of())
+        }
+        268 => {
+            let ours = a.flag()?
+            let present = a.flag()?
+            r.text(s.webcam.check(ours, present, a.int()?.to_u64()))
+        }
+        269 => {
+            s.webcam.end()
+            let id = a.text()?
+            r.bytes(webcam_state(id, a.text()?).view_of())
+        }
+        280 => {
+            let rows = settings(a.int()?)
+            r.int(rows.len().to_i64())
+            for row in rows {
+                r.int(match row.kind { .Section => 0, .Option => 1, .Note => 2, .Action => 3 })
+                r.text(row.key)
+                r.text(row.text)
+            }
+        }
+        281 => {
+            let h = home(read_home(mut a)?)
+            r.int(match h.press { .Nothing => 0, .Resume => 1, .Retry => 2, .Sharing => 3, .File => 4 })
+            r.int(match h.tone { .Good => 1, .Waiting => 2, .Off => 0 })
+            r.int(h.slots.len().to_i64())
+            for x in h.slots {
+                r.text(x.key)
+                r.text(x.text)
+                r.flag(x.sets)
+                r.flag(x.shown)
+                r.flag(x.enabled)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Raw bytes, such as a frame or a file chunk.
+priv fn Args.bytes(mut a: Args) -> Vec<u8> fails { std.Malformed } {
+    if a.b.len() - a.at < 4 { fail std.Malformed { at: a.at } }
+    let n = std.bytes.load_u32_le(a.b.view_of(), a.at).to_u64()
+    let from = a.at + 4
+    if n > a.b.len() - from { fail std.Malformed { at: a.at } }
+    a.at = from + n
+    let out = std.bytes.Bytes.with_capacity(n)
+    out.push_bytes(a.b.view_range(from, from + n))
+    std.bytes.Bytes.into_vec(move out)
+}

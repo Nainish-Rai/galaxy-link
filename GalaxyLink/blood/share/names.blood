@@ -1,0 +1,84 @@
+/// Names a device may suggest for a file, and what they may contain.
+namespace share
+
+pub const MAX_SIZE: u64 = 268_435_456
+pub const MAX_FILES: u64 = 32
+
+/// Unicode format characters (`Cf`). They can hide or reorder what a name looks like.
+priv const FORMAT: [(u32, u32); 21] = [
+    (0xAD, 0xAD), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F), (0x890, 0x891), (0x8E2, 0x8E2),
+    (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064), (0x2066, 0x206F), (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0001, 0xE0001), (0xE0020, 0xE007F),
+]
+
+/// Control, format, line separator or paragraph separator.
+priv fn is_hidden(c: u32) -> bool {
+    if c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0x2028 || c == 0x2029 { return true }
+    if c < 0xAD { return false }
+    for r in FORMAT { if c >= r.0 && c <= r.1 { return true } }
+    false
+}
+
+fn has_hidden(s: str) -> bool {
+    for c in s.chars() { if is_hidden(c) { return true } }
+    false
+}
+
+/// Whether `name`, already in composed form, may be used for a file: one visible path component
+/// that is neither hidden nor padded.
+pub fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 200 || name.starts_with(".") || name.ends_with(".") { return false }
+    if name.contains("/") || name.contains("\\") || name.contains(":") || has_hidden(name) { return false }
+    let first = std.text.decode_char(name, 0).c
+    let last = std.text.decode_char(name, std.text.char_start_before(name, name.len())).c
+    !std.text.is_whitespace(first) && !std.text.is_whitespace(last)
+}
+
+fn last_component(path: str) -> view str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    path[from..path.len()]
+}
+
+/// The lowercase extension, or nothing.
+fn extension(name: str) -> str {
+    let dot: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '.' { dot = i } }
+    if dot == 0 || dot + 1 == name.len() { "" } else { name[dot + 1..name.len()].lower() }
+}
+
+/// The type an image must really have to be saved under this name, or nothing. An ordinary
+/// download may be any file, but a camera folder only receives verified pictures.
+fn photo_type(name: str) -> str {
+    match extension(name) {
+        "jpg" | "jpeg" => "public.jpeg"
+        "png" => "public.png"
+        "gif" => "com.compuserve.gif"
+        "webp" => "org.webmproject.webp"
+        "heic" => "public.heic"
+        "heif" => "public.heif"
+        "avif" => "public.avif"
+        _ => ""
+    }
+}
+
+/// The first 44 characters, for a menu.
+fn short(name: str) -> str {
+    let end: u64 = 0
+    for _ in 0..44u64 {
+        if end >= name.len() { break }
+        end = std.text.next_grapheme(name, end)
+    }
+    name[0..end].clone()
+}
+
+fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let c = s.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash { if c != '-' { return false } } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}

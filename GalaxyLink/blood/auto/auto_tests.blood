@@ -1,0 +1,328 @@
+/// The glue on a fake desk. Nothing here locks the Mac, sends an Apple event, watches the network,
+/// shows a window or touches the app's preferences.
+namespace auto
+
+priv const SUITE: str = "local.galaxylink.auto-tests"
+
+@export("gl_app_send")
+pub fn test_send(line: [u8]) -> bool needs { ns.Rt } {
+    ns.Rt.cell_set(13, ns.Rt.cell_get(13) + 1)
+    ns.Rt.cell_get(14) == 0
+}
+@export("gl_app_changed")
+pub fn test_changed() {}
+@export("gl_app_notify")
+pub fn test_notify(id: [u8], title: [u8], body: [u8], category: [u8]) needs { ns.Rt } { ns.Rt.cell_set(0, ns.Rt.cell_get(0) + 1) }
+@export("gl_app_unnotify")
+pub fn test_unnotify(id: [u8]) needs { ns.Rt } { ns.Rt.cell_set(0, ns.Rt.cell_get(0) + 100) }
+
+priv extern service Look {
+    @objc("initWithSuiteName:") fn suite(o: ns.Obj, n: ns.Obj) -> Option<ns.Obj>
+    @objc("removePersistentDomainForName:") fn wipe(d: ns.Obj, n: ns.Obj)
+    fn flat_size(d: std.ffi.Ptr<AeDesc>) -> i64 = "AESizeOfFlattenedDesc"
+    fn flatten(d: std.ffi.Ptr<AeDesc>, @ptr mut out: [u8], room: i64, mut used: Used) -> i32 = "AEFlattenDesc"
+    fn flags(e: ns.Obj) -> u64 = "CGEventGetFlags"
+    fn field(e: ns.Obj, f: u32) -> i64 = "CGEventGetIntegerValueField"
+    fn kind(e: ns.Obj) -> u32 = "CGEventGetType"
+    @objc("contentView") fn content(p: ns.Obj) -> ns.Obj
+    @objc("bounds") fn bounds(v: ns.Obj) -> ns.Rect
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn rep(v: ns.Obj, move r: ns.Rect) -> Option<ns.Obj>
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn paint(v: ns.Obj, move r: ns.Rect, rep: ns.Obj)
+    @objc("representationUsingType:properties:") fn png(r: ns.Obj, kind: u64, p: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSDictionary") fn dict() -> ns.Cls
+    @objc("dictionary") fn empty(c: ns.Cls) -> ns.Obj
+    @objc("writeToFile:atomically:") fn write(d: ns.Obj, p: ns.Obj, a: bool) -> bool
+    @objc_class("NSAppearance") fn appearances() -> ns.Cls
+    @objc("appearanceNamed:") fn appearance(c: ns.Cls, n: ns.Obj) -> Option<ns.Obj>
+    @objc("setAppearance:") fn wear(v: ns.Obj, a: ns.Obj)
+    @objc("actions") fn actions(c: ns.Obj) -> ns.Obj
+    @objc("options") fn options(a: ns.Obj) -> u64
+    @objc("title") fn title(a: ns.Obj) -> ns.Obj
+    @c_symbol("NSWorkspaceWillSleepNotification") fn n0() -> std.ffi.Ptr<ns.Obj>
+    @c_symbol("NSWorkspaceDidWakeNotification") fn n1() -> std.ffi.Ptr<ns.Obj>
+    @c_symbol("NSWorkspaceScreensDidSleepNotification") fn n2() -> std.ffi.Ptr<ns.Obj>
+    @c_symbol("NSWorkspaceScreensDidWakeNotification") fn n3() -> std.ffi.Ptr<ns.Obj>
+    @c_symbol("NSWorkspaceSessionDidResignActiveNotification") fn n4() -> std.ffi.Ptr<ns.Obj>
+    @c_symbol("NSWorkspaceSessionDidBecomeActiveNotification") fn n5() -> std.ffi.Ptr<ns.Obj>
+}
+@repr(C) struct Used { n: i64 }
+
+struct Room { now: f64 = 1000.0, trusted: bool = true, input: bool = false, locks: u64 = 0, warning: str = "", hidden: bool = false }
+
+service Scene {
+    fn get() -> Room
+    fn set(r: Room)
+}
+layer SceneMem(): Scene {
+    let cell: std.sync.Shared<std.sync.Mutex<Room>> = std.sync.Shared.new_mutex<Room>(Room {})
+    fn get() -> Room { std.sync.Shared.with_mutex<Room, Room>(cell, |mut r: Room| -> Room { r.clone() }) }
+    fn set(r: Room) { std.sync.Shared.with_mutex<Room, ()>(cell, |mut old: Room| { old = r.clone() }) }
+}
+layer FakeDesk: Desk needs { Scene } {
+    fn uptime() -> f64 { Scene.get().now }
+    fn trusted() -> bool { Scene.get().trusted }
+    fn recent_input() -> bool { Scene.get().input }
+    fn lock() -> bool {
+        let r = Scene.get()
+        r.locks += 1
+        Scene.set(r)
+        true
+    }
+    fn warn(text: str) {
+        let r = Scene.get()
+        r.warning = text.clone()
+        Scene.set(r)
+    }
+    fn unwarn() {
+        let r = Scene.get()
+        r.warning = ""
+        Scene.set(r)
+    }
+    fn warned() -> bool {
+        let r = Scene.get()
+        !r.warning.is_empty() && !r.hidden
+    }
+    fn players(web: bool) -> Vec<Player> { [] }
+}
+
+priv fn value(key: str) -> str needs { Glue } {
+    for s in do_status() { if s.0 == key { return s.1.clone() } }
+    "missing"
+}
+
+priv fn seconds(n: u64, nearby: bool, linked: bool) needs { Glue, Scene } {
+    for _ in 0..n {
+        let r = Scene.get()
+        r.now += 1.0
+        Scene.set(r)
+        do_proximity_observe(nearby, true, linked)
+    }
+}
+
+test "the automations from switch to lock, on a fake desk" {
+    provide { Mac, Look, SceneMem, FakeDesk } {
+        ns.pooled() {
+            let d = Look.suite(ns.Rt.alloc(Os.defaults_cls()), ns.text(SUITE)) ?? ns.text("")
+            Look.wipe(d, ns.text(SUITE))
+            defer Look.wipe(d, ns.text(SUITE))
+            do_start_with(d, false)
+
+            // Everything that acts by itself starts off.
+            assert value("callPauseEnabled") == "false" && value("proximityLockEnabled") == "false" && value("hotspotOffers") == "true"
+            assert do_pause_rows()[0].subtitle == "Off" && do_pause_rows()[0].children.len() == 1
+            assert do_proximity_rows().len() == 1 && !do_proximity_rows()[0].checked
+            do_pause_observe(.Some("ringing"), .None)
+            assert value("callPauseWatching") == "false"
+            seconds(200, true, false)
+            assert value("proximityLockArmed") == "false"
+
+            // Calls
+            do_act(PAUSE_TOGGLE)
+            assert Os.get_flag(d, ns.text("PauseMacMediaOnCalls")) && do_pause_rows()[0].children[2].subtitle == "Open a supported player to allow access"
+            do_pause_observe(.Some("ringing"), .None)
+            assert value("callPauseWatching") == "true"
+            let first = read(0) { a => a.generation }
+            assert still_valid(Check { why: .Pausing, generation: first, began: 1200.0 })
+            assert !still_valid(Check { why: .Pausing, generation: first - 1, began: 1200.0 })
+            assert !still_valid(Check { why: .Pausing, generation: first, began: 1195.0 })
+            assert !still_valid(Check { why: .Resuming, generation: first, began: 1200.0 })
+            do_pause_observe(.Some("idle"), .None)
+            let r = Scene.get()
+            r.now += 2.0
+            Scene.set(r)
+            do_pause_observe(.Some("idle"), .None)
+            assert value("callPauseWatching") == "false"
+            assert still_valid(Check { why: .Resuming, generation: first, began: r.now })
+            assert !still_valid(Check { why: .Resuming, generation: first, began: r.now - 6.0 })
+            // Sleep during a call gives up everything it held, and stays quiet until waking.
+            do_pause_observe(.Some("ringing"), .None)
+            workspace_changed(WATCHED[0])
+            assert value("callPauseWatching") == "false"
+            assert !still_valid(Check { why: .Resuming, generation: first + 1, began: r.now })
+            do_pause_observe(.Some("ringing"), .None)
+            assert value("callPauseWatching") == "false"
+            workspace_changed(WATCHED[1])
+            do_pause_observe(.Some("ringing"), .None)
+            assert value("callPauseWatching") == "true"
+            // Displays going dark does not end the call.
+            workspace_changed(WATCHED[2])
+            workspace_changed(WATCHED[3])
+            assert value("callPauseWatching") == "true"
+            do_act(PAUSE_WEB)
+            assert do_pause_rows()[0].children[1].checked && value("callPauseWatching") == "false"
+            do_act(PAUSE_TOGGLE)
+            assert value("callPauseEnabled") == "false"
+
+            // Proximity
+            Os.set_flag(d, true, ns.text("GalaxyProximityLock"))
+            seconds(31, true, false)
+            assert value("proximityLockArmed") == "true" && do_proximity_rows()[0].subtitle == "Monitoring your nearby Galaxy"
+            seconds(31, false, false)
+            assert Scene.get().warning == "Locking Mac in 20 seconds" && value("proximityLockPending") == "true"
+            assert do_proximity_rows()[1].action == LOCK_CANCEL
+            do_act(LOCK_CANCEL)
+            assert Scene.get().warning.is_empty() && do_proximity_rows()[0].subtitle == "Canceled until your Galaxy returns"
+            seconds(200, false, false)
+            assert Scene.get().locks == 0
+            // Asleep, the radio off and no permission each start over.
+            for way in 0..3u64 {
+                seconds(31, true, false)
+                seconds(40, false, false)
+                assert !Scene.get().warning.is_empty()
+                if way == 0 {
+                    workspace_changed(WATCHED[2])
+                    seconds(1, false, false)
+                    workspace_changed(WATCHED[3])
+                } else if way == 1 {
+                    do_proximity_observe(false, false, false)
+                    assert do_proximity_rows()[0].subtitle == "Paused · Bluetooth fallback is unavailable"
+                } else {
+                    let r = Scene.get()
+                    r.trusted = false
+                    Scene.set(r)
+                    seconds(1, false, false)
+                    assert do_proximity_rows()[1].action == LOCK_SETTINGS
+                    r = Scene.get()
+                    r.trusted = true
+                    Scene.set(r)
+                }
+                seconds(120, false, false)
+                assert Scene.get().locks == 0 && Scene.get().warning.is_empty()
+            }
+            // A warning nobody could see never locks.
+            seconds(31, true, false)
+            seconds(32, false, false)
+            let dark = Scene.get()
+            dark.hidden = true
+            Scene.set(dark)
+            seconds(60, false, false)
+            assert Scene.get().locks == 0
+            dark = Scene.get()
+            dark.hidden = false
+            Scene.set(dark)
+            // The whole way, once.
+            seconds(31, true, false)
+            seconds(51, false, false)
+            assert Scene.get().locks == 1 && do_proximity_rows()[0].subtitle == "Lock shortcut sent"
+            seconds(200, false, false)
+            assert Scene.get().locks == 1
+
+            // Hotspot
+            do_hotspot_request()
+            assert ns.Rt.cell_get(13) == 0
+            do_hotspot_allow_alerts(true)
+            do_hotspot_configure(true)
+            wifi_changed(true)
+            wifi_changed(false)
+            let later = Scene.get()
+            later.now += 9.0
+            Scene.set(later)
+            consider()
+            assert ns.Rt.cell_get(0) == 1
+            assert !answer("someone else", "requestHotspot")
+            let notice = read("") { a => a.hotspot.notice.clone() ?? "" }
+            assert notice.starts_with("local.galaxylink.hotspot.") && answer(notice, "requestHotspot")
+            assert ns.Rt.cell_get(13) == 1 && ns.Rt.cell_get(0) == 101 && value("hotspotWaiting") == "true" && !hotspot_ready()
+            do_hotspot_request()
+            assert ns.Rt.cell_get(13) == 1
+            do_clear()
+            assert value("hotspotEnabled") == "false" && hotspot_feedback().is_empty()
+            ns.Rt.cell_set(14, 1)
+            do_hotspot_configure(true)
+            do_hotspot_request()
+            assert hotspot_feedback() == "Request failed. Check the connection."
+            do_act(HOTSPOT_OFFERS)
+            assert !hotspot_rows()[1].checked && !Os.get_flag(d, ns.text("OfferHotspotWhenOffline"))
+            do_stop()
+            do_pause_observe(.Some("ringing"), .None)
+            assert value("callPauseWatching") == "false"
+        }
+    }
+}
+
+priv fn ask(o: Option<ns.Obj>) -> str needs { ns.Rt, Ax, Look } { digest(4242, "core", "getd", [("----", o ?? ns.text(""))]) }
+
+priv fn digest(pid: i32, suite: str, id: str, fields: [(str, ns.Obj)]) -> str needs { ns.Rt, Ax, Look } {
+    let e = make_event(pid, suite, id, fields, 7)
+    let .Some(d) = Ax.raw(e) else { return "" }
+    let n = Look.flat_size(d)
+    let b: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    let used = Used { n: 0 }
+    if Look.flatten(d, mut b.items.slice_mut(0, n.to_u64()), n, mut used) != 0 { return "" }
+    // The sender's own process serial number differs on every run.
+    let mark: [u8] = "frompsn "
+    let at: u64 = 0
+    while at + 20 < used.n.to_u64() && !std.crypto.ct_eq(b.view_of()[at..at + 8], mark) { at += 1 }
+    for i in at + 12..at + 20 { b[i] = 0 }
+    std.enc.hex_32(std.crypto.sha256(b.view_of()[0..used.n.to_u64()]))
+}
+
+test "Apple events match the Swift app's byte for byte" {
+    // Flattened with process 4242 and return ID 7, from `CallPause.swift`'s own specifier code.
+    provide { ns.Rt, Ax, Look } {
+        ns.pooled() {
+            let nothing: Option<ns.Obj> = .None
+            assert ask(property("pPlS", nothing)) == "8a50811cdd7ecf51bfe3c45b70785c2a19fb91a242b67b1cf109f45d08e8f772"
+            assert ask(property("pPos", nothing)) == "11d9203643ce39c57c266fe2382bffc1456478288aece20d1a789b0bbcb30e04"
+            assert ask(property("pPIS", property("pTrk", nothing))) == "cf31e632081d9ccb4aed5fe5e3025d4d432042302fc77e43c8c4edc038dee983"
+            assert ask(property("ID  ", property("pTrk", nothing))) == "a040ee77ed949f659655a1a2c959df3ff93e70de47857e28b55b113181f57634"
+            assert digest(4242, "hook", "Paus", []) == "9f5457a0ecd05c6a4a31a7ec0f9224008ebc2d6e7a5b6643a7daf71c02ce0fb5"
+            assert digest(4242, "hook", "Play", []) == "b8b66f872e7645da1ffdcf911b028512431feade61e8af3a9c734912ec7727a4"
+            let safari = web_event(Player { app: ns.text(""), pid: 0, kind: .Safari }, "1 + 1 // é")
+            let chrome = web_event(Player { app: ns.text(""), pid: 0, kind: .Brave }, "1 + 1 // é")
+            let .Some(s) = safari else { assert false; return }
+            let .Some(c) = chrome else { assert false; return }
+            assert digest(4242, s.0, s.1, s.2) == "fe6decd2066c1207919907b0053cc0b2db7b34530aad34fcbf625a7f801866f3"
+            assert digest(4242, c.0, c.1, c.2) == "7f84e926c3be1fd63dea9689b03c8c52dd598bccdf9050f2c1b2d2e5ba66186a"
+        }
+    }
+    assert QUIET == 135_187
+    assert MODIFIERS == 10_354_688 && CONTROL_COMMAND == 1_310_720
+}
+
+test "system names, the lock keys and the notification button are right" {
+    provide { std.Unsafe, ns.Rt, Ax, Os, Look } {
+        ns.pooled() {
+            let names: Vec<str> = [
+                ns.str_of(Look.n0().read()), ns.str_of(Look.n1().read()), ns.str_of(Look.n2().read())
+                ns.str_of(Look.n3().read()), ns.str_of(Look.n4().read()), ns.str_of(Look.n5().read())
+            ]
+            for i in 0..6u64 { assert names[i] == WATCHED[i] }
+            // Built, inspected and released. Never posted.
+            let .Some(source) = Os.event_source(-1) else { assert false; return }
+            for down in [true, false] {
+                let .Some(e) = lock_key(source, down) else { assert false; return }
+                assert Look.flags(e) == CONTROL_COMMAND && Look.field(e, 9) == 12 && Look.kind(e) == if down { 10 } else { 11 }
+                Os.cf_release(e)
+            }
+            Os.cf_release(source)
+            let c = hotspot_category()
+            assert ns.str_of(Os.identifier(c)) == HOTSPOT_CATEGORY && Ax.count(Look.actions(c)) == 1
+            let a = Ax.at(Look.actions(c), 0)
+            assert ns.str_of(Os.identifier(a)) == "requestHotspot" && ns.str_of(Look.title(a)) == "Request Hotspot" && Look.options(a) == 1
+        }
+    }
+}
+
+test "the lock warning draws offscreen in both appearances" {
+    provide { Mac, Look, std.sys.SystemEnv } {
+        ns.pooled() {
+            let _ = Os.application(Os.application_cls())
+            let (box, title) = make_warning(ns.rect(0.0, 0.0, 1440.0, 875.0), .None)
+            defer ns.Rt.release(box)
+            Os.set_text(title, ns.text("Locking Mac in 20 seconds"))
+            assert !Os.is_visible(box)
+            let v = Look.content(box)
+            let b = Look.bounds(v)
+            assert b == ns.rect(0.0, 0.0, 384.0, 160.0)
+            for name in ["Aqua", "DarkAqua"] {
+                if Look.appearance(Look.appearances(), ns.text("NSAppearanceName$name")) is .Some(a) { Look.wear(v, a) }
+                let .Some(r) = Look.rep(v, b) else { assert false; return }
+                Look.paint(v, b, r)
+                let .Some(png) = Look.png(r, 4, Look.empty(Look.dict())) else { assert false; return }
+                // Set this to look at the result.
+                if std.sys.Env.var("GL_AUTO_SHOTS") is .Some(dir) { assert Look.write(png, ns.text("$dir/lock-$name.png"), true) }
+            }
+        }
+    }
+}

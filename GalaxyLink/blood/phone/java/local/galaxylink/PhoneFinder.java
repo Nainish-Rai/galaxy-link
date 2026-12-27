@@ -40,7 +40,7 @@ public final class PhoneFinder implements Runnable {
 
     static void publish(Context c) {
         if (Link.connected())
-            Link.send(Core.call(Core.FINDER, enabled(c), active == null ? "" : active.target).bytes());
+            Link.send(Core.call(Core.FINDER, enabled(c), active == null ? "" : active.target).bytes(), "finder");
     }
 
     static String command(Context c, String action, String target) {

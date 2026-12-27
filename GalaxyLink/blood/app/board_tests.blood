@@ -36,7 +36,10 @@ test "the poll reads each change once and only while it could be sent" {
     let c = Core.new(Model { ready: true, connected: true, medium: "wifi", phone_clipboard: true })
     c.board = 5
     assert !c.poll(0, 5)
-    assert c.poll(0, 6) && !c.poll(0, 6)
+    // Cleared but not yet written: the same version has to be looked at again.
+    assert c.poll(0, 6) && c.poll(0, 6)
+    c.handled(6)
+    assert !c.poll(0, 6)
     c.m.sync_text = false
     assert !c.poll(0, 7) && c.board == 6
     c.m.sync_text = true

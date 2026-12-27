@@ -1,0 +1,312 @@
+/// Ported from replyChecks.java, dismissChecks.java and HotspotChecks.java. `checks/link.sh` runs the
+/// same cases through the production Java.
+namespace phone
+
+priv const MAC: u64 = 7
+priv fn on() -> Now {
+    Now {
+        route: MAC, own: "local.galaxylink", bound: true, modern: true, sync: true, alerts: true, preview: true,
+        replies: true, dismiss: true, continuity: true, v2: true,
+    }
+}
+priv fn chat(key: str) -> Post {
+    Post {
+        key: key.clone(), note: Note { pkg: "chat" }, ordinary: true, direct: true, clearable: true, uid: 7, posted: 100
+        title: .Some("Sample conversation"), text: .Some("Hello")
+        buttons: [Button { intent: 5, inputs: 1, key: "input-key", semantic: 1, label: "Reply", usable: true }]
+    }
+}
+priv fn uuid(n: u64) -> str { "aaaaaaaa-bbbb-4ccc-8ddd-${100000000000 + n}" }
+priv const T1: str = "11111111-1111-4111-8111-111111111111"
+priv const T2: str = "22222222-2222-4222-8222-222222222222"
+
+priv fn post(mut a: Alerts, n: Now, p: Post) -> str {
+    let f = str_of(a.notice(n, "Messages", p, T1, T2))
+    a.queued()
+    f
+}
+priv fn reply_line(id: str, token: str, text: str) -> str {
+    "{\"kind\":\"reply\",\"id\":\"$id\",\"token\":\"$token\",\"text\":\"$text\",\"at\":$NOW}"
+}
+priv fn dismiss_line(id: str, token: str) -> str { "{\"kind\":\"dismiss\",\"id\":\"$id\",\"token\":\"$token\",\"at\":$NOW}" }
+
+/// The reason the Mac hears, or empty when nothing is answered.
+priv fn reply(mut a: Alerts, n: Now, line: str, posts: [Post]) -> str {
+    match a.reply_request(n, line, NOW) {
+        .Drop => ""
+        .Answer { reason, .. } => reason
+        .Look { .. } => match a.reply_target(n, posts) { .Ok(_) => "sent", .Err(e) => e }
+    }
+}
+priv fn dismiss(mut a: Alerts, n: Now, line: str, posts: [Post]) -> bool {
+    match a.dismiss_request(n, line, NOW) { .Look { .. } => a.dismiss_target(n, posts).is_some(), _ => false }
+}
+
+test "alerts skip private apps and repeats" {
+    let n = Note { pkg: "com.chat", own: "local.galaxylink" }
+    assert alert_allowed(n)
+    for pkg in ["", "android", "com.android.systemui", "local.galaxylink", "com.x.Authenticator2", "my.BANKING.app", "com.google.wallet", "a.otp.b"] {
+        assert !alert_allowed(Note { pkg: pkg.clone(), own: "local.galaxylink" })
+    }
+    assert !alert_allowed(Note { secret: true, ..n.clone() })
+    assert !alert_allowed(Note { ongoing: true, ..n.clone() })
+    assert !alert_allowed(Note { service: true, ..n.clone() })
+    assert !alert_allowed(Note { transport: true, ..n.clone() })
+    let a = Alerts {}
+    let p = chat("k")
+    let sent = str_of(a.notice(on(), "Messages", p, T1, T2))
+    assert sent == "{\"kind\":\"notice\",\"id\":\"${digest("k")}\",\"title\":\"Messages\",\"body\":\"Sample conversation — Hello\",\"replyToken\":\"$T1\",\"dismissToken\":\"$T2\"}\n"
+    // Not queued, so the same alert is offered again.
+    a.unsent()
+    assert post(mut a, on(), p) == sent
+    assert post(mut a, on(), p) == ""
+    assert post(mut a, on(), Post { title: .Some(" "), text: .None, ..p.clone() }) == ""
+    assert said(a.withdrawal(), "\"kind\":\"remove\"")
+    a.withdrawn()
+    assert a.withdrawal().len() == 0
+}
+
+test "hidden text, long titles and families" {
+    let quiet = Now { preview: false, ..on() }
+    assert preview(quiet, chat("k")) == .Some("New notification")
+    assert preview(on(), Post { text: .Some("password: x"), ..chat("k") }) == .Some("New notification")
+    assert preview(on(), Post { ordinary: false, ..chat("k") }).is_none()
+    let long: Vec<str> = []
+    for _ in 0..130u64 { long.push("🌎 ") }
+    assert head(.Some(std.text.join(long, ""))).len() == 80 * 5 - 1
+    let a = Alerts {}
+    for pair in [("com.whatsapp", "whatsapp"), ("com.Slack", "slack"), ("com.google.android.gm", "gmail")] {
+        let p = Post { note: Note { pkg: pair.0.clone() }, ..chat(pair.0) }
+        assert post(mut a, on(), p).contains("\"family\":\"${pair.1}\"")
+        assert !post(mut a, Now { v2: false, ..on() }, p).contains("family")
+    }
+    assert !post(mut a, on(), Post { note: Note { pkg: "com.Slack.other" }, clearable: false, ..chat("x") }).contains("dismissToken")
+}
+
+test "a reply goes once, to the unchanged conversation" {
+    let a = Alerts {}
+    let p = chat("k")
+    let _ = post(mut a, on(), p)
+    match a.reply_request(on(), reply_line(uuid(1), T1, "Thank you ✓"), NOW) {
+        .Look { id } => {
+            assert id == uuid(1)
+            assert a.reply_target(on(), [p.clone()]) == .Ok((0, 5, "Thank you ✓"))
+        }
+        _ => assert false
+    }
+    assert reply(mut a, on(), reply_line(uuid(1), T1, "again"), [p.clone()]) == "expired"
+    assert reply(mut a, on(), reply_line(uuid(2), T1, "again"), [p.clone()]) == "expired"
+    assert str_of(reply_result(uuid(1), "sent")) == "{\"kind\":\"replyResult\",\"id\":\"${uuid(1)}\",\"ok\":true,\"reason\":\"sent\"}\n"
+}
+
+priv fn after(change: |Post| -> Vec<Post> from {}) -> str {
+    let a = Alerts {}
+    let _ = post(mut a, on(), chat("k"))
+    reply(mut a, on(), reply_line(uuid(1), T1, "hi"), change(chat("k")))
+}
+
+test "replaced, hidden, missing and ambiguous conversations are refused" {
+    assert after({ p => [p.clone()] }) == "sent"
+    assert after({ p => [Post { posted: 101, ..p.clone() }] }) == "expired"
+    assert after({ p => [Post { title: .Some("A different recipient"), ..p.clone() }] }) == "expired"
+    assert after({ p => [Post { buttons: [Button { intent: 6, ..p.buttons[0].clone() }], ..p.clone() }] }) == "expired"
+    assert after({ p => [p.clone(), Post { key: "other", ..p.clone() }] }) == "blocked"
+    assert after({ p => [p.clone(), p.clone()] }) == "expired"
+    assert after({ p => [Post { note: Note { pkg: "chat", secret: true }, ..p.clone() }] }) == "blocked"
+    assert after({ _ => [] }) == "expired"
+}
+
+test "only one plain free-text reply action is offered" {
+    let b = chat("k").buttons[0].clone()
+    assert reply_button(chat("k")).is_some()
+    for bad in [
+        Button { inputs: 2, ..b.clone() }, Button { key: "", ..b.clone() }, Button { usable: false, ..b.clone() },
+        Button { intent: 0, ..b.clone() }, Button { semantic: 0, label: "Forward", ..b.clone() }, Button { semantic: 2, ..b.clone() },
+    ] { assert reply_button(Post { buttons: [bad.clone()], ..chat("k") }).is_none() }
+    assert reply_button(Post { buttons: [Button { semantic: 0, label: " REPLY ", ..b.clone() }], ..chat("k") }).is_some()
+    assert reply_button(Post { buttons: [b.clone(), b.clone()], ..chat("k") }).is_none()
+    assert reply_button(Post { buttons: [Button { intent: 9 }, b.clone()], ..chat("k") }).is_some()
+    assert reply_button(Post { direct: false, ..chat("k") }).is_none()
+    assert reply_button(Post { local_only: true, ..chat("k") }).is_none()
+    assert reply_button(Post { title: .None, ..chat("k") }).is_none()
+}
+
+test "reply requests are strict, fresh and limited" {
+    let a = Alerts {}
+    let p = chat("k")
+    let _ = post(mut a, on(), p)
+    let posts = [p.clone()]
+    assert reply(mut a, Now { continuity: false, ..on() }, reply_line(uuid(1), T1, "x"), posts) == ""
+    assert reply(mut a, on(), reply_line("AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE", T1, "x"), posts) == ""
+    assert reply(mut a, Now { replies: false, ..on() }, reply_line(uuid(1), T1, "x"), posts) == "blocked"
+    for text in [" \\n", "\\u200b", "\\u0007", ""] { assert reply(mut a, on(), reply_line(uuid(1), T1, text), posts) == "invalid" }
+    assert !reply_text(std.text.join(Vec.filled<str>(1025, "🌐"), "")) && reply_text("a\tb\r\nc")
+    assert reply(mut a, on(), "{\"kind\":\"reply\",\"id\":\"${uuid(1)}\",\"token\":\"$T1\",\"text\":\"x\",\"at\":$NOW,\"other\":1}", posts) == "invalid"
+    assert reply(mut a, on(), "{\"kind\":\"reply\",\"id\":\"${uuid(1)}\",\"token\":\"$T1\",\"text\":\"x\",\"at\":\"$NOW\"}", posts) == "invalid"
+    assert reply(mut a, on(), "{\"kind\":\"reply\",\"id\":\"${uuid(1)}\",\"token\":\"$T1\",\"text\":\"x\",\"at\":${NOW - 20000}}", posts) == "expired"
+    for i in 0..128u64 { assert reply(mut a, on(), reply_line(uuid(100 + i), T2, "x"), posts) == "expired" }
+    assert reply(mut a, on(), reply_line(uuid(1), T1, "x"), posts) == "blocked"
+    let later = Now { elapsed: 16_000, ..on() }
+    assert reply(mut a, later, reply_line(uuid(1), T1, "x"), posts) == "sent"
+}
+
+test "tokens end with their settings, session and lifetime" {
+    for off in [Now { sync: false, ..on() }, Now { alerts: false, ..on() }, Now { preview: false, ..on() }, Now { replies: false, ..on() }, Now { bound: false, ..on() }] {
+        let a = Alerts {}
+        let _ = post(mut a, on(), chat("k"))
+        assert !a.changed(off)
+        assert reply(mut a, on(), reply_line(uuid(1), T1, "x"), [chat("k")]) == "expired"
+    }
+    let a = Alerts {}
+    let _ = post(mut a, on(), chat("k"))
+    assert reply(mut a, Now { route: 8, ..on() }, reply_line(uuid(1), T1, "x"), [chat("k")]) == "expired"
+    assert reply(mut a, Now { elapsed: 600_000, ..on() }, reply_line(uuid(2), T1, "x"), [chat("k")]) == "expired"
+    a.reset(false)
+    assert reply(mut a, on(), reply_line(uuid(3), T1, "x"), [chat("k")]) == "expired"
+}
+
+test "a new route renews only an unchanged alert" {
+    let a = Alerts {}
+    let _ = post(mut a, on(), chat("k"))
+    assert !a.changed(on())
+    let moved = Now { route: 8, ..on() }
+    assert !a.changed(Now { continuity: false, v2: false, ..moved.clone() })
+    assert a.changed(moved)
+    let fresh = uuid(50)
+    for dismissal in [false, true] {
+        let kind = if dismissal { "dismissRefresh" } else { "replyRefresh" }
+        let old = if dismissal { T2 } else { T1 }
+        assert str_of(a.renew(moved, chat("k"), dismissal, fresh)) == "{\"kind\":\"$kind\",\"id\":\"$old\",\"token\":\"$fresh\"}\n"
+        assert a.renew(moved, Post { title: .Some("Another conversation"), ..chat("k") }, dismissal, fresh).len() == 0
+        assert a.renew(moved, chat("other"), dismissal, fresh).len() == 0
+        a.renewed(moved, "k", dismissal, fresh)
+        assert a.renew(moved, chat("k"), dismissal, uuid(51)).len() == 0
+    }
+    assert !a.changed(moved)
+    assert reply(mut a, moved, reply_line(uuid(1), T1, "x"), [chat("k")]) == "expired"
+    assert reply(mut a, moved, reply_line(uuid(2), fresh, "x"), [chat("k")]) == "sent"
+    assert !a.changed(Now { dismiss: false, route: 9, ..on() })
+}
+
+priv fn dismissed_after(change: |Post| -> Vec<Post> from {}) -> bool {
+    let a = Alerts {}
+    let _ = post(mut a, on(), chat("k"))
+    dismiss(mut a, on(), dismiss_line(uuid(1), T2), change(chat("k")))
+}
+
+test "a dismissal cancels exactly the posting it was offered for" {
+    assert dismissed_after({ p => [p.clone()] })
+    assert !dismissed_after({ p => [Post { ordinary: false, ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { posted: 101, ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { when: 1, ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { note: Note { pkg: "other" }, ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { clearable: false, ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { title: .Some("A replacement"), ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { title: .None, ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { note: Note { pkg: "chat", secret: true }, ..p.clone() }] })
+    assert !dismissed_after({ p => [Post { note: Note { pkg: "chat", service: true }, ..p.clone() }] })
+    assert !dismissed_after({ p => [p.clone(), p.clone()] })
+    assert !dismissed_after({ _ => [] })
+    let a = Alerts {}
+    let quiet = Now { preview: false, ..on() }
+    let _ = post(mut a, quiet, chat("k"))
+    assert !dismiss(mut a, quiet, dismiss_line(uuid(1), T2), [Post { text: .Some("New hidden text"), ..chat("k") }])
+}
+
+test "dismissals are single use, fresh and optional" {
+    let a = Alerts {}
+    let _ = post(mut a, on(), chat("k"))
+    let posts = [chat("k")]
+    assert a.dismiss_request(Now { v2: false, ..on() }, dismiss_line(uuid(1), T2), NOW) is .Drop
+    assert !dismiss(mut a, on(), "{\"kind\":\"dismiss\",\"id\":\"${uuid(1)}\",\"token\":\"$T2\",\"at\":$NOW,\"extra\":1}", posts)
+    assert !dismiss(mut a, on(), "{\"kind\":\"dismiss\",\"id\":\"${uuid(1)}\",\"token\":\"$T2\",\"at\":${NOW - 20000}}", posts)
+    assert !dismiss(mut a, Now { dismiss: false, ..on() }, dismiss_line(uuid(1), T2), posts)
+    assert dismiss(mut a, on(), dismiss_line(uuid(1), T2), posts)
+    assert !dismiss(mut a, on(), dismiss_line(uuid(2), T2), posts)
+    assert !a.changed(on())
+    let _ = post(mut a, on(), Post { posted: 200, ..chat("k") })
+    assert !dismiss(mut a, on(), dismiss_line(uuid(1), T2), [Post { posted: 200, ..chat("k") }])
+    let late = Now { elapsed: 86_400_000, ..on() }
+    assert !dismiss(mut a, late, dismiss_line(uuid(9), T2), [Post { posted: 200, ..chat("k") }])
+}
+
+test "withdrawals wait for a session, and older removals do not count" {
+    let a = Alerts {}
+    let _ = post(mut a, on(), Post { posted: 200, ..chat("k") })
+    a.removed("k", 100)
+    a.removed("unknown", 900)
+    assert a.withdrawal().len() == 0
+    a.removed("k", 200)
+    assert str_of(a.withdrawal()) == "{\"kind\":\"remove\",\"id\":\"${digest("k")}\"}\n"
+    assert a.withdrawal().len() > 0
+    // Posting again replaces the marker.
+    assert post(mut a, on(), Post { posted: 300, ..chat("k") }).len() > 0
+    assert a.withdrawal().len() == 0
+    a.removed("k", 300)
+    a.withdrawn()
+    assert a.withdrawal().len() == 0
+}
+
+test "only the newest 256 alerts are remembered" {
+    let a = Alerts {}
+    for i in 0..257u64 { let _ = post(mut a, on(), chat("key $i")) }
+    assert a.sent.len() == 256 && a.replies.len() == 256 && a.dismissals.len() == 256
+    a.removed("key 0", 100)
+    assert a.withdrawal().len() == 0
+    a.removed("key 1", 100)
+    assert a.withdrawal().len() > 0
+}
+
+test "hotspot requests are fresh, single and bound to their session" {
+    let h = Hotspot {}
+    let id = uuid(1)
+    let other = uuid(2)
+    assert h.accept(id, NOW - 20001, NOW, 1, 3) == "expired"
+    assert h.accept(id, NOW + 5001, NOW, 1, 3) == "expired"
+    assert h.accept("invalid", NOW, NOW, 1, 3) == "expired"
+    assert h.accept(id, NOW, NOW, 1, 0) == "expired"
+    assert h.accept(id, NOW, NOW, 1, 3) == "waiting"
+    assert h.accept(id, NOW, NOW, 1, 3) == "expired"
+    assert h.accept(other, NOW, NOW, 2, 3) == "busy"
+    assert !h.consume(other, 3, 3) && !h.consume(id, 3, 4) && !h.consume("", 3, 3)
+    assert h.consume(id, 3, 3)
+    assert !h.consume(id, 3, 3)
+    assert h.accept(id, NOW, NOW, 4, 3) == "expired"
+    assert h.accept(other, NOW, NOW, 40000, 3) == "waiting"
+    assert h.active(129999, 3) == other && h.active(130000, 3) == ""
+    assert !h.expire(129999, 3) && h.expire(130000, 3)
+    assert h.accept(id, NOW, NOW, 140000, 3) == "waiting"
+    assert h.expire(140001, 4) && !h.consume(id, 140002, 3)
+    let line = "{\"kind\":\"hotspot\",\"id\":\"${uuid(3)}\",\"at\":$NOW}"
+    assert h.receive(line, false, NOW, 200000, 3) == (uuid(3), "denied")
+    assert h.receive(line, true, NOW, 200000, 3) == (uuid(3), "waiting")
+    assert h.receive("{\"kind\":\"hotspot\",\"id\":\"${uuid(3)}\"}", true, NOW, 200000, 3) == ("", "")
+}
+
+test "probes and feature frames" {
+    match inbound("{\"kind\":\"probe\",\"continuity\":true,\"v2\":\"yes\"}") {
+        .Probe { address, continuity, v2, image } => assert address.is_none() && continuity == .Some(true) && v2 == .Some(false) && !image
+        _ => assert false
+    }
+    for kind in FEATURES {
+        match inbound("{\"kind\":\"$kind\"}") { .Feature { kind: k } => assert k == kind, _ => assert false }
+    }
+    let all = Health { battery: 70, replies: true, drop: true, dismiss: true, photos: true }
+    assert said(status_frame(all), "\"continuity\":false,\"replies\":false,\"drop\":false,\"handoff\":false,\"v2\":false,\"dismiss\":false,\"photos\":false")
+    let new = str_of(status_frame(Health { continuity: true, v2: true, ..all }))
+    assert new.contains("\"replies\":true,\"drop\":true,\"handoff\":false,\"v2\":true,\"dismiss\":true,\"photos\":true")
+    // The transport accepts exactly this schema.
+    if wire.frame(new[0..new.len() - 1], true) is .None { assert false }
+}
+
+test "the transport accepts every frame made here" {
+    let a = Alerts {}
+    for f in [
+        a.notice(on(), "Messages", Post { note: Note { pkg: "com.Slack" }, ..chat("k") }, T1, T2), reply_result(uuid(1), "sent"),
+        reply_result(uuid(1), "blocked"), dismiss_result(uuid(1), false), hotspot_result(uuid(1), "waiting"),
+        renewal("replyRefresh", T1, T2), renewal("dismissRefresh", T1, T2),
+    ] {
+        let s = str_of(f)
+        assert wire.frame(s[0..s.len() - 1], true).is_some()
+    }
+}

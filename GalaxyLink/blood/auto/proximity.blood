@@ -1,0 +1,67 @@
+/// When losing the phone's Bluetooth signal may lock this Mac.
+namespace auto
+
+pub const WARNING_SECONDS: f64 = 20.0
+
+@derive(Copy, Eq, Show)
+enum Phase {
+    Waiting,
+    Present { since: f64 },
+    Armed,
+    Absent { since: f64 },
+    Warning { deadline: f64 },
+}
+
+/// Only authenticated Bluetooth can arm. Hands-free is an additional reason to wait. A canceled,
+/// failed or completed attempt requires a new period of proximity.
+@derive(Copy)
+struct Proximity { phase: Phase = .Waiting, priv last: Option<f64> = .None }
+
+@derive(Copy)
+struct Sample {
+    eligible: bool = true
+    nearby: bool = false
+    hands_free: bool = false
+    /// Someone used the keyboard or pointer just now.
+    active: bool = false
+    /// The warning is really on screen.
+    warned: bool = true
+}
+
+fn Proximity.counting(p: Proximity) -> bool { p.phase is .Absent | .Warning }
+
+/// Moves on by one tick, answering whether to lock now.
+fn Proximity.sample(mut p: Proximity, now: f64, s: Sample) -> bool {
+    // A stalled run loop must never skip a warning or fire an overdue lock.
+    let stalled = if p.last is .Some(last) { now - last > 5.0 || now < last } else { false }
+    p.last = .Some(now)
+    if !s.eligible || stalled { p.phase = .Waiting }
+    if !s.eligible { return false }
+    let back = s.nearby || s.hands_free
+    match p.phase {
+        .Waiting => if s.nearby { p.phase = .Present { since: now } }
+        .Present { since } => {
+            if !s.nearby { p.phase = .Waiting } else if now - since >= 30.0 { p.phase = .Armed }
+        }
+        .Armed => if !back { p.phase = .Absent { since: now } }
+        .Absent { since } => {
+            if back { p.phase = .Armed }
+            else if s.active { p.phase = .Waiting }
+            else if now - since >= 30.0 { p.phase = .Warning { deadline: now + WARNING_SECONDS } }
+        }
+        .Warning { deadline } => {
+            if back { p.phase = .Armed }
+            else if s.active || !s.warned { p.phase = .Waiting }
+            else if now >= deadline {
+                p.phase = .Waiting
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn countdown(deadline: f64, now: f64) -> str {
+    let left = std.num.max((deadline - now).ceil().to_i64(), 1)
+    "Locking Mac in $left second${if left == 1 { "" } else { "s" }}"
+}

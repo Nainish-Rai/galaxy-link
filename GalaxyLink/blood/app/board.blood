@@ -17,6 +17,8 @@ extern service Pb {
     @objc_class("NSPasteboardItem") fn item_cls() -> ns.Cls
     @objc_class("NSArray") fn array_cls() -> ns.Cls
     @objc("arrayWithObject:") fn one(c: ns.Cls, o: ns.Obj) -> ns.Obj
+    @objc("title") fn note_title(o: ns.Obj) -> ns.Obj
+    @objc("body") fn note_body(o: ns.Obj) -> ns.Obj
     @objc("count") fn count(a: ns.Obj) -> u64
     @objc("objectAtIndex:") fn at(a: ns.Obj, i: u64) -> ns.Obj
     @objc_class("NSImage") fn image_cls() -> ns.Cls
@@ -42,12 +44,15 @@ fn sendable(types: Vec<str>) -> bool {
     found
 }
 
+fn types_of(b: ns.Obj) -> Vec<str> needs { Pb, ns.Rt } {
+    let types: Vec<str> = []
+    if Pb.types(b) is .Some(list) { for i in 0..Pb.count(list) { types.push(ns.str_of(Pb.at(list, i))) } }
+    types
+}
+
 /// Text on `b` that may be sent, if the pasteboard did not change while it was read.
 fn outgoing(b: ns.Obj, version: i64) -> Option<str> needs { Pb, ns.Rt } {
-    let .Some(list) = Pb.types(b) else { return .None }
-    let types: Vec<str> = []
-    for i in 0..Pb.count(list) { types.push(ns.str_of(Pb.at(list, i))) }
-    if !sendable(types) { return .None }
+    if !sendable(types_of(b)) { return .None }
     let .Some(s) = Pb.text(b, ns.text(TEXT)) else { return .None }
     let text = ns.str_of(s)
     if wire.allowed(text) && Pb.version(b) == version { .Some(text) } else { .None }

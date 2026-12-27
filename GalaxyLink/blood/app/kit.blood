@@ -7,6 +7,11 @@ priv extern service Kit {
     @objc("sharedApplication") fn shared(c: ns.Cls) -> ns.Obj
     @objc("setActivationPolicy:") fn set_policy(a: ns.Obj, p: i64) -> bool
     @objc("setDelegate:") fn set_delegate(o: ns.Obj, d: Option<ns.Obj>)
+    @objc("setServicesProvider:") fn set_services(a: ns.Obj, provider: Option<ns.Obj>)
+    @objc("activateIgnoringOtherApps:") fn activate(a: ns.Obj, always: bool)
+    @objc("currentEvent") fn current_event(a: ns.Obj) -> Option<ns.Obj>
+    @objc("type") fn event_type(e: ns.Obj) -> u64
+    @objc("modifierFlags") fn modifiers(e: ns.Obj) -> u64
     @objc("run") fn run(a: ns.Obj)
     @objc("terminate:") fn terminate(a: ns.Obj, sender: Option<ns.Obj>)
 
@@ -14,7 +19,8 @@ priv extern service Kit {
     @objc("systemStatusBar") fn system_bar(c: ns.Cls) -> ns.Obj
     @objc("statusItemWithLength:") fn status_item(b: ns.Obj, length: f64) -> ns.Obj
     @objc("button") fn button(i: ns.Obj) -> Option<ns.Obj>
-    @objc("setMenu:") fn set_menu(i: ns.Obj, m: ns.Obj)
+    @objc("sendActionOn:") fn send_action_on(b: ns.Obj, events: u64) -> i64
+    @objc("bounds") fn bounds(v: ns.Obj) -> ns.Rect
     @objc("setImage:") fn set_image(o: ns.Obj, i: Option<ns.Obj>)
     @objc("setTemplate:") fn set_template(i: ns.Obj, on: bool)
     @objc("setToolTip:") fn set_tooltip(o: ns.Obj, t: ns.Obj)
@@ -22,10 +28,33 @@ priv extern service Kit {
     @objc("imageWithSystemSymbolName:accessibilityDescription:")
     fn symbol(c: ns.Cls, name: ns.Obj, label: Option<ns.Obj>) -> Option<ns.Obj>
 
+    @objc("imageNamed:") fn named(c: ns.Cls, name: ns.Obj) -> Option<ns.Obj>
+    @objc("setAccessibilityDescription:") fn describe(i: ns.Obj, t: ns.Obj)
+
+    @objc_class("NSPopover") fn popover_cls() -> ns.Cls
+    @objc("setBehavior:") fn set_behavior(p: ns.Obj, b: i64)
+    @objc("setAnimates:") fn set_animates(p: ns.Obj, on: bool)
+    @objc("setContentViewController:") fn set_controller(p: ns.Obj, c: ns.Obj)
+    @objc("setContentSize:") fn set_content_size(p: ns.Obj, move s: ns.Size)
+    @objc("isShown") fn is_shown(p: ns.Obj) -> bool
+    @objc("performClose:") fn perform_close(p: ns.Obj, sender: Option<ns.Obj>)
+    @objc("showRelativeToRect:ofView:preferredEdge:") fn show_popover(p: ns.Obj, move r: ns.Rect, v: ns.Obj, edge: u64)
+    @objc("view") fn view_of(c: ns.Obj) -> ns.Obj
+    @objc("window") fn window_of(v: ns.Obj) -> Option<ns.Obj>
+    @objc("makeKeyWindow") fn make_key(w: ns.Obj)
+
     @objc_class("NSMenu") fn menu_cls() -> ns.Cls
     @objc("initWithTitle:") fn init_title(o: ns.Obj, t: ns.Obj) -> ns.Obj
     @objc("setAutoenablesItems:") fn set_autoenables(m: ns.Obj, on: bool)
     @objc("removeAllItems") fn remove_all(m: ns.Obj)
+    @objc("popUpMenuPositioningItem:atLocation:inView:")
+    fn pop_up(m: ns.Obj, i: Option<ns.Obj>, move at: ns.Point, v: Option<ns.Obj>) -> bool
+    @objc("supermenu") fn parent_menu(m: ns.Obj) -> Option<ns.Obj>
+    @objc("indexOfItemWithSubmenu:") fn index_of_submenu(m: ns.Obj, s: ns.Obj) -> i64
+    @objc("itemAtIndex:") fn item_at(m: ns.Obj, i: i64) -> ns.Obj
+    @objc("itemWithTag:") fn item_tagged(m: ns.Obj, tag: i64) -> Option<ns.Obj>
+    @objc("setKeyEquivalent:") fn set_key(i: ns.Obj, k: ns.Obj)
+    @objc("setKeyEquivalentModifierMask:") fn set_modifiers(i: ns.Obj, m: u64)
     @objc("addItem:") fn add_item(m: ns.Obj, i: ns.Obj)
     @objc_class("NSMenuItem") fn item_cls() -> ns.Cls
     @objc("separatorItem") fn separator(c: ns.Cls) -> ns.Obj
@@ -43,7 +72,7 @@ priv extern service Kit {
 
     @objc_class("NSView") fn view_cls() -> ns.Cls
     @objc_class("NSSegmentedControl") fn segmented_cls() -> ns.Cls
-    @objc("initWithFrame:") fn init_frame(o: ns.Obj, move r: Rect) -> ns.Obj
+    @objc("initWithFrame:") fn init_frame(o: ns.Obj, move r: ns.Rect) -> ns.Obj
     @objc("setAutoresizingMask:") fn set_autoresizing(v: ns.Obj, mask: u64)
     @objc("addSubview:") fn add_subview(v: ns.Obj, s: ns.Obj)
     @objc("setTrackingMode:") fn set_tracking(s: ns.Obj, mode: u64)
@@ -76,6 +105,10 @@ priv extern service Kit {
     @objc_class("NSWorkspace") fn workspace_cls() -> ns.Cls
     @objc("sharedWorkspace") fn workspace(c: ns.Cls) -> ns.Obj
     @objc("openURL:") fn open(w: ns.Obj, u: ns.Obj) -> bool
+    @objc("notificationCenter") fn workspace_center(w: ns.Obj) -> ns.Obj
+    @objc("addObserver:selector:name:object:")
+    fn observe(c: ns.Obj, target: ns.Obj, s: ns.Sel, name: ns.Obj, from: Option<ns.Obj>)
+    @objc("removeObserver:") fn unobserve(c: ns.Obj, target: ns.Obj)
     @objc_class("NSBundle") fn bundle_cls() -> ns.Cls
     @objc("mainBundle") fn main_bundle(c: ns.Cls) -> ns.Obj
     @objc("bundlePath") fn bundle_path(b: ns.Obj) -> ns.Obj
@@ -83,7 +116,6 @@ priv extern service Kit {
     @objc_class("NSTimer") fn timer_cls() -> ns.Cls
     @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:")
     fn timer(c: ns.Cls, secs: f64, target: ns.Obj, s: ns.Sel, info: Option<ns.Obj>, repeats: bool) -> ns.Obj
-    @objc("setTolerance:") fn set_tolerance(t: ns.Obj, secs: f64)
     @objc("invalidate") fn invalidate(t: ns.Obj)
 
     @objc_class("NSNetService") fn service_cls() -> ns.Cls
@@ -97,6 +129,15 @@ priv extern service Kit {
     @objc_class("UNMutableNotificationContent") fn content_cls() -> ns.Cls
     @objc("setTitle:") fn set_title(c: ns.Obj, t: ns.Obj)
     @objc("setBody:") fn set_body(c: ns.Obj, t: ns.Obj)
+    @objc("setCategoryIdentifier:") fn set_category(c: ns.Obj, id: ns.Obj)
+    @objc("categoryIdentifier") fn category_of(c: ns.Obj) -> ns.Obj
+    @objc("setNotificationCategories:") fn set_categories(c: ns.Obj, all: ns.Obj)
+    @objc("setByAddingObject:") fn adding(all: ns.Obj, more: ns.Obj) -> ns.Obj
+    @objc("actionIdentifier") fn action_of(response: ns.Obj) -> ns.Obj
+    @objc("notification") fn notification_of(response: ns.Obj) -> ns.Obj
+    @objc("request") fn request_of(notification: ns.Obj) -> ns.Obj
+    @objc("identifier") fn request_id(request: ns.Obj) -> ns.Obj
+    @objc("copy") fn copy(o: ns.Obj) -> ns.Obj
     @objc_class("UNNotificationRequest") fn request_cls() -> ns.Cls
     @objc("requestWithIdentifier:content:trigger:")
     fn request(c: ns.Cls, id: ns.Obj, content: ns.Obj, trigger: Option<ns.Obj>) -> ns.Obj
@@ -158,6 +199,11 @@ priv extern service Kit {
     @c_symbol("gl_app_menu_open") fn cb_menu_open() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_menu_closed") fn cb_menu_closed() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_menu_update") fn cb_menu_update() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_clicked") fn cb_clicked() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_sleep") fn cb_sleep() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_wake") fn cb_wake() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_responded") fn cb_response() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> ()>
+    @c_symbol("gl_app_click") fn cb_click() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_row") fn cb_row() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_segment") fn cb_segment() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_poll") fn cb_poll() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>

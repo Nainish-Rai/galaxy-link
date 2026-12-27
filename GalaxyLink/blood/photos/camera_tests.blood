@@ -1,0 +1,206 @@
+/// Generated pictures only. Nothing here lists cameras or talks to the system extension manager.
+namespace photos
+
+priv extern service Draw {
+    fn space() -> ns.Obj = "CGColorSpaceCreateDeviceRGB"
+    fn canvas(data: u64, w: u64, h: u64, bits: u64, row: u64, space: ns.Obj, info: u32) -> ns.Obj = "CGBitmapContextCreate"
+    fn color(c: ns.Obj, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
+    fn fill(c: ns.Obj, move r: ns.Rect) = "CGContextFillRect"
+    fn image(c: ns.Obj) -> ns.Obj = "CGBitmapContextCreateImage"
+    fn writer(d: ns.Obj, kind: ns.Obj, n: u64, o: Option<ns.Obj>) -> ns.Obj = "CGImageDestinationCreateWithData"
+    fn add(d: ns.Obj, i: ns.Obj, o: Option<ns.Obj>) = "CGImageDestinationAddImage"
+    fn finish(d: ns.Obj) -> bool = "CGImageDestinationFinalize"
+    fn pixel(b: ns.Obj, x: u32, y: u32) -> u32 = "gl_photos_pixel"
+    fn valid(b: ns.Obj) -> bool = "gl_photos_valid"
+    fn sample_ok(b: ns.Obj) -> bool = "gl_photos_sample_ok"
+    @objc_class("NSMutableData") fn data_cls() -> ns.Cls
+    @objc("length") fn length(d: ns.Obj) -> u64
+    @objc("getBytes:length:") fn bytes(d: ns.Obj, mut b: [u8])
+}
+
+/// A `w` by `h` picture filled with one color.
+fn sample(w: u64, h: u64, kind: str, r: f64, g: f64, b: f64) -> Vec<u8> needs { Draw, Im, ns.Rt } {
+    ns.pooled() {
+        let space = Draw.space()
+        let c = Draw.canvas(0, w, h, 8, w * 4, space, 1)
+        Draw.color(c, r, g, b, 1.0)
+        Draw.fill(c, ns.rect(0.0, 0.0, w.to_f64(), h.to_f64()))
+        let i = Draw.image(c)
+        let d = ns.Rt.autorelease(ns.Rt.new(Draw.data_cls()))
+        let out = Draw.writer(d, ns.text(kind), 1, .None)
+        Draw.add(out, i, .None)
+        let _ = Draw.finish(out)
+        for o in [out, i, c, space] { Im.cf_release(o) }
+        let b: Vec<u8> = Vec.filled(Draw.length(d), 0u8)
+        let n = b.len()
+        Draw.bytes(d, mut b.items.slice_mut(0, n))
+        b
+    }
+}
+fn jpeg(w: u64, h: u64) -> Vec<u8> needs { Draw, Im, ns.Rt } { sample(w, h, "public.jpeg", 1.0, 0.0, 0.0) }
+
+fn b64(b: [u8]) -> str { std.enc.base64_str(b, .Standard) }
+
+/// `b` with its declared size replaced by `w` by `h`.
+priv fn resized(b: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
+    let out = b.clone()
+    let i: u64 = 2
+    while i + 9 < out.len() {
+        if out[i] == 0xff && (out[i + 1] == 0xc0 || out[i + 1] == 0xc2) {
+            out[i + 5] = (h >> 8).to_u8()
+            out[i + 6] = h.to_u8()
+            out[i + 7] = (w >> 8).to_u8()
+            out[i + 8] = w.to_u8()
+            break
+        }
+        i += 2 + out[i + 2].to_u64() * 256 + out[i + 3].to_u64()
+    }
+    out
+}
+
+priv fn accepts(b: [u8], limit: Limit) -> bool needs { Im, ns.Rt } {
+    match decode(b, limit) {
+        .Some(i) => {
+            Im.cf_release(i)
+            true
+        }
+        .None => false
+    }
+}
+
+test "base64 has one spelling" {
+    assert base64("AAEC") == .Some([0u8, 1, 2])
+    for bad in ["", "AAEC\n", "AAE", "AAF=x", "AB==", "A A=", "AAEC===="] { assert base64(bad) is .None }
+}
+
+test "webcam frames" {
+    provide { ns.Rt, Im, Draw } {
+        let good = jpeg(96, 64)
+        assert accepts(good, WEBCAM_LIMIT) && accepts(jpeg(480, 640), WEBCAM_LIMIT) && accepts(jpeg(640, 480), WEBCAM_LIMIT)
+        assert !accepts(jpeg(641, 480), WEBCAM_LIMIT) && !accepts(jpeg(640, 481), WEBCAM_LIMIT) && !accepts(jpeg(640, 640), WEBCAM_LIMIT)
+        assert !accepts([1u8, 2, 3], WEBCAM_LIMIT) && !accepts(good.view_of()[0..good.len() - 1], WEBCAM_LIMIT)
+        assert !accepts(sample(96, 64, "public.png", 1.0, 0.0, 0.0), WEBCAM_LIMIT)
+        assert !accepts(Vec.filled(65_537, 0u8), WEBCAM_LIMIT)
+        // Headers that promise a huge picture are refused before pixels exist.
+        assert !accepts(resized(good, 65_000, 65_000), WEBCAM_LIMIT) && !accepts(resized(good, 0, 64), WEBCAM_LIMIT)
+        let .Some(f) = decode_frame(b64(good)) else { assert false; return }
+        assert f.0 == good
+        Im.cf_release(f.1)
+        assert decode_frame("${b64(good)}\n") is .None && decode_frame("") is .None
+    }
+}
+
+test "damaged frames never crash or grow" {
+    provide { ns.Rt, Im, Draw } {
+        let good = jpeg(96, 64)
+        let seed: u64 = 99
+        for _ in 0..3000u64 {
+            let b = good.clone()
+            for _ in 0..1 + seed % 4 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                b[2 + (seed >> 20) % (b.len() - 4)] = (seed >> 40).to_u8()
+            }
+            if decode(b, WEBCAM_LIMIT) is .Some(i) {
+                assert Im.width(i) <= 640 && Im.height(i) <= 640 && Im.width(i) * Im.height(i) <= 640 * 480
+                Im.cf_release(i)
+            }
+        }
+    }
+}
+
+test "thumbnails" {
+    provide { ns.Rt, Im, Draw } {
+        let .Some(i) = thumbnail(b64(jpeg(1000, 400))) else { assert false; return }
+        assert Im.width(i) == 320 && Im.height(i) == 128
+        Im.cf_release(i)
+        for bad in [jpeg(1500, 40), sample(72, 40, "public.png", 0.0, 0.6, 1.0), Vec.filled(2_000, 45u8), resized(jpeg(72, 40), 1025, 40)] {
+            assert thumbnail(b64(bad)) is .None
+        }
+        let cut = jpeg(72, 40)
+        assert thumbnail(b64(cut.view_of()[0..cut.len() / 2])) is .None
+        assert thumbnail("not base64") is .None
+    }
+}
+
+priv fn red(pixel: u32) -> u32 { (pixel >> 16) & 255 }
+
+test "the camera buffer is upright and letterboxed" {
+    provide { ns.Rt, Im, Cam, Draw } {
+        let .Some(tall) = camera_buffer(jpeg(240, 320)) else { assert false; return }
+        assert Draw.valid(tall) && Draw.sample_ok(tall)
+        assert red(Draw.pixel(tall, 0, 240)) == 0 && red(Draw.pixel(tall, 320, 240)) > 230 && red(Draw.pixel(tall, 639, 240)) == 0
+        Im.cf_release(tall)
+        let .Some(wide) = camera_buffer(jpeg(640, 480)) else { assert false; return }
+        assert red(Draw.pixel(wide, 0, 240)) > 230 && red(Draw.pixel(wide, 639, 240)) > 230
+        Im.cf_release(wide)
+        assert camera_buffer(jpeg(1281, 40)) is .None && camera_buffer(jpeg(1000, 1000)) is .None
+        assert camera_buffer(sample(32, 32, "public.png", 1.0, 0.0, 0.0)) is .None
+        let cut = jpeg(240, 320)
+        assert camera_buffer(cut.view_of()[0..cut.len() - 1]) is .None
+        let .Some(small) = Cam.buffer(2, 2) else { assert false; return }
+        assert !Draw.valid(small) && !Draw.sample_ok(small)
+        Im.cf_release(small)
+    }
+}
+
+test "signing rules name only our bundles and a plain team" {
+    let team = "TESTONLY00"
+    assert signing_rule(HOST_ID, team) is .Some && signing_rule(EXTENSION_ID, team) is .Some
+    assert signing_rule("unrelated", team) is .None
+    for bad in ["", "TESTONLY0", "TESTONLY000", "testonly00", "TEST ONLY0", "TESTONL\"\"0", "TESTONLYÉ"] { assert signing_rule(HOST_ID, bad) is .None }
+    assert in_applications("/Applications/Galaxy Link.app") && !in_applications("/Users/x/Applications/Galaxy Link.app")
+    assert !in_applications("/Applications/Utilities/Galaxy Link.app")
+}
+
+test "an unsigned or foreign bundle is not our extension" {
+    provide { ns.Rt, Im, Cam, Kit } {
+        ns.pooled() {
+            assert !verifies_extension("/System/Applications/Calculator.app", "TESTONLY00")
+            assert !verifies_extension("/nonexistent.systemextension", "TESTONLY00")
+            // The rule text itself compiles.
+            let .Some(r) = Cam.requirement(ns.text(signing_rule(EXTENSION_ID, "TESTONLY00") ?? "")) else { assert false; return }
+            Im.cf_release(r)
+            assert own_team().is_empty() && !may_install() && !in_group("TESTONLY00") && !is_provisioned()
+        }
+    }
+}
+
+test "an ordinary build stays preview only" {
+    let c = Camera {}
+    let rows = c.rows()
+    assert rows.len() == 1 && rows[0].action == 0 && !rows[0].enabled
+    assert rows[0].title == "Preview only · Signed camera extension required"
+    assert !c.offer(100)
+    c.stop()
+    assert c.text().starts_with("Preview only")
+}
+
+test "a provisioned bridge" {
+    let c = Camera { provisioned: true, request: 1 }
+    assert c.rows().len() == 1
+    c.found(9, true)
+    assert !c.enabled
+    c.found(1, true)
+    assert c.enabled && c.rows()[1].title == "Deactivate Galaxy Camera…" && c.text() == "Galaxy Camera ready"
+    // One frame at a time, never over 64 KiB, and a report from before a stop changes nothing.
+    assert !c.offer(65_537) && c.offer(65_536) && !c.offer(10)
+    c.offered(0, true)
+    assert c.text() == "Galaxy Camera connected" && c.offer(10)
+    c.stop()
+    c.offered(0, true)
+    assert !c.streaming && c.offer(10)
+    c.offered(1, false)
+    assert c.text() == "Preview only · Camera sink unavailable"
+    c.request = 2
+    c.activating = false
+    assert !c.offer(10)
+    c.finished(2, true)
+    assert !c.enabled && c.text() == "Galaxy Camera inactive"
+    c.request = 3
+    c.activating = true
+    c.finished(3, false)
+    assert !c.enabled && c.text() == "Restart Mac to finish camera setup"
+    c.request = 4
+    c.failed(4)
+    assert c.text() == "Camera extension unavailable · Check System Settings"
+}

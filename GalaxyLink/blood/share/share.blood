@@ -1,1 +1,346 @@
+/// Files between the Mac and the phone: Universal Drop, the drop target on the status item and the
+/// Finder services. See `API.md` for how `app` and `photos` use it.
+///
+/// `Drop` in machine.blood decides, disk.blood touches files on a serial queue, and this file
+/// carries out effects on the main thread with nothing borrowed.
 namespace share
+
+/// What callers provide.
+pub bundle Mac = { ns.Rt, Kit, Disk }
+
+const EVENT_FILE: u32 = 1
+const EVENT_DOCUMENT: u32 = 2
+const EVENT_ADDRESS: u32 = 3
+const EVENT_PHOTO: u32 = 8
+priv const DOWNLOADS: u64 = 15
+priv const USER_DOMAIN: u64 = 1
+priv const OK: i64 = 1
+
+struct Share {
+    drop: Drop
+    downloads: str
+    disk: ns.Obj
+    /// Answers the timer and the Finder services.
+    target: ns.Obj
+    watch: Option<ns.Obj> = .None
+    /// The approved photo folder until its download starts, and who waits for the photo.
+    folder: Option<Folder> = .None
+    waiting: Option<std.ffi.CFn<fn(u64) -> ()>> = .None
+    route: str = ""
+    review: Option<Review> = .None
+    draining: bool = false
+}
+
+/// A Finder request being confirmed.
+struct Review { photo: bool, paths: Vec<str> }
+pub struct PhotoDone { pub id: str, pub path: str }
+struct Inspection { path: str, viewer: str }
+
+fn read<R: ?Discard>(move or: R, f: |Share| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box<Share, R>(ns.Rt.cell_get(ns.CELL_SHARE), f) ?? or
+}
+fn edit<R: ?Discard>(move or: R, f: |mut Share| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box_mut<Share, R>(ns.Rt.cell_get(ns.CELL_SHARE), f) ?? or
+}
+fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
+
+/// Changes the machine, then carries out what it asked for.
+priv fn change<R: ?Discard>(move or: R, f: |mut Drop| -> R from { f }) -> R needs { Mac } {
+    let r = edit(or) { mut s => f(mut s.drop) }
+    drain()
+    r
+}
+
+priv fn drain() needs { Mac } {
+    let mine = edit(false) { mut s =>
+        let free = !s.draining
+        s.draining = true
+        free
+    }
+    if !mine { return }
+    while (ns.pooled() { step() }) {}
+    edit(()) { mut s => s.draining = false }
+}
+
+/// Carries out the next effect. False when none is left.
+priv fn step() -> bool needs { Mac } {
+    let next: Option<Effect> = edit(Option<Effect>.None) { mut s => s.drop.todo.pop_front() }
+    let .Some(e) = move next else { return false }
+    carry_out(move e)
+    true
+}
+
+priv fn carry_out(move e: Effect) needs { Mac } {
+    match e {
+        .Send { serial, line } => if !Kit.app_send(line) { edit(()) { mut s => s.drop.send_failed(serial, now_ms()) } }
+        .Tell { line } => { let _ = Kit.app_send(line) }
+        .Confirm { line } => {
+            let ok = Kit.app_send(line)
+            edit(()) { mut s => s.drop.confirmed(ok, now_ms()) }
+        }
+        .Disk(job) => start_work(move job)
+        .Live { serial } => Disk.live(serial)
+        .Watch { on } => set_watch(on)
+        .Changed => Kit.app_changed()
+        .PhotoDone { id, path } => photo_done(id, path)
+        .Saved { path, document } => Kit.app_event(if document { EVENT_DOCUMENT } else { EVENT_FILE }, path)
+    }
+}
+
+// The disk queue
+
+priv fn start_work(move job: DiskJob) needs { Mac } {
+    let folder: Option<Folder> = if job is .Create { photo: true, .. } {
+        // The worker gets its own descriptor, because the grant can end first.
+        match (read(Option<Folder>.None) { s => s.folder.clone() }) { .Some(f) => f.share(), .None => .None }
+    } else {
+        .None
+    }
+    let work = Work { downloads: if job is .Create { read("") { s => s.downloads.clone() } } else { "" }, job: move job, folder }
+    let .Some(q) = read(Option<ns.Obj>.None) { s => .Some(s.disk) } else { return }
+    Kit.on_queue(q, std.hot.box_new_shared<Work>(move work), Kit.cb_work())
+}
+
+@c_fn("gl_share_work")
+pub fn on_work(work: u64) {
+    provide { Mac } {
+        ns.pooled() {
+            let .Some(w) = std.hot.try_box_into_inner<Work>(work) else { return }
+            if perform(move w) is .Some(a) { ns.main_async(std.hot.box_new_shared<Answer>(a), Kit.cb_answer()) }
+        }
+    }
+}
+
+@c_fn("gl_share_answer")
+pub fn on_answer(answer: u64) {
+    provide { Mac } {
+        let .Some(a) = std.hot.try_box_into_inner<Answer>(answer) else { return }
+        let id = if a is .Opened { new_id() } else { "" }
+        change(()) { mut d => d.disk(a, id, now_ms()) }
+    }
+}
+
+priv fn set_watch(on: bool) needs { Mac } {
+    if (edit(Option<ns.Obj>.None) { mut s => std.mem.replace(mut s.watch, .None) }) is .Some(t) {
+        Kit.invalidate(t)
+        ns.Rt.release(t)
+    }
+    if !on { return }
+    let .Some(target) = read(Option<ns.Obj>.None) { s => .Some(s.target) } else { return }
+    let t = ns.Rt.retain(Kit.timer(Kit.timer_cls(), 1.0, target, ns.sel("tick:"), .None, true))
+    edit(()) { mut s => s.watch = .Some(t) }
+}
+
+@c_fn("gl_share_tick")
+pub fn on_tick(this: ns.Obj, cmd: ns.Sel, timer: Option<ns.Obj>) {
+    provide { Mac } { change(()) { mut d => d.expire(now_ms()) } }
+}
+
+// Session
+
+/// Prepares sharing, saving into `Galaxy Link` inside `downloads`. An empty path means the user's
+/// Downloads folder. Call it once.
+pub fn start(downloads: str) needs { Mac } {
+    ns.pooled() {
+        let base = if downloads.is_empty() { user_downloads() } else { downloads.clone() }
+        let .Some(c) = ns.begin("GLShare") else { return }
+        let _ = Kit.add_action(c, ns.sel("tick:"), Kit.cb_tick(), c"v@:@")
+        let _ = Kit.add_service(c, ns.sel("sendToGalaxy:userData:error:"), Kit.cb_send(), c"v@:@@^@")
+        let _ = Kit.add_service(c, ns.sel("takePhotoWithGalaxy:userData:error:"), Kit.cb_photo(), c"v@:@@^@")
+        let s = Share { drop: Drop.new(), downloads: base, disk: Kit.serial_queue(c"local.galaxylink.drop", .None), target: ns.finish(c) }
+        ns.Rt.cell_set(ns.CELL_SHARE, std.hot.box_new<Share>(move s))
+    }
+}
+
+priv fn user_downloads() -> str needs { Mac } {
+    let found = Kit.search_paths(DOWNLOADS, USER_DOMAIN, true)
+    if Kit.count(found) == 0 { "" } else { ns.str_of(Kit.at(found, 0)) }
+}
+
+/// Ends every transfer. Partial files are removed on the disk queue.
+pub fn stop() needs { Mac } { clear() }
+pub fn clear() needs { Mac } { change(()) { mut d => d.clear() } }
+pub fn configure(enabled: bool, medium: str) needs { Mac } { change(()) { mut d => d.configure(enabled, medium) } }
+pub fn documents_enabled(on: bool) needs { Mac } { change(()) { mut d => d.allow_documents(on, now_ms()) } }
+/// The connection's name in Finder confirmations. A change cancels an open confirmation's effect.
+pub fn set_route(name: str) needs { ns.Rt } { edit(()) { mut s => s.route = name.clone() } }
+
+pub fn receive(line: [u8]) needs { Mac } {
+    let name = proposed_name(line)
+    let composed = if name.is_empty() { "" } else { ns.pooled() { compose(name) } }
+    change(()) { mut d => d.receive(line, composed, now_ms(), Disk.wall_ms()) }
+}
+
+priv fn compose(s: str) -> str needs { Mac } { ns.str_of(Kit.composed(ns.text(s))) }
+
+pub fn rows() -> Vec<state.Row> needs { ns.Rt } { read([]) { s => s.drop.rows() } }
+pub fn status() -> Vec<(str, str)> needs { ns.Rt } { read([]) { s => s.drop.status() } }
+pub fn available() -> bool needs { ns.Rt } { read(false) { s => s.drop.available } }
+/// The last saved file, and whether it came as a document.
+pub fn last_file() -> Option<(str, bool)> needs { ns.Rt } {
+    read(Option<(str, bool)>.None) { s => match s.drop.last { .Some(l) => .Some((l.path.clone(), l.document)), .None => .None } }
+}
+
+// Sending
+
+priv fn names_of(paths: Vec<str>) -> Vec<str> needs { Mac } {
+    let out: Vec<str> = []
+    for p in paths { out.push(compose(last_component(p))) }
+    out
+}
+
+pub fn can_enqueue(paths: Vec<str>) -> bool needs { Mac } {
+    let names = ns.pooled() { names_of(paths) }
+    read(false) { s => s.drop.can_enqueue(names) }
+}
+
+priv fn enqueue(paths: Vec<str>, document: bool) -> bool needs { Mac } {
+    let names = ns.pooled() { names_of(paths) }
+    change(false) { mut d => d.enqueue(paths, names, document, now_ms()) }
+}
+pub fn send_files(paths: Vec<str>) -> bool needs { Mac } { enqueue(paths, false) }
+pub fn send_document(path: str) -> bool needs { Mac } { enqueue([path.clone()], true) }
+
+/// The path of a local file URL.
+fn url_path(u: ns.Obj) -> Option<str> needs { Mac } {
+    if !Kit.is_file(u) { return .None }
+    let host = match Kit.host(u) { .Some(h) => ns.str_of(h), .None => "" }
+    if !host.is_empty() && host != "localhost" { return .None }
+    match Kit.path(u) { .Some(p) => .Some(ns.str_of(p)), .None => .None }
+}
+
+/// Local paths for an array of URLs. Anything else becomes an empty path, which no transfer accepts.
+fn url_paths(urls: ns.Obj) -> Vec<str> needs { Mac } {
+    let out: Vec<str> = []
+    for i in 0..Kit.count(urls) { out.push(url_path(Kit.at(urls, i)) ?? "") }
+    out
+}
+
+pub fn choose_files(document: bool) needs { Mac } {
+    let allowed = read(false) { s => s.drop.available && (!document || s.drop.documents) }
+    if allowed { ns.main_async(if document { 1 } else { 0 }, Kit.cb_choose()) }
+}
+
+/// Opens the panel. This is its own callback so that only it needs the block runtime.
+@c_fn("gl_share_choose")
+pub fn on_choose(ctx: u64) {
+    let document = ctx == 1
+    provide { Mac, objc.BlockSys, objc.DarwinBlockRuntime } { ns.pooled() {
+        let p = Kit.panel(Kit.panel_cls())
+        Kit.allow_folders(p, false)
+        Kit.allow_files(p, true)
+        Kit.resolve_aliases(p, false)
+        Kit.allow_many(p, !document)
+        Kit.set_title(p, ns.text(if document { "Continue on Galaxy" } else { "Send to Galaxy" }))
+        Kit.set_prompt(p, ns.text("Send"))
+        Kit.set_message(p, ns.text("Up to 256 MiB per file. Files are saved in Downloads/Galaxy Link on your Galaxy."))
+        Kit.activate(Kit.shared(Kit.app_cls()), true)
+        // AppKit answers once, on the main thread, and the answer gives this reference back.
+        let _ = ns.Rt.retain(p)
+        let done = Kit.picked() { answer =>
+            if answer == OK { picked(url_paths(Kit.urls(p)), document) }
+            ns.Rt.release(p)
+        }
+        defer objc.block_release(move done)
+        Kit.begin(p, done)
+    } }
+}
+
+priv fn picked(paths: Vec<str>, document: bool) needs { Mac } {
+    if !enqueue(paths, document) { change(()) { mut d => d.say_unavailable(now_ms()) } }
+}
+
+/// Shows a file in Finder.
+pub fn reveal(path: str) needs { Mac } {
+    ns.pooled() { Kit.show_files(Kit.workspace(Kit.workspace_cls()), one_url(path)) }
+}
+priv fn one_url(path: str) -> ns.Obj needs { Mac } {
+    Kit.one(Kit.array_cls(), Kit.file_url(Kit.url_cls(), ns.text(path)))
+}
+
+pub fn act(id: u64) needs { Mac } {
+    match id {
+        SEND_FILES => choose_files(false)
+        SEND_DOCUMENT => choose_files(true)
+        CANCEL_SEND => change(()) { mut d => d.cancel_up(now_ms()) }
+        CANCEL_DOWNLOAD => change(()) { mut d => d.cancel_down(now_ms()) }
+        _ => {
+            // A row drawn for an earlier file does nothing.
+            let file = read(Option<(str, bool)>.None) { s =>
+                if s.drop.last is .Some(l) && id / 2 == s.drop.file_row() / 2 { .Some((l.path.clone(), l.document)) } else { .None }
+            }
+            let .Some(f) = file else { return }
+            if id % 2 == 0 { reveal(f.0) } else if f.1 { open_document(f.0) }
+        }
+    }
+}
+
+// Opening a document. Its format is verified on the disk queue first.
+
+priv fn open_document(path: str) needs { Mac } {
+    let .Some(q) = read(Option<ns.Obj>.None) { s => .Some(s.disk) } else { return }
+    Kit.on_queue(q, std.hot.box_new_shared<Inspection>(Inspection { path: path.clone(), viewer: "" }), Kit.cb_inspect())
+}
+
+@c_fn("gl_share_inspect")
+pub fn on_inspect(ctx: u64) {
+    provide { Mac } {
+        let .Some(i) = std.hot.try_box_into_inner<Inspection>(ctx) else { return }
+        let found = ns.pooled() { viewer(i.path) }
+        ns.main_async(std.hot.box_new_shared<Inspection>(Inspection { path: i.path.clone(), viewer: found }), Kit.cb_inspected())
+    }
+}
+
+@c_fn("gl_share_inspected")
+pub fn on_inspected(ctx: u64) {
+    provide { Mac, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let .Some(i) = std.hot.try_box_into_inner<Inspection>(ctx) else { return }
+        if (match last_file() { .Some(f) => f.0 != i.path, .None => true }) { return }
+        ns.pooled() {
+            let w = Kit.workspace(Kit.workspace_cls())
+            let app: Option<ns.Obj> = if i.viewer.is_empty() { .None } else { Kit.app_url(w, ns.text(i.viewer)) }
+            let .Some(a) = app else {
+                change(()) { mut d => d.say("Use Show in Finder for this document", now_ms()) }
+                return
+            }
+            let done = Kit.opened() { _app, error =>
+                if error.is_some() { ns.main_async(0, Kit.cb_not_opened()) }
+            }
+            defer objc.block_release(move done)
+            Kit.open(w, one_url(i.path), a, Kit.configuration(Kit.configuration_cls()), done)
+        }
+    }
+}
+
+@c_fn("gl_share_not_opened")
+pub fn on_not_opened(ctx: u64) { provide { Mac } { change(()) { mut d => d.say("Couldn’t open the document", now_ms()) } } }
+
+// Photos
+
+/// Accepts one coming transfer as a photo for `folder`, or for Downloads/Galaxy Link when empty.
+/// The folder is pinned now. `done` gets a context for `photo_result`, exactly once.
+pub fn expect_photo(id: str, folder: str, deadline_ms: u64, done: std.ffi.CFn<fn(u64) -> ()>) -> bool needs { Mac } {
+    if !(read(false) { s => s.drop.can_expect(id, deadline_ms, Disk.wall_ms()) && s.waiting.is_none() }) { return false }
+    let pinned: Option<Folder> = if folder.is_empty() { .None } else { Folder.open(folder) }
+    if !folder.is_empty() && pinned.is_none() { return false }
+    edit(()) { mut s =>
+        s.folder = pinned.clone()
+        s.waiting = .Some(done)
+        s.drop.expect(id, deadline_ms)
+    }
+    true
+}
+
+priv fn photo_done(id: str, path: str) needs { Mac } {
+    if (edit(Option<Folder>.None) { mut s => std.mem.replace(mut s.folder, .None) }) is .Some(f) { f.close() }
+    let waiting = edit(Option<std.ffi.CFn<fn(u64) -> ()>>.None) { mut s => std.mem.replace(mut s.waiting, .None) }
+    let .Some(f) = waiting else { return }
+    let ctx = std.hot.box_new<PhotoDone>(PhotoDone { id: id.clone(), path: path.clone() })
+    Kit.call(f, ctx)
+    let _ = photo_result(ctx)
+}
+
+/// The outcome behind a `done` callback. The path is empty when no photo was saved.
+pub fn photo_result(ctx: u64) -> Option<PhotoDone> { std.hot.try_box_into_inner<PhotoDone>(ctx) }
+pub fn receiving_photo(id: str) -> bool needs { ns.Rt } { read(false) { s => s.drop.receiving_photo(id) } }
+pub fn cancel_photo(id: str, notify: bool) needs { Mac } { change(()) { mut d => d.cancel_photo(id, notify, now_ms()) } }

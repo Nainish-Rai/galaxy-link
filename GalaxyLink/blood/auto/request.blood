@@ -1,0 +1,128 @@
+/// Galaxy Hotspot's glue: the Wi-Fi monitor, notifications, frames and timers.
+namespace auto
+
+priv const WIFI: i32 = 1
+priv const SATISFIED: i32 = 1
+
+priv fn watch_wifi() needs { Glue } {
+    let m = Os.path_monitor(WIFI)
+    let changed = Os.path_block() { path =>
+        ns.main_async(if Os.path_status(path) == SATISFIED { 1 } else { 0 }, Os.cb_wifi())
+    }
+    Os.on_path(m, changed)
+    objc.block_release(move changed)
+    Os.path_queue(m, ns.Rt.main_queue())
+    Os.start_paths(m)
+    edit(()) { mut a => a.monitor = .Some(m) }
+}
+
+@c_fn("gl_auto_wifi")
+pub fn on_wifi(up: u64) { provide { Mac, RealDesk } { ns.pooled() { wifi_changed(up == 1) } } }
+
+fn wifi_changed(up: bool) needs { Glue } {
+    let now = Desk.uptime()
+    run(edit([]) { mut a => a.hotspot.wifi(up, now) })
+    if !up { ns.main_after(8_100, 0, Os.cb_consider()) }
+}
+
+@c_fn("gl_auto_consider")
+pub fn on_consider(ctx: u64) { provide { Mac, RealDesk } { ns.pooled() { consider() } } }
+
+priv fn fresh_id() -> str needs { ns.Rt, Ax } { ns.str_of(Ax.uuid_text(Ax.uuid(Ax.uuid_cls()))) }
+
+fn consider() needs { Glue } {
+    let now = Desk.uptime()
+    let id = "$HOTSPOT_CATEGORY.${fresh_id()}"
+    run(edit([]) { mut a => a.hotspot.consider(now, id) })
+}
+
+priv fn run(effects: Vec<HotspotEffect>) needs { Glue } {
+    for e in effects {
+        match e {
+            .Changed => Os.app_changed()
+            .After { ms, token } => ns.main_after(ms, token, Os.cb_hotspot_timer())
+            .Offer { id } => {
+                Os.app_notify(id, "Wi-Fi disconnected", "Request a hotspot from your Galaxy. You turn it on from your phone.", HOTSPOT_CATEGORY)
+                ns.main_after(90_000, std.hot.box_new<str>(id.clone()), Os.cb_withdraw())
+            }
+            .Withdraw { id } => Os.app_unnotify(id)
+        }
+    }
+}
+
+@c_fn("gl_auto_hotspot_timer")
+pub fn on_hotspot_timer(token: u64) { provide { Mac, RealDesk } { run(edit([]) { mut a => a.hotspot.expire(token) }) } }
+
+@c_fn("gl_auto_withdraw")
+pub fn on_withdraw(id: u64) {
+    provide { Mac, RealDesk } {
+        let .Some(name) = std.hot.try_box_into_inner<str>(id) else { return }
+        run(edit([]) { mut a => a.hotspot.withdraw_if(name) })
+    }
+}
+
+/// Whether the phone accepts hotspot requests on this connection.
+fn do_hotspot_configure(enabled: bool) needs { Glue } {
+    if !enabled {
+        do_clear()
+        return
+    }
+    edit(()) { mut a => a.hotspot.enabled = true }
+    ns.pooled() { consider() }
+}
+
+/// Follows the alert switches on both devices. Turning alerts off takes back an offer on screen.
+fn do_hotspot_allow_alerts(on: bool) needs { Glue } { run(edit([]) { mut a => a.hotspot.allow(on) }) }
+
+/// Asks the phone. It only opens a screen there, and its owner turns the hotspot on.
+fn do_hotspot_request() needs { Glue } {
+    ns.pooled() {
+        if !read(false, { a => a.hotspot.can_request() }) { return }
+        run(edit([]) { mut a => a.hotspot.withdraw() })
+        let id = fresh_id().lower()
+        let at = (Ax.since_1970(Ax.date(Ax.date_cls())) * 1000.0).to_i64()
+        let sent = Os.app_send(request_frame(id, at))
+        run(edit([]) { mut a => a.hotspot.requested(id, sent) })
+    }
+}
+
+/// A `hotspotResult` frame.
+fn do_receive(line: [u8]) needs { Glue } { run(edit([]) { mut a => a.hotspot.receive(line) }) }
+
+pub fn hotspot_feedback() -> str needs { ns.Rt } { read("") { a => a.hotspot.feedback.clone() } }
+/// Whether a request can be made now.
+pub fn hotspot_ready() -> bool needs { ns.Rt } { read(false) { a => a.hotspot.can_request() } }
+
+/// The notification category to register, with its Request Hotspot button.
+pub fn hotspot_category() -> ns.Obj needs { ns.Rt, Os } {
+    // Requires an unlocked Mac.
+    let action = Os.action(Os.action_cls(), ns.text(REQUEST_ACTION), ns.text("Request Hotspot"), 1)
+    let none = Os.empty(Os.array_cls())
+    Os.category(Os.category_cls(), ns.text(HOTSPOT_CATEGORY), Os.one(Os.array_cls(), action), none, 0)
+}
+
+/// Takes a `UNNotificationResponse`, answering whether it was the current offer.
+fn do_hotspot_respond(response: ns.Obj) -> bool needs { Glue } {
+    ns.pooled() {
+        let id = ns.str_of(Os.identifier(Os.request(Os.notification(response))))
+        answer(id, ns.str_of(Os.action_id(response)))
+    }
+}
+
+fn answer(id: str, action: str) -> bool needs { Glue } {
+    if !read(false, { a => a.hotspot.is_offer(id) }) { return false }
+    if action == REQUEST_ACTION || action == DEFAULT_ACTION { do_hotspot_request() }
+    true
+}
+
+priv fn toggle_offers() needs { Glue } {
+    let on = !read(true) { a => a.hotspot.offers }
+    set_flag(OFFER_KEY, on)
+    run(edit([]) { mut a =>
+        a.hotspot.offers = on
+        if on { [] } else { a.hotspot.withdraw() }
+    })
+    Os.app_changed()
+}
+
+pub fn hotspot_rows() -> Vec<state.Row> needs { ns.Rt } { read([]) { a => a.hotspot.rows() } }

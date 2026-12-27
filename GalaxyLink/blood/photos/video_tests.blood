@@ -1,0 +1,128 @@
+/// The Mac half of tests/webcam.swift, without a window or pictures.
+namespace photos
+
+priv const ID: str = "c5900019-1dbf-40a3-b862-8bb288a1c1dc"
+
+priv fn on_wifi() -> Video {
+    let v = Video {}
+    v.configure(true, "wifi")
+    v
+}
+priv fn begun() -> Video {
+    let v = on_wifi()
+    v.started(ID, true, 1_000)
+    let _ = v.take()
+    v
+}
+priv fn state_line(id: str, s: str) -> Vec<u8> { std.bytes.of_str("{\"kind\":\"webcamState\",\"id\":\"$id\",\"state\":\"$s\"}") }
+priv fn frame_line(id: str, seq: str) -> Vec<u8> { std.bytes.of_str("{\"kind\":\"webcamFrame\",\"id\":\"$id\",\"seq\":$seq,\"data\":\"AAAA\"}") }
+priv fn stop_line(at: u64) -> VideoEffect { .Send { line: webcam_line(ID, "stop", 0, at), ack: false } }
+
+test "only shared Wi-Fi can start a webcam" {
+    let v = Video {}
+    assert !v.can_start() && v.rows().is_empty()
+    for medium in ["mobile", "bluetooth", ""] {
+        v.configure(true, medium)
+        assert !v.can_start()
+        assert !v.rows()[0].enabled && v.rows()[0].subtitle == "Connect both devices to the same Wi-Fi"
+    }
+    v.configure(true, "wifi")
+    assert v.can_start() && v.rows()[0].enabled && v.rows()[0].title == "Start Galaxy Webcam…"
+    v.started(ID, false, 0)
+    assert v.can_start() && v.rows()[0].subtitle == "Couldn’t reach your Galaxy"
+    v.started(ID, true, 0)
+    assert !v.can_start() && v.rows()[1].title == "Cancel Webcam Request"
+    assert wire.frame(std.bytes.of_str(webcam_line(ID, "start", 0, 9)), false) is .Some
+    assert wire.frame(std.bytes.of_str(webcam_line(ID, "ack", 4, 9)), false) is .Some
+}
+
+test "frames need approval, the right session, the next number and a free decoder" {
+    let v = begun()
+    v.receive(state_line("c5900019-1dbf-40a3-b862-8bb288a1c1dd", "live"), 1_000, 0)
+    v.receive(frame_line(ID, "1"), 1_000, 0)
+    assert !v.live && v.take().is_empty()
+    v.receive(state_line(ID, "waiting"), 1_000, 0)
+    v.receive(state_line(ID, "live"), 1_000, 0)
+    assert v.live && v.take().contains(.Live)
+    v.receive(state_line(ID, "live"), 1_000, 0)
+    for bad in ["true", "2", "0", "-1", "1.5", "\"1\""] { v.receive(frame_line(ID, bad), 1_000, 0) }
+    assert v.take().is_empty()
+    v.receive(frame_line(ID, "1"), 1_000, 0)
+    v.receive(frame_line(ID, "1"), 1_000, 0)
+    v.receive(frame_line(ID, "2"), 1_000, 0)
+    assert v.take().len() == 1
+    assert v.decoded(ID, true, 1_000, 77)
+    let ack: VideoEffect = .Send { line: webcam_line(ID, "ack", 1, 77), ack: true }
+    let shown: VideoEffect = .Show { first: true }
+    let out = v.take()
+    assert out.len() == 2 && out[0] == ack && out[1] == shown
+    v.receive(frame_line(ID, "1"), 1_000, 0)
+    assert v.take().is_empty()
+    v.receive(frame_line(ID, "2"), 1_000, 0)
+    assert v.decoded(ID, true, 1_000, 0) && !v.decoded(ID, true, 1_000, 0)
+    assert v.sequence == 2 && v.detail("x") == "Live · x"
+}
+
+test "a stopped session ignores its pending decode" {
+    let v = begun()
+    v.receive(state_line(ID, "live"), 1_000, 0)
+    v.receive(frame_line(ID, "1"), 1_000, 0)
+    let _ = v.take()
+    v.stop(5)
+    let out = v.take()
+    assert out.len() == 3 && out[0] == VideoEffect.Finished && out[1] == stop_line(5)
+    assert !v.decoded(ID, true, 1_000, 0) && v.take().is_empty()
+    v.stop(6)
+    assert v.take().is_empty()
+}
+
+test "an unreadable frame ends the session and tells the phone" {
+    let v = begun()
+    v.receive(state_line(ID, "live"), 1_000, 0)
+    v.receive(frame_line(ID, "1"), 1_000, 0)
+    let _ = v.take()
+    assert !v.decoded(ID, false, 1_000, 3)
+    assert !v.active() && v.feedback == "Invalid webcam frame" && v.take().contains(stop_line(3))
+}
+
+test "approval takes at most 65 seconds and frames 12" {
+    let v = begun()
+    v.expire(65_999, 0)
+    assert v.active()
+    v.expire(66_000, 4)
+    assert !v.active() && v.feedback == "Webcam timed out" && v.take().contains(stop_line(4))
+    let w = begun()
+    w.receive(state_line(ID, "live"), 2_000, 0)
+    w.expire(13_999, 0)
+    assert w.active()
+    w.receive(frame_line(ID, "1"), 14_000, 0)
+    assert !w.active()
+}
+
+test "losing Wi-Fi ends the session without a message" {
+    let v = begun()
+    v.receive(state_line(ID, "live"), 1_000, 0)
+    let _ = v.take()
+    v.configure(true, "mobile")
+    let out = v.take()
+    assert !v.active() && v.feedback == "Webcam disconnected" && out.len() == 2 && out[0] == VideoEffect.Finished
+    v.receive(frame_line(ID, "1"), 1_000, 0)
+    assert v.take().is_empty() && !v.can_start()
+    v.clear()
+    assert v.feedback.is_empty() && v.rows().is_empty()
+}
+
+test "every reason the phone gives" {
+    let cases: Vec<(str, str)> = [("expired", "Webcam request expired"), ("denied", "Webcam request declined"), ("busy", "Galaxy camera is busy"), ("stopped", ""), ("failed", "Galaxy camera unavailable")]
+    for c in cases {
+        let v = begun()
+        v.receive(state_line(ID, c.0), 1_000, 0)
+        assert !v.active() && v.feedback == c.1 && v.take().len() == 2
+    }
+}
+
+test "webcam status names no session" {
+    let v = begun()
+    let text = std.text.join(v.status().map { s => "${s.0}=${s.1}" }, ",")
+    assert text == "webcamEnabled=true,webcamReady=true,webcamRequested=true,webcamLive=false"
+}

@@ -23,6 +23,14 @@ pub struct Model {
     pub authorization: str = "unknown"
     pub last_error: str = ""
     pub probe: str = ""
+    /// The phone speaks 1.7's sharing protocol, or 2.0's on top of it.
+    pub continuity: bool = false
+    pub version_two: bool = false
+    /// The phone reported status without either, so it needs an update for sharing.
+    pub legacy: bool = false
+    pub phone_replies: bool = false
+    pub phone_dismiss: bool = false
+    pub sleeping: bool = false
     pub handoffs: u64 = 0
     pub mobile_tests: u64 = 0
     pub bluetooth_tests: u64 = 0
@@ -36,7 +44,8 @@ pub struct Model {
     pub tests: u64 = 0
 }
 
-/// Menu actions owned by `app`. Phone controls use 100-199 and calls 200 and up.
+/// Menu actions owned by `app`. Phone controls use 100-199, calls 200-399 and 1000 up, and
+/// the feature packages everything between.
 pub const TOGGLE_BLUETOOTH: u64 = 1
 pub const RESUME_WIFI: u64 = 2
 pub const TEST_FALLBACK: u64 = 3
@@ -46,6 +55,8 @@ pub const TOGGLE_ALERTS: u64 = 6
 pub const OPEN_SETTINGS: u64 = 7
 pub const TEST_LINK: u64 = 8
 pub const QUIT: u64 = 9
+pub const FEATURES_FIRST: u64 = 400
+pub const FEATURES_END: u64 = 1000
 
 pub fn Model.route_name(m: Model) -> str {
     match m.medium {
@@ -60,7 +71,7 @@ pub fn Model.tooltip(m: Model) -> str {
 }
 
 pub fn Model.symbol(m: Model) -> str {
-    if m.connected { "iphone.radiowaves.left.and.right" } else { "iphone.slash" }
+    if m.connected { "link" } else { "iphone.slash" }
 }
 
 /// Discovery only runs while no local link can carry data.
@@ -80,19 +91,47 @@ pub fn Model.reset_phone(mut m: Model) {
     m.probe = ""
 }
 
-/// The whole menu, in display order.
-pub fn rows(m: Model, controls: Vec<state.Row>, calls: state.Row) -> Vec<state.Row> {
-    let out: Vec<state.Row> = [state.header("Galaxy Link")]
-    let charge = if m.battery >= 0 && m.battery <= 100 { "  ·  ${m.battery}% battery" } else { "" }
-    out.push(state.info(if m.connected { "Connected over ${m.route_name()}$charge" } else if m.ready { "Waiting for phone" } else { "Starting connection…" }))
-    if !m.last_error.is_empty() { out.push(state.info(m.last_error)) }
-    if m.bluetooth_on {
-        out.push(state.info(if m.nearby { "Galaxy nearby" } else if m.radio == "Bluetooth ready" { "Looking for Galaxy nearby" } else { m.radio }))
+pub fn Model.end_sharing(mut m: Model) {
+    m.continuity = false
+    m.version_two = false
+    m.legacy = false
+    m.phone_replies = false
+    m.phone_dismiss = false
+}
+
+/// Rows the other packages contribute.
+pub struct Parts {
+    pub controls: Vec<state.Row> = []
+    pub calls: state.Row = state.Row {}
+    pub share: Vec<state.Row> = []
+    pub handoff: Vec<state.Row> = []
+    pub photos: Vec<state.Row> = []
+    pub camera: Vec<state.Row> = []
+    pub history: Vec<state.Row> = []
+    pub hotspot: Vec<state.Row> = []
+    pub automations: Vec<state.Row> = []
+}
+
+priv fn group(title: str, symbol: str, move children: Vec<state.Row>) -> state.Row {
+    state.Row { title: title.clone(), symbol: symbol.clone(), enabled: true, kind: .Submenu, children: move children }
+}
+
+priv fn camera_rows(m: Model, p: Parts) -> Vec<state.Row> {
+    let out: Vec<state.Row> = []
+    if !m.version_two {
+        out.push(state.info(if m.connected { "Update Galaxy Link on your phone" } else { "Connect your Galaxy" }))
+    } else if p.photos.is_empty() {
+        out.push(state.info("Enable camera sharing on your Galaxy"))
+    } else {
+        out.append_cloned(p.photos)
     }
-    if m.connected { out.append_cloned(controls) }
-    out.push(calls.clone())
     out.push(state.separator())
-    out.push(state.toggle("Bluetooth Fallback", TOGGLE_BLUETOOTH, m.bluetooth_on))
+    out.append_cloned(p.camera)
+    out
+}
+
+priv fn connection_rows(m: Model) -> Vec<state.Row> {
+    let out: Vec<state.Row> = [state.toggle("Bluetooth Fallback", TOGGLE_BLUETOOTH, m.bluetooth_on)]
     if m.testing_fallback {
         out.push(state.item("Resume Wi-Fi", RESUME_WIFI))
     } else if m.nearby && m.medium == "wifi" {
@@ -108,6 +147,33 @@ pub fn rows(m: Model, controls: Vec<state.Row>, calls: state.Row) -> Vec<state.R
             _ => {}
         }
     }
+    out
+}
+
+/// The whole menu, in display order.
+pub fn rows(m: Model, p: Parts) -> Vec<state.Row> {
+    let out: Vec<state.Row> = [state.header("Galaxy Link")]
+    let charge = if m.battery >= 0 && m.battery <= 100 { "  ·  ${m.battery}% battery" } else { "" }
+    out.push(state.info(if m.connected { "Connected over ${m.route_name()}$charge" } else if m.ready { "Waiting for phone" } else { "Starting connection…" }))
+    if !m.last_error.is_empty() { out.push(state.info(m.last_error)) }
+    if m.bluetooth_on {
+        out.push(state.info(if m.nearby { "Galaxy nearby" } else if m.radio == "Bluetooth ready" { "Looking for Galaxy nearby" } else { m.radio }))
+    }
+    if m.connected { out.append_cloned(p.controls) }
+    out.push(p.calls.clone())
+    out.push(state.separator())
+    if m.connected && m.legacy {
+        out.push(state.info("Update Galaxy Link on your phone for sharing"))
+    } else {
+        out.append_cloned(p.share)
+        out.append_cloned(p.handoff)
+    }
+    out.push(group("Camera & Photos", "camera", camera_rows(m, p)))
+    out.append_cloned(p.history)
+    out.push(group("Galaxy Hotspot", "personalhotspot", p.hotspot.clone()))
+    out.push(state.separator())
+    out.push(group("Automations", "switch.2", p.automations.clone()))
+    out.push(group("Connection", "antenna.radiowaves.left.and.right", connection_rows(m)))
     out.push(state.separator())
     out.push(state.toggle("Sync Clipboard", TOGGLE_TEXT, m.sync_text))
     if m.sync_text { out.push(state.info("Text both ways · Images from phone")) }

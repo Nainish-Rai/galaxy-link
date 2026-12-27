@@ -41,35 +41,69 @@ func TestBench(t *testing.T) {
 	conn := mustDial(t, r.wifi, client(r.phone))
 	line()
 	in := bufio.NewReaderSize(conn, 1<<20)
+	fromMac := func() []byte {
+		for {
+			b, err := in.ReadSlice('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != `{"kind":"ping"}`+"\n" {
+				return b
+			}
+			fmt.Fprintln(conn, `{"kind":"pong"}`)
+		}
+	}
 	in.ReadSlice('\n')
 	stat("connected")
 
 	const chunks = 8000
 	data := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1, 2, 3, 4}, 8192))
-	frame := []byte(`{"data":"` + data + `","id":"c5900019-1dbf-40a3-b862-8bb288a1c1dc","kind":"image","offset":0,"size":8388608}` + "\n")
+	picture := []byte(`{"data":"` + data + `","id":"c5900019-1dbf-40a3-b862-8bb288a1c1dc","kind":"image","offset":0,"size":8388608}` + "\n")
+	file := []byte(`{"data":"` + data + `","id":"c5900019-1dbf-40a3-b862-8bb288a1c1dc","kind":"dropChunk","offset":0}` + "\n")
 	start := time.Now()
-	go func() {
+	for _, tc := range []struct {
+		name  string
+		frame []byte
+	}{{"pictures to app", picture}, {"files to app", file}} {
+		start = time.Now()
+		go func() {
+			for i := 0; i < chunks; i++ {
+				if i%1000 == 0 { // outlast the silence limit
+					fmt.Fprintln(conn, `{"kind":"pong"}`)
+				}
+				conn.Write(tc.frame)
+			}
+		}()
 		for i := 0; i < chunks; i++ {
-			conn.Write(frame)
+			if !bytes.Equal(line(), tc.frame) {
+				t.Fatal("altered frame")
+			}
 		}
-	}()
-	for i := 0; i < chunks; i++ {
-		if !bytes.Equal(line(), frame) {
-			t.Fatal("altered frame")
+		t.Logf("%-22s %.0f MB/s", tc.name, float64(len(tc.frame))*chunks/1e6/time.Since(start).Seconds())
+		stat("after " + tc.name)
+	}
+	// The app paces itself on the phone's acknowledgments, a few chunks at a time.
+	const window = 8
+	start = time.Now()
+	for i := 0; i < chunks; i += window {
+		for n := 0; n < window; n++ {
+			r.in.Write(file)
+		}
+		for n := 0; n < window; n++ {
+			if !bytes.Equal(fromMac(), file) {
+				t.Fatal("altered frame to phone")
+			}
 		}
 	}
-	took := time.Since(start)
-	t.Logf("phone to app           %.0f MB/s", float64(len(frame))*chunks/1e6/took.Seconds())
-	stat("after 350 MB")
+	t.Logf("%-22s %.0f MB/s", "files to phone", float64(len(file))*chunks/1e6/time.Since(start).Seconds())
+	stat("after files to phone")
 
 	var trips []time.Duration
 	start = time.Now()
 	for i := 0; i < 5000; i++ {
 		at := time.Now()
 		fmt.Fprintln(r.in, `{"kind":"probe"}`)
-		if _, err := in.ReadSlice('\n'); err != nil {
-			t.Fatal(err)
-		}
+		fromMac()
 		fmt.Fprintln(conn, `{"kind":"test"}`)
 		line()
 		trips = append(trips, time.Since(at))

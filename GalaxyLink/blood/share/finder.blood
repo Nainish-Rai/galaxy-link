@@ -1,0 +1,209 @@
+/// The two Finder services. Finder passes a separate selection pasteboard, which is read before the
+/// service returns. Nothing is sent without a confirmation, even when a program calls the service.
+namespace share
+
+priv const FIRST_BUTTON: i64 = 1000
+priv const BUSY: str = "Finish the open Galaxy Link request first."
+priv const NOT_CONNECTED: u64 = 1
+priv const ROUTE_CHANGED: u64 = 2
+priv const NOT_QUEUED: u64 = 3
+priv const NO_PHOTO: u64 = 4
+priv const PHOTO_FAILED: u64 = 5
+
+priv fn problem_text(code: u64) -> str {
+    match code {
+        NOT_CONNECTED => "Connect your Galaxy and enable Universal Drop on the phone, then try again."
+        ROUTE_CHANGED => "The connection changed. Choose Send to Galaxy again."
+        NOT_QUEUED => "Check the transfer queue in Galaxy Link, then try again."
+        NO_PHOTO => "Connect your Galaxy and enable Universal Drop and photos on the phone."
+        _ => "Check folder access, the connection and photo settings in Galaxy Link, then try again."
+    }
+}
+
+/// The object for `NSApp.setServicesProvider:`. This package keeps it.
+pub fn services() -> Option<ns.Obj> needs { ns.Rt } { read(Option<ns.Obj>.None) { s => .Some(s.target) } }
+
+/// The absolute path a Finder file URL names, if its spelling has only one meaning. Foundation
+/// keeps encoded NULs and separators inside a path, so those are refused before anyone reviews it.
+priv fn selected_path(value: str, folder: bool) -> Option<str> needs { Mac } {
+    if value.contains("%00") || value.lower().contains("%2f") { return .None }
+    let .Some(u) = Kit.url(Kit.url_cls(), ns.text(value)) else { return .None }
+    if Kit.user(u).is_some() || Kit.password(u).is_some() || Kit.port(u).is_some() || Kit.query(u).is_some() || Kit.fragment(u).is_some() {
+        return .None
+    }
+    if !folder && Kit.is_folder_url(u) { return .None }
+    url_path(u)
+}
+
+/// The files, or the one folder, on a selection pasteboard.
+fn selection(board: ns.Obj, folder: bool) -> Option<Vec<str>> needs { Mac } {
+    if Kit.same_text(Kit.board_name(board), Kit.board_name(Kit.general(Kit.board_cls()))) { return .None }
+    let paths: Vec<str> = []
+    let kind = ns.text("public.file-url")
+    let items = Kit.items(board)
+    let native = if items is .Some(list) { any_offers(list, kind) } else { false }
+    if native {
+        let .Some(list) = items else { return .None }
+        if Kit.count(list) > MAX_FILES { return .None }
+        for i in 0..Kit.count(list) {
+            let .Some(value) = Kit.text_for(Kit.at(list, i), kind) else { return .None }
+            let .Some(p) = selected_path(ns.str_of(value), folder) else { return .None }
+            paths.push(p)
+        }
+    } else {
+        let .Some(list) = Kit.plist_for(board, ns.text("NSFilenamesPboardType")) else { return .None }
+        if !Kit.is_a(list, Kit.array_cls()) || Kit.count(list) > MAX_FILES { return .None }
+        for i in 0..Kit.count(list) {
+            let name = Kit.at(list, i)
+            if !Kit.is_a(name, Kit.string_cls()) { return .None }
+            let p = ns.str_of(name)
+            if !folder && p.ends_with("/") { return .None }
+            paths.push(p)
+        }
+    }
+    if paths.is_empty() || (folder && paths.len() != 1) { return .None }
+    for p in paths {
+        if !p.starts_with("/") || has_hidden(p) { return .None }
+        if folder { for part in p.split("/") { if part == "." || part == ".." { return .None } } }
+    }
+    .Some(paths)
+}
+
+priv fn any_offers(items: ns.Obj, kind: ns.Obj) -> bool needs { Mac } {
+    for i in 0..Kit.count(items) {
+        if Kit.types(Kit.at(items, i)) is .Some(t) { if Kit.has(t, kind) { return true } }
+    }
+    false
+}
+
+/// Starts a review, or answers why Finder should be told no.
+fn request(board: ns.Obj, photo: bool) -> str needs { Mac } {
+    if (read(false) { s => s.review.is_some() }) { return BUSY }
+    let chosen = selection(board, photo)
+    if photo && chosen.is_none() { return "Choose one folder for your Galaxy photo." }
+    if !photo && (match chosen { .Some(p) => !can_enqueue(p), .None => true }) {
+        return "Choose up to 32 files with simple names. Folders aren’t supported."
+    }
+    edit(()) { mut s => s.review = .Some(Review { photo, paths: chosen.clone() ?? [] }) }
+    ns.main_modal(0, Kit.cb_review())
+    ""
+}
+
+/// Runs without a pool of its own: Finder's caller owns the error text.
+@c_fn("gl_share_send_service")
+pub fn on_send_service(this: ns.Obj, cmd: ns.Sel, board: ns.Obj, data: Option<ns.Obj>, error: u64) {
+    provide { Mac } {
+        let why = request(board, false)
+        if !why.is_empty() { Kit.put_error(error, ns.text(why)) }
+    }
+}
+
+@c_fn("gl_share_photo_service")
+pub fn on_photo_service(this: ns.Obj, cmd: ns.Sel, board: ns.Obj, data: Option<ns.Obj>, error: u64) {
+    provide { Mac } {
+        let why = request(board, true)
+        if !why.is_empty() { Kit.put_error(error, ns.text(why)) }
+    }
+}
+
+/// Finder is never blocked: this runs after the service returned.
+@c_fn("gl_share_review")
+pub fn on_review(ctx: u64) {
+    provide { Mac } {
+        ns.pooled() {
+            let .Some(route) = review_route() else {
+                let code = end_review("", false)
+                if code != 0 { alert_problem(code) }
+                return
+            }
+            let ok = read(Option<Review>.None) { s => s.review.clone() }
+            let .Some(r) = ok else { return }
+            let code = end_review(route, if r.photo { confirm_photo(r.paths[0], route) } else { confirm_files(r.paths, route) })
+            if code != 0 { alert_problem(code) }
+        }
+    }
+}
+
+/// The route the user is about to approve, or nothing while the phone cannot take files.
+fn review_route() -> Option<str> needs { ns.Rt } {
+    read(Option<str>.None) { s => if s.drop.available { .Some(s.route.clone()) } else { .None } }
+}
+
+/// Acts on the answer to a confirmation, if the approved connection is still the current one.
+/// Returns the problem to show, or 0.
+fn end_review(route: str, approved: bool) -> u64 needs { Mac } {
+    let .Some(r) = edit(Option<Review>.None) { mut s => std.mem.replace(mut s.review, .None) } else { return 0 }
+    if route.is_empty() && !available() { return if r.photo { NO_PHOTO } else { NOT_CONNECTED } }
+    if !approved { return 0 }
+    let same = review_route() == .Some(route.clone())
+    if r.photo {
+        if !same { return PHOTO_FAILED }
+        Kit.app_event(EVENT_PHOTO, r.paths[0])
+        return 0
+    }
+    if !same { ROUTE_CHANGED } else if send_files(r.paths) { 0 } else { NOT_QUEUED }
+}
+
+/// `app` could not start the photo that event 8 asked for.
+pub fn photo_refused() needs { Mac } { ns.main_modal(PHOTO_FAILED, Kit.cb_refused()) }
+
+@c_fn("gl_share_refused")
+pub fn on_refused(code: u64) { provide { Mac } { ns.pooled() { alert_problem(code) } } }
+
+priv fn alert(headline: str, detail: str) -> ns.Obj needs { Mac } {
+    let a = ns.Rt.new(Kit.alert_cls())
+    Kit.set_headline(a, ns.text(headline))
+    Kit.set_detail(a, ns.text(detail))
+    a
+}
+
+/// Runs the alert and releases it. True for the first button.
+priv fn ask(a: ns.Obj, buttons: Vec<str>) -> bool needs { Mac } {
+    for b in buttons { let _ = Kit.add_button(a, ns.text(b)) }
+    Kit.activate(Kit.shared(Kit.app_cls()), true)
+    let answer = Kit.run_modal(a)
+    ns.Rt.release(a)
+    answer == FIRST_BUTTON
+}
+
+priv fn alert_problem(code: u64) needs { Mac } { let _ = ask(alert("Galaxy Link", problem_text(code)), ["OK"]) }
+
+priv fn abbreviated(path: str) -> str needs { Mac } { ns.str_of(Kit.tilde(ns.text(path))) }
+
+priv fn confirm_photo(folder: str, route: str) -> bool needs { Mac } {
+    let detail = "Open the request on your phone. Your photo will be saved over $route in this folder.\n\n${abbreviated(folder)}"
+    ask(alert("Take Photo with Galaxy", detail), ["Request Photo", "Cancel"])
+}
+
+priv fn confirm_files(paths: Vec<str>, route: str) -> bool needs { Mac } {
+    let n = paths.len()
+    let a = alert(if n == 1 { "Send this file to Galaxy?" } else { "Send $n files to Galaxy?" },
+        "$route · Up to 256 MiB per file\nSaved in Downloads/Galaxy Link on your phone.")
+    let shown: Vec<str> = []
+    for p in paths { shown.push(abbreviated(p)) }
+    let list = path_list(std.text.join(shown, "\n"), n)
+    Kit.set_accessory(a, list)
+    ns.Rt.release(list)
+    ask(a, ["Send", "Cancel"])
+}
+
+/// A retained scrolling list that shows every full path.
+priv fn path_list(text: str, lines: u64) -> ns.Obj needs { Mac } {
+    let height = std.num.min(168, 24 + 28 * lines).to_f64()
+    let scroll = Kit.init_frame(ns.Rt.alloc(Kit.scroll_cls()), ns.rect(0.0, 0.0, 374.0, height))
+    Kit.set_scroller(scroll, true)
+    Kit.set_border(scroll, 2)
+    let size = Kit.content_size(scroll)
+    let view = Kit.init_frame(ns.Rt.alloc(Kit.text_cls()), ns.rect(0.0, 0.0, size.w, size.h))
+    Kit.set_editable(view, false)
+    Kit.set_rich(view, false)
+    Kit.set_font(view, Kit.system_font(Kit.font_cls(), 12.0))
+    Kit.set_inset(view, ns.Size { w: 5.0, h: 6.0 })
+    Kit.set_grows(view, true)
+    Kit.set_autoresizing(view, 2)
+    Kit.track_width(Kit.container(view), true)
+    Kit.set_string(view, ns.text(text))
+    Kit.set_document(scroll, view)
+    ns.Rt.release(view)
+    scroll
+}

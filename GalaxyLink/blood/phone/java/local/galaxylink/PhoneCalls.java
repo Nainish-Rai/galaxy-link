@@ -121,10 +121,13 @@ final class PhoneCalls {
                 facts.set(2, count);
                 frame = Core.call(Core.CALLS, facts.toArray()).bytes();
             } catch (RuntimeException unavailable) { /* Reported as off below. */ }
-            if (frame.length == 0) enabled = false;
+            if (frame.length == 0) {
+                enabled = false;
+                Bridge.retrySnapshot(c, "call");
+            }
         }
         if (frame.length == 0) frame = Core.call(Core.CALLS_OFF, enabled).bytes();
-        if (Link.connected()) Link.send(frame);
+        Link.send(frame, "call");
     }
 
     static String command(Context c, String action, String target) {
@@ -140,7 +143,7 @@ final class PhoneCalls {
             return reason.isEmpty() ? "Phone control unavailable" : reason;
         }
         PendingIntent intent = intents.find(id);
-        Link.send(answer.bytes());
+        Link.send(answer.bytes(), "call");
         if (intent == null) return "Phone could not apply the call action";
         try {
             intent.send();

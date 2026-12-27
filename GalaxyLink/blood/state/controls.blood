@@ -15,6 +15,7 @@
 ///     c.perform(choice, now_ms, id, ring_target) -> Option<Outgoing>  // two fresh lowercase UUIDs
 ///     c.sent(move outgoing, ok) -> Vec<Effect>       // whether the link accepted `outgoing.frame`
 ///     c.status() -> Status
+///     c.feedback() -> str                            // for the panel
 namespace state
 
 @derive(Copy, Eq, Show)
@@ -406,6 +407,9 @@ pub fn Controls.choice(c: Controls, action: Action) -> Option<Choice> {
     }
     .Some(Choice { action, target, generation: c.generation })
 }
+
+/// The last failure shown, or empty.
+pub fn Controls.feedback(c: Controls) -> str { c.feedback.clone() }
 
 pub fn confirmation(choice: Choice) -> Option<Confirm> {
     match choice.action {

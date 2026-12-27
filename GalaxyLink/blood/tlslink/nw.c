@@ -1,5 +1,6 @@
 // Network.framework and Security take blocks. This file only turns them into plain calls on the
 // main queue. Every decision, including the TLS policy, is made in tlslink.blood.
+#include <string.h>
 #include <Network/Network.h>
 #include <Security/Security.h>
 #include <arpa/inet.h>
@@ -119,6 +120,20 @@ uint32_t gl_nw_session(nw_connection_t conn) {
     if (sec) sec_release(sec);
     nw_release(meta);
     return version;
+}
+
+// Whether the handshake settled on `protocol`. Peers that offered none negotiate nothing.
+bool gl_nw_negotiated(nw_connection_t conn, const char *protocol) {
+    nw_protocol_definition_t tls = nw_protocol_copy_tls_definition();
+    nw_protocol_metadata_t meta = nw_connection_copy_protocol_metadata(conn, tls);
+    nw_release(tls);
+    if (!meta) return false;
+    sec_protocol_metadata_t sec = nw_tls_copy_sec_protocol_metadata(meta);
+    const char *got = sec ? sec_protocol_metadata_get_negotiated_protocol(sec) : NULL;
+    bool same = got && strcmp(got, protocol) == 0;
+    if (sec) sec_release(sec);
+    nw_release(meta);
+    return same;
 }
 
 nw_listener_t gl_nw_listen(sec_identity_t identity, uint16_t port, bool loopback, uint64_t id) {

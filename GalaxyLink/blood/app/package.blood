@@ -10,6 +10,13 @@ Package {
         Dep { name: "tlslink", allow_ffi: true, caps: [.Fs] }
         Dep { name: "ble", allow_ffi: true }
         Dep { name: "calls", allow_ffi: true }
+        Dep { name: "lime", allow_ffi: true }
+        Dep { name: "share", allow_ffi: true }
+        Dep { name: "notices", allow_ffi: true, caps: [.Clock, .Random] }
+        Dep { name: "photos", allow_ffi: true, caps: [.Clock, .Random] }
+        Dep { name: "auto", allow_ffi: true }
+        Dep { name: "history", allow_ffi: true }
+        Dep { name: "panel", allow_ffi: true }
         Dep { name: "objc", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
@@ -18,6 +25,14 @@ Package {
             "menuWillOpen:", "removePersistentDomainForName:", "menuDidClose:", "row:", "numberOfItems", "itemAtIndex:", "title", "subtitle", "isEnabled", "state", "isSeparatorItem", "isSectionHeader", "image", // tests
             "accessibilityDescription", "submenu", "delegate", "view", "subviews", "segmentCount", "toolTipForSegment:", // tests
             "imageForSegment:", "isEnabledForSegment:", "initWithData:", "pixelsWide", "pixelsHigh", "hasAlpha", // tests
+            "performClick:", "menuNeedsUpdate:", "keyEquivalent", // tests
+            "NSPopover", "setBehavior:", "setAnimates:", "setContentViewController:", "setContentSize:", "isShown", "performClose:",
+            "showRelativeToRect:ofView:preferredEdge:", "window", "makeKeyWindow", "popUpMenuPositioningItem:atLocation:inView:",
+            "supermenu", "indexOfItemWithSubmenu:", "itemWithTag:", "setKeyEquivalent:", "setKeyEquivalentModifierMask:",
+            "setServicesProvider:", "activateIgnoringOtherApps:", "currentEvent", "type", "modifierFlags", "sendActionOn:", "bounds",
+            "imageNamed:", "setAccessibilityDescription:", "notificationCenter", "addObserver:selector:name:object:", "removeObserver:",
+            "setCategoryIdentifier:", "categoryIdentifier", "setNotificationCategories:", "setByAddingObject:", "actionIdentifier",
+            "notification", "request", "identifier", "copy", "body",
             "_Block_copy", "CFRelease", "CGImageForProposedRect:context:hints:", "CGImageGetHeight",
             "CGImageGetWidth", "CGImageSourceCopyPropertiesAtIndex", "CGImageSourceCreateImageAtIndex",
             "CGImageSourceCreateWithData", "CGImageSourceGetCount", "CGImageSourceGetStatus",
@@ -51,7 +66,7 @@ Package {
             "setReadabilityHandler:", "setSegmentCount:", "setSegmentDistribution:", "setSegmentStyle:",
             "setStandardError:", "setStandardInput:", "setStandardOutput:", "setState:", "setString:forType:",
             "setSubmenu:", "setSubtitle:", "setTag:", "setTag:forSegment:", "setTarget:", "setTemplate:",
-            "setTerminationHandler:", "setTitle:", "setTolerance:", "setToolTip:", "setToolTip:forSegment:",
+            "setTerminationHandler:", "setTitle:", "setToolTip:", "setToolTip:forSegment:",
             "setTrackingMode:", "setView:", "sharedApplication", "sharedWorkspace", "signal", "standardUserDefaults",
             "statusItemWithLength:", "stop", "stringForType:", "systemStatusBar", "tag", "tagForSegment:", "terminate",
             "terminate:", "types", "writeObjects:",

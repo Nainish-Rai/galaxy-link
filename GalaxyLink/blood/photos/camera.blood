@@ -1,0 +1,380 @@
+/// The host side of the optional Galaxy Camera system extension. The extension itself is a separately
+/// signed Swift bundle. An ordinary build has neither the entitlements nor the bundle, so it stays
+/// "Preview only" and never asks macOS to install anything.
+namespace photos
+
+const HOST_ID: str = "local.galaxylink.mac"
+const EXTENSION_ID: str = "local.galaxylink.mac.camera"
+priv const PREVIEW_ONLY: str = "Preview only · Signed camera extension required"
+
+pub extern service Cam {
+    priv fn buffer(w: u32, h: u32) -> Option<ns.Obj> = "gl_photos_buffer"
+    priv fn letterbox(b: ns.Obj, i: ns.Obj) -> bool = "gl_photos_letterbox"
+    priv fn sink_open() -> bool = "gl_photos_sink_open"
+    priv fn sink_close(fresh: bool) = "gl_photos_sink_close"
+    priv fn sink_state() -> u32 = "gl_photos_sink_state"
+    priv fn sink_put(b: ns.Obj) -> bool = "gl_photos_sink_put"
+    priv fn entitlement(name: ns.Obj) -> Option<ns.Obj> = "gl_photos_entitlement"
+    priv fn requirement(text: ns.Obj) -> Option<ns.Obj> = "gl_photos_requirement"
+    priv fn signed(url: ns.Obj, rule: ns.Obj) -> bool = "gl_photos_signed"
+    @objc_class("OSSystemExtensionRequest") priv fn request_cls() -> ns.Cls
+    @objc("propertiesRequestForExtension:queue:") priv fn ask_properties(c: ns.Cls, id: ns.Obj, q: std.ffi.Ptr<ns.Queue>) -> ns.Obj
+    @objc("activationRequestForExtension:queue:") priv fn ask_activation(c: ns.Cls, id: ns.Obj, q: std.ffi.Ptr<ns.Queue>) -> ns.Obj
+    @objc("deactivationRequestForExtension:queue:") priv fn ask_deactivation(c: ns.Cls, id: ns.Obj, q: std.ffi.Ptr<ns.Queue>) -> ns.Obj
+    @objc_class("OSSystemExtensionManager") priv fn manager_cls() -> ns.Cls
+    @objc("sharedManager") priv fn manager(c: ns.Cls) -> ns.Obj
+    @objc("submitRequest:") priv fn submit(m: ns.Obj, r: ns.Obj)
+    @objc("isEnabled") priv fn ext_enabled(p: ns.Obj) -> bool
+    @objc("isUninstalling") priv fn ext_leaving(p: ns.Obj) -> bool
+    @objc("bundleIdentifier") priv fn bundle_id(p: ns.Obj) -> Option<ns.Obj>
+    @objc("bundleVersion") priv fn bundle_version(p: ns.Obj) -> ns.Obj
+    @objc("URL") priv fn ext_url(p: ns.Obj) -> ns.Obj
+    @objc("compare:options:") priv fn compare(a: ns.Obj, b: ns.Obj, options: u64) -> i64
+    @objc("isKindOfClass:") priv fn is_kind(o: ns.Obj, c: ns.Cls) -> bool
+    @objc_class("NSString") priv fn string_cls() -> ns.Cls
+    @objc_class("NSArray") priv fn array_cls() -> ns.Cls
+    @objc_class("NSBundle") priv fn bundle_cls() -> ns.Cls
+    @objc("mainBundle") priv fn main_bundle(c: ns.Cls) -> ns.Obj
+    @objc("bundleWithPath:") priv fn bundle_at(c: ns.Cls, p: ns.Obj) -> Option<ns.Obj>
+    @objc("bundlePath") priv fn bundle_path(b: ns.Obj) -> ns.Obj
+    @objc_class("NSURL") priv fn url_cls() -> ns.Cls
+    @objc("fileURLWithPath:") priv fn file_url(c: ns.Cls, p: ns.Obj) -> ns.Obj
+    @objc("boolValue") priv fn truth(n: ns.Obj) -> bool
+    priv fn add_pair(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> i64>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_result(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, i64) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_object(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_photos_ext_replace") priv fn cb_replace() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> i64>
+    @c_symbol("gl_photos_ext_approval") priv fn cb_approval() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_ext_done") priv fn cb_done() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, i64) -> ()>
+    @c_symbol("gl_photos_ext_failed") priv fn cb_failed() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_photos_ext_found") priv fn cb_found() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>
+}
+
+// Decisions
+
+/// What the bridge knows. `request` names the system request in flight, 0 for none.
+struct Camera {
+    provisioned: bool = false
+    enabled: bool = false
+    activating: bool = false
+    streaming: bool = false
+    request: u64 = 0
+    /// Moves on at every stop, so a late report from the sink queue is ignored.
+    generation: u64 = 0
+    /// One frame may be on the sink queue.
+    busy: bool = false
+    message: str = "Preview only · Signed camera extension required"
+}
+
+fn Camera.text(c: Camera) -> str { if c.streaming { "Galaxy Camera connected" } else { c.message.clone() } }
+
+/// Takes the one sink slot for a frame, or drops the frame.
+fn Camera.offer(mut c: Camera, size: u64) -> bool {
+    if !c.enabled || c.request != 0 || size > FRAME_BYTES || c.busy { return false }
+    c.busy = true
+    true
+}
+
+fn Camera.offered(mut c: Camera, generation: u64, running: bool) {
+    c.busy = false
+    if generation != c.generation { return }
+    c.streaming = running
+    c.message = if running { "Galaxy Camera ready" } else { "Preview only · Camera sink unavailable" }
+}
+
+fn Camera.stop(mut c: Camera) {
+    c.generation += 1
+    c.streaming = false
+}
+
+fn Camera.found(mut c: Camera, request: u64, enabled: bool) {
+    if request == 0 || request != c.request { return }
+    c.request = 0
+    c.enabled = enabled
+    c.message = if enabled { "Galaxy Camera ready" } else { "Galaxy Camera inactive" }
+}
+
+/// macOS finished an activation or deactivation, at once when `completed`, else after a restart.
+fn Camera.finished(mut c: Camera, request: u64, completed: bool) {
+    if request == 0 || request != c.request { return }
+    c.request = 0
+    c.enabled = completed && c.activating
+    c.message = if !completed { "Restart Mac to finish camera setup" }
+        else if c.enabled { "Galaxy Camera ready" } else { "Galaxy Camera inactive" }
+}
+
+fn Camera.failed(mut c: Camera, request: u64) {
+    if request == 0 || request != c.request { return }
+    c.request = 0
+    c.message = "Camera extension unavailable · Check System Settings"
+}
+
+const TOGGLE_CAMERA: u64 = 670
+
+fn Camera.rows(c: Camera) -> Vec<state.Row> {
+    let out = [state.info(c.text())]
+    if c.provisioned && c.request == 0 {
+        out.push(state.item(if c.enabled { "Deactivate Galaxy Camera…" } else { "Activate Galaxy Camera…" }, TOGGLE_CAMERA))
+    }
+    out
+}
+
+/// An Apple team ID: ten capital letters or digits. Anything else could change the requirement text.
+fn is_team(s: str) -> bool {
+    if s.len() != 10 { return false }
+    for i in 0..10u64 {
+        let b = s.byte(i)
+        if !(b >= 'A' && b <= 'Z') && !(b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+/// The code requirement for one of our two bundles signed by `team`.
+fn signing_rule(id: str, team: str) -> Option<str> {
+    if (id != HOST_ID && id != EXTENSION_ID) || !is_team(team) { return .None }
+    .Some("anchor apple generic and identifier \"$id\" and certificate leaf[subject.OU] = \"$team\"")
+}
+
+/// Only an app directly in /Applications may install a system extension.
+fn in_applications(bundle: str) -> bool { (std.path.parent(bundle) ?? "") == "/Applications" }
+
+// Signing
+
+/// Whether the extension at `path` is ours, intact and signed by `team`.
+fn verifies_extension(path: str, team: str) -> bool needs { Cam, Im, ns.Rt } {
+    let .Some(text) = signing_rule(EXTENSION_ID, team) else { return false }
+    let .Some(rule) = Cam.requirement(ns.text(text)) else { return false }
+    defer Im.cf_release(rule)
+    Cam.signed(Cam.file_url(Cam.url_cls(), ns.text(path)), rule)
+}
+
+/// This process's team, or empty when it is not signed with one.
+priv fn own_team() -> str needs { Cam, Im, ns.Rt } {
+    let .Some(v) = Cam.entitlement(ns.text("com.apple.developer.team-identifier")) else { return "" }
+    defer Im.cf_release(v)
+    let team = if Cam.is_kind(v, Cam.string_cls()) { ns.str_of(v) } else { "" }
+    if is_team(team) { team } else { "" }
+}
+
+priv fn may_install() -> bool needs { Cam, Im, ns.Rt } {
+    let .Some(v) = Cam.entitlement(ns.text("com.apple.developer.system-extension.install")) else { return false }
+    defer Im.cf_release(v)
+    Cam.is_kind(v, Im.num_cls()) && Cam.truth(v)
+}
+
+priv fn in_group(team: str) -> bool needs { Cam, Im, Kit, ns.Rt } {
+    let .Some(v) = Cam.entitlement(ns.text("com.apple.security.application-groups")) else { return false }
+    defer Im.cf_release(v)
+    if !Cam.is_kind(v, Cam.array_cls()) { return false }
+    for i in 0..Kit.count(v) {
+        let g = Kit.at(v, i)
+        if Cam.is_kind(g, Cam.string_cls()) && ns.str_of(g) == "$team.$HOST_ID" { return true }
+    }
+    false
+}
+
+priv fn id_of(bundle: Option<ns.Obj>) -> str needs { Cam, ns.Rt } {
+    let .Some(b) = bundle else { return "" }
+    match Cam.bundle_id(b) { .Some(s) => ns.str_of(s), .None => "" }
+}
+
+/// Every condition macOS and we require before asking about the extension.
+priv fn is_provisioned() -> bool needs { Cam, Im, Kit, ns.Rt } {
+    let main = Cam.main_bundle(Cam.bundle_cls())
+    let path = ns.str_of(Cam.bundle_path(main))
+    if !in_applications(path) || id_of(.Some(main)) != HOST_ID { return false }
+    let extension = "$path/Contents/Library/SystemExtensions/$EXTENSION_ID.systemextension"
+    if id_of(Cam.bundle_at(Cam.bundle_cls(), ns.text(extension))) != EXTENSION_ID || !may_install() { return false }
+    let team = own_team()
+    !team.is_empty() && in_group(team) && verifies_extension(extension, team)
+}
+
+// System requests
+
+priv fn camera_start() needs { Cam, Im, Kit, ns.Rt } {
+    if !is_provisioned() { return }
+    edit(()) { mut p =>
+        p.camera.provisioned = true
+        p.camera.message = "Checking Galaxy Camera…"
+    }
+    submit(Cam.ask_properties(Cam.request_cls(), ns.text(EXTENSION_ID), ns.Rt.main_queue()))
+}
+
+/// Only reached in a provisioned build.
+priv fn submit(request: ns.Obj) needs { Cam, Kit, ns.Rt } {
+    let .Some(target) = peek() { p => .Some(p.target) } else { return }
+    let old = edit(Option<ns.Obj>.None) { mut p =>
+        p.camera.request += 1
+        std.mem.replace(mut p.system_request, .Some(ns.Rt.retain(request)))
+    }
+    if old is .Some(o) { ns.Rt.release(o) }
+    Kit.set_delegate(request, .Some(target))
+    Cam.submit(Cam.manager(Cam.manager_cls()), request)
+}
+
+/// The request's number when `r` is the one in flight.
+priv fn number_of(r: ns.Obj) -> u64 needs { ns.Rt } {
+    read(0) { p => if p.system_request == .Some(r) { p.camera.request } else { 0 } }
+}
+
+priv fn add_extension_methods(c: ns.Cls) needs { Cam, Kit, ns.Rt } {
+    let _ = Cam.add_pair(c, ns.sel("request:actionForReplacingExtension:withExtension:"), Cam.cb_replace(), c"q@:@@@")
+    let _ = Kit.add_method(c, ns.sel("requestNeedsUserApproval:"), Cam.cb_approval(), c"v@:@")
+    let _ = Cam.add_result(c, ns.sel("request:didFinishWithResult:"), Cam.cb_done(), c"v@:@q")
+    let _ = Cam.add_object(c, ns.sel("request:didFailWithError:"), Cam.cb_failed(), c"v@:@@")
+    let _ = Cam.add_object(c, ns.sel("request:foundProperties:"), Cam.cb_found(), c"v@:@@")
+}
+
+@c_fn("gl_photos_ext_replace")
+pub fn ext_replace(this: ns.Obj, cmd: ns.Sel, request: ns.Obj, existing: ns.Obj, next: ns.Obj) -> i64 {
+    // Replace only an older version, comparing its numbers. NSNumericSearch is 64.
+    provide { Cam } { if Cam.compare(Cam.bundle_version(existing), Cam.bundle_version(next), 64) < 0 { 1 } else { 0 } }
+}
+
+@c_fn("gl_photos_ext_approval")
+pub fn ext_approval(this: ns.Obj, cmd: ns.Sel, request: ns.Obj) {
+    provide { Host } {
+        edit(()) { mut p => p.camera.message = "Allow Galaxy Camera in System Settings" }
+        App.changed()
+    }
+}
+
+@c_fn("gl_photos_ext_done")
+pub fn ext_done(this: ns.Obj, cmd: ns.Sel, request: ns.Obj, result: i64) {
+    provide { Host } {
+        let n = number_of(request)
+        edit(()) { mut p => p.camera.finished(n, result == 0) }
+        App.changed()
+    }
+}
+
+@c_fn("gl_photos_ext_failed")
+pub fn ext_failed(this: ns.Obj, cmd: ns.Sel, request: ns.Obj, error: Option<ns.Obj>) {
+    provide { Host } {
+        let n = number_of(request)
+        edit(()) { mut p => p.camera.failed(n) }
+        App.changed()
+    }
+}
+
+@c_fn("gl_photos_ext_found")
+pub fn ext_found(this: ns.Obj, cmd: ns.Sel, request: ns.Obj, list: Option<ns.Obj>) {
+    provide { Host } {
+        ns.pooled() {
+            let n = number_of(request)
+            let on = match list { .Some(l) => any_enabled(l, own_team()), .None => false }
+            edit(()) { mut p => p.camera.found(n, on) }
+            App.changed()
+        }
+    }
+}
+
+priv fn any_enabled(list: ns.Obj, team: str) -> bool needs { Cam, Im, Kit, ns.Rt } {
+    if team.is_empty() { return false }
+    for i in 0..Kit.count(list) {
+        let p = Kit.at(list, i)
+        if !Cam.ext_enabled(p) || Cam.ext_leaving(p) || id_of(.Some(p)) != EXTENSION_ID { continue }
+        if verifies_extension(ns.str_of(Kit.url_path(Cam.ext_url(p))), team) { return true }
+    }
+    false
+}
+
+/// Asks first. It runs from the run loop, because a dialog inside a main-queue block would stop
+/// the connection.
+@c_fn("gl_photos_toggle")
+pub fn on_toggle(ctx: u64) {
+    provide { Host } {
+        let c = read(Camera {}) { p => p.camera.clone() }
+        if !c.provisioned || c.request != 0 { return }
+        ns.pooled() {
+            let alert = ns.Rt.autorelease(ns.Rt.new(Kit.alert_cls()))
+            Kit.message(alert, ns.text(if c.enabled { "Deactivate Galaxy Camera?" } else { "Activate Galaxy Camera?" }))
+            Kit.informative(alert, ns.text(if c.enabled { "Meeting apps will lose access to Galaxy Camera." } else {
+                "Allow macOS to install the Galaxy Link camera extension. Apps with camera access can use your active phone stream."
+            }))
+            let _ = Kit.add_button(alert, ns.text(if c.enabled { "Deactivate" } else { "Activate" }))
+            let _ = Kit.add_button(alert, ns.text("Cancel"))
+            Kit.activate(Kit.shared_app(Kit.app_cls()), true)
+            if Kit.run_modal(alert) != FIRST_BUTTON || !read(false, { p => p.camera.request == 0 }) { return }
+            camera_stop()
+            edit(()) { mut p =>
+                p.camera.activating = !c.enabled
+                p.camera.message = "Waiting for macOS…"
+            }
+            let id = ns.text(EXTENSION_ID)
+            submit(if c.enabled { Cam.ask_deactivation(Cam.request_cls(), id, ns.Rt.main_queue()) }
+                else { Cam.ask_activation(Cam.request_cls(), id, ns.Rt.main_queue()) })
+            App.changed()
+        }
+    }
+}
+
+// Frames
+
+/// Crosses to the sink queue and back. Empty bytes close the stream.
+priv struct SinkJob { generation: u64, bytes: Vec<u8> }
+@derive(Copy)
+priv struct SinkDone { generation: u64, running: bool }
+
+/// A 640 by 480 buffer holding the letterboxed picture, retained.
+fn camera_buffer(jpeg: [u8]) -> Option<ns.Obj> needs { Cam, Im, ns.Rt } {
+    let .Some(image) = decode(jpeg, SINK_LIMIT) else { return .None }
+    defer Im.cf_release(image)
+    let .Some(b) = Cam.buffer(640, 480) else { return .None }
+    if Cam.letterbox(b, image) { return .Some(b) }
+    Im.cf_release(b)
+    .None
+}
+
+/// Hands an already checked JPEG to the extension, or drops it while the last one is in progress.
+priv fn publish(jpeg: Vec<u8>) needs { Kit, ns.Rt } {
+    let job = edit(Option<SinkJob>.None) { mut p =>
+        if p.camera.offer(jpeg.len()) { .Some(SinkJob { generation: p.camera.generation, bytes: jpeg.clone() }) } else { .None }
+    }
+    if job is .Some(j) { on_sink(j.clone()) }
+}
+
+priv fn on_sink(move j: SinkJob) needs { Kit, ns.Rt } {
+    let .Some(q) = peek() { p => .Some(p.sink_queue) } else { return }
+    Kit.on_queue(q, std.hot.box_new_shared<SinkJob>(move j), Kit.cb_sink())
+}
+
+priv fn camera_stop() needs { Kit, ns.Rt } {
+    let used = edit(false) { mut p =>
+        p.camera.stop()
+        p.camera.provisioned
+    }
+    if used { on_sink(SinkJob { generation: 0, bytes: [] }) }
+}
+
+@c_fn("gl_photos_sink")
+pub fn on_sink_job(ctx: u64) {
+    provide { ns.Rt, Kit, Im, Cam } {
+        let .Some(j) = std.hot.try_box_into_inner<SinkJob>(ctx) else { return }
+        if j.bytes.is_empty() {
+            Cam.sink_close(true)
+            return
+        }
+        let running = ns.pooled() { put_frame(j.bytes) }
+        if !running { Cam.sink_close(false) }
+        ns.main_async(std.hot.box_new_shared<SinkDone>(SinkDone { generation: j.generation, running }), Kit.cb_sunk())
+    }
+}
+
+priv fn put_frame(jpeg: [u8]) -> bool needs { Cam, Im, ns.Rt } {
+    if !Cam.sink_open() { return false }
+    // A short full queue drops frames. A stalled one is reopened.
+    let state = Cam.sink_state()
+    if state != 0 { return state == 1 }
+    let .Some(b) = camera_buffer(jpeg) else { return true }
+    defer Im.cf_release(b)
+    Cam.sink_put(b)
+}
+
+@c_fn("gl_photos_sunk")
+pub fn on_sunk(ctx: u64) {
+    provide { ns.Rt } {
+        let .Some(d) = std.hot.try_box_into_inner<SinkDone>(ctx) else { return }
+        edit(()) { mut p => p.camera.offered(d.generation, d.running) }
+    }
+}

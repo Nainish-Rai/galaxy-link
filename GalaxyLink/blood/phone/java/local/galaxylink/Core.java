@@ -11,12 +11,18 @@ final class Core {
     static final int ROUTE = 1, COMMAND = 2, ROUTES_CLEAR = 3;
     static final int CALLS = 10, CALLS_OFF = 11, CALL_TRACKED = 12, CALL_REMOVED = 13, CALL_ACT = 14;
     static final int MEDIA_CHOOSE = 20, MEDIA_FRAME = 21, MEDIA_SENT = 22, MEDIA_OFF = 23, MEDIA_ACT = 24;
-    static final int NOTICE = 30, NOTICE_QUEUED = 31, NOTICE_REMOVED = 32, NOTICE_CLEAR = 33;
+    static final int NOTICE = 30, NOTICE_SENT = 31, NOTICE_REMOVED = 32, NOTICE_RESET = 33, WITHDRAWAL = 34, WITHDRAWN = 35;
+    static final int ALERTS_CHANGED = 36, RENEW = 37, RENEWED = 38, REPLY = 40, REPLY_TARGET = 41, DISMISS = 42, DISMISS_TARGET = 43;
+    static final int HOTSPOT = 50, HOTSPOT_ACTIVE = 51, HOTSPOT_EXPIRE = 52, HOTSPOT_USE = 53;
     static final int INBOUND = 100, STATUS = 101, CLIP = 102, IMAGE_START = 103, CHUNK_SIZE = 104, RESULT = 105, TEST_NOTICE = 106;
+    static final int REPLY_RESULT = 107, DISMISS_RESULT = 108, HOTSPOT_RESULT = 109;
     static final int FIND = 110, RING_ALLOWED = 111, CHIME = 112, PULSES = 113, FINDER = 114;
-    static final int ALERT_ALLOWED = 120, COPY_EVENT = 121, CLIP_CHOICE = 122;
-    static final int BACKOFF = 130, LINK_STATUS = 131, SCREEN = 140;
+    static final int COPY_EVENT = 121, CLIP_CHOICE = 122;
+    static final int BACKOFF = 130, LINK_STATUS = 131, RADIO_STATUS = 132, MOBILE_STATUS = 133;
     static final int WIFI = 1, BLUETOOTH = 2, MOBILE = 3;
+
+    /** The first of `CoreShare`'s operations. They keep state too. */
+    static final int SHARE = 200;
 
     private static final byte[] NONE = {};
     private static final long STATE;
@@ -30,7 +36,7 @@ final class Core {
 
     static Reply call(int op, Object... args) {
         byte[] input = pack(args), out;
-        if (op >= 100) out = ask(op, input);
+        if (op >= 100 && op < SHARE) out = ask(op, input);
         else synchronized (Core.class) { out = run(STATE, op, input); }
         return new Reply(out);
     }

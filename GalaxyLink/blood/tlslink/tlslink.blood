@@ -31,6 +31,8 @@ pub extern service Nw {
     priv fn require_peer(o: TlsOptions, on: bool) = "sec_protocol_options_set_peer_authentication_required"
     priv fn tickets(o: TlsOptions, on: bool) = "sec_protocol_options_set_tls_tickets_enabled"
     priv fn resumption(o: TlsOptions, on: bool) = "sec_protocol_options_set_tls_resumption_enabled"
+    priv fn offer(o: TlsOptions, protocol: std.ffi.CStr) = "sec_protocol_options_add_tls_application_protocol"
+    priv fn negotiated(c: Conn, protocol: std.ffi.CStr) -> bool = "gl_nw_negotiated"
     priv fn renegotiation(o: TlsOptions, on: bool) = "sec_protocol_options_set_tls_renegotiation_enabled"
     @c_symbol("gl_link_deadline") priv fn deadline_cb() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_link_stall") priv fn stall_cb() -> std.ffi.CFn<fn(u64) -> ()>
@@ -40,6 +42,10 @@ pub extern service Nw {
 }
 
 priv const TLS13: u16 = 0x0304
+/// Offered in the TLS handshake. Phones older than 2.0 do not know it and keep the 6 s heartbeat.
+priv const IDLE_PROTOCOL: std.ffi.CStr = c"galaxylink-idle/1"
+/// An idle session is pinged on every third tick.
+priv const IDLE_TICKS: u64 = 3
 /// Handshakes and sessions allowed at once on each listener.
 priv const SLOTS: u64 = 8
 /// Attempts to bind a port, 250 ms apart.
@@ -64,6 +70,8 @@ priv struct Peer {
     medium: wire.Medium
     /// Authenticated and announced. Until then nothing is read.
     open: bool
+    /// The phone agreed to the slower heartbeat.
+    idle: bool
     /// When silence, or an unfinished handshake, ends the connection.
     deadline: u64
     lines: wire.Lines
@@ -83,6 +91,11 @@ priv struct Gate {
     tries: u64
 }
 
+/// A heartbeat counts ticks from when its first session opened. `timer` names the timer that is
+/// waiting for tick `next`, or is 0. Timers it does not name are out of date.
+@derive(Copy)
+priv struct Beat { timer: u64 = 0, since: u64 = 0, next: u64 = 0 }
+
 priv struct Link {
     identity: Identity
     pin: Vec<u8>
@@ -93,14 +106,29 @@ priv struct Link {
     peers: Vec<Peer>
     next: u64
     announced: bool
-    /// Ping timers running for the local routes and for mobile.
-    pinging: [bool; 2]
+    /// Heartbeats for the two local routes together, and for mobile.
+    beats: [Beat; 2]
 }
 
 priv fn medium(i: u64) -> wire.Medium { if i == 0 { .Wifi } else if i == 1 { .Bluetooth } else { .Mobile } }
 priv fn handshake_ms(m: wire.Medium) -> u64 { if m is .Wifi { 5_000 } else { 15_000 } }
-priv fn silence_ms(m: wire.Medium) -> u64 { match m { .Wifi => 16_000, .Bluetooth => 21_000, .Mobile => 60_000 } }
-priv fn ping_ms(group: u64) -> u64 { if group == 0 { 6_000 } else { 20_000 } }
+/// How long a session may go without answering a ping.
+priv fn silence_ms(m: wire.Medium, idle: bool) -> u64 {
+    match m {
+        .Mobile => 60_000
+        _ if idle => IDLE_TICKS * tick_ms(0) + 12_000
+        .Bluetooth => 21_000
+        .Wifi => 16_000
+    }
+}
+priv fn tick_ms(group: u64) -> u64 { if group == 0 { 6_000 } else { 20_000 } }
+/// Both local routes are pinged on the same tick, so an idle phone can sleep in between.
+priv fn ping_due(idle: bool, tick: u64) -> bool { !idle || tick % IDLE_TICKS == 0 }
+
+/// The first tick after `ticks` whole ones on which some session needs a ping.
+priv fn next_tick(ticks: u64, legacy: bool) -> u64 {
+    if legacy { ticks + 1 } else { (ticks / IDLE_TICKS + 1) * IDLE_TICKS }
+}
 
 // The state is taken out for each step and put back before anything reaches the app, because the
 // app may call straight back into this package.
@@ -119,7 +147,7 @@ pub fn start(dir: str, ports: Ports) -> bool needs { ns.Rt, Nw, std.sys.Fs } {
     let base = std.perf.now_ns()
     let l = Link {
         identity, pin: move pin, gates: [], disabled: [false, false, true], routes: wire.Routes.new(),
-        peers: [], next: base + 8, announced: false, pinging: [false, false]
+        peers: [], next: base + 8, announced: false, beats: [Beat {}, Beat {}]
     }
     let wanted: [u16; 3] = [ports.wifi, ports.bluetooth, ports.mobile]
     let bound = true
@@ -154,7 +182,7 @@ pub fn send(frame: [u8]) -> bool needs { ns.Rt, Nw } {
     if f.kind == "wifi" || f.kind == "mobile" { return false }
     let .Some(l) = take() else { return false }
     let sent = match find(l, l.routes.active()) {
-        .Some(i) if l.peers[i].unsent < WAITING => {
+        .Some(i) if l.peers[i].unsent < WAITING && carries(l.peers[i].medium, f) => {
             push(mut l, i, f.data.view_of())
             true
         }
@@ -172,6 +200,42 @@ pub fn enable(m: wire.Medium, on: bool) needs { ns.Rt, Nw } {
     l.disabled[m.index()] = !on
     if !on { drop_medium(mut l, m) }
     finish(move l, before)
+}
+
+/// Whether a route may carry this frame. The route can change after a frame was made, so this is
+/// where a late camera picture is kept off Bluetooth and mobile data, and a large file chunk off
+/// Bluetooth.
+priv fn carries(m: wire.Medium, f: wire.Frame) -> bool {
+    if wire.webcam_message(f.kind) { return m is .Wifi }
+    !(m is .Bluetooth) || f.chunk <= wire.MAX_BLE_CHUNK
+}
+
+/// Makes sure a timer is waiting for the next tick anyone in `group` needs. A session with the
+/// old cadence may shorten a wait that began when only idle ones were open.
+priv fn keep_time(mut l: Link, group: u64) needs { ns.Rt, Nw } {
+    let any = false
+    let legacy = group == 1
+    for p in l.peers {
+        if p.open && (p.medium is .Mobile) == (group == 1) {
+            any = true
+            if !p.idle { legacy = true }
+        }
+    }
+    let b = l.beats[group]
+    if !any {
+        l.beats[group] = Beat {}
+        return
+    }
+    let now = std.perf.now_ns()
+    if b.since == 0 { b.since = now }
+    let step = tick_ms(group) * MS
+    let next = next_tick((now - b.since) / step, legacy)
+    if b.timer != 0 && b.next <= next { return }
+    b.timer = l.next
+    b.next = next
+    l.next += 1
+    l.beats[group] = b
+    ns.main_after((b.since + next * step - now) / MS + 1, b.timer, Nw.ping_cb())
 }
 
 priv fn find(l: Link, id: u64) -> Option<u64> {

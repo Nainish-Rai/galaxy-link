@@ -1,0 +1,131 @@
+/// Players through their scripting dictionaries, addressed by process. Nothing here launches a
+/// player, and only a click in the menu may ask for Automation permission.
+namespace auto
+
+priv const TYPE_OBJECT: str = "obj "
+priv const TYPE_DOUBLE: str = "doub"
+priv const TYPE_ANY: str = "****"
+/// Wait for a reply, never interact, do not record and never prompt for consent.
+priv const QUIET: u64 = 0x3 | 0x10 | 0x1000 | 0x20000
+
+priv fn code(s: str) -> u32 {
+    let b: [u8] = s
+    (b[0].to_u32() << 24) | (b[1].to_u32() << 16) | (b[2].to_u32() << 8) | b[3].to_u32()
+}
+
+/// The players in `kinds` that are running now. Each `app` is retained.
+fn open_players(kinds: [Kind]) -> Vec<Player> needs { ns.Rt, Ax } {
+    let out: Vec<Player> = []
+    for kind in kinds {
+        let found = Ax.running(Ax.app_cls(), ns.text(kind.bundle()))
+        for i in 0..Ax.count(found) {
+            let app = Ax.at(found, i)
+            if Ax.launched(app) && !Ax.terminated(app) {
+                out.push(Player { app: ns.Rt.retain(app), pid: Ax.pid(app), kind })
+                break
+            }
+        }
+    }
+    out
+}
+
+fn let_go(players: [Player]) needs { ns.Rt } { for p in players { ns.Rt.release(p.app) } }
+
+priv fn specifier(kind: str, form: str, value: ns.Obj, container: ns.Obj) -> Option<ns.Obj> needs { Ax } {
+    let r = Ax.record(Ax.ae())
+    Ax.put(r, Ax.of_type(Ax.ae(), code(kind)), code("want"))
+    Ax.put(r, Ax.of_enum(Ax.ae(), code(form)), code("form"))
+    Ax.put(r, value, code("seld"))
+    Ax.put(r, container, code("from"))
+    Ax.coerce(r, code(TYPE_OBJECT))
+}
+
+priv fn property(key: str, container: Option<ns.Obj>) -> Option<ns.Obj> needs { Ax } {
+    specifier("prop", "prop", Ax.of_type(Ax.ae(), code(key)), container ?? Ax.null(Ax.ae()))
+}
+
+/// The active tab of the front window.
+priv fn front_tab(safari: bool) -> Option<ns.Obj> needs { Ax } {
+    let .Some(front) = specifier("cwin", "indx", Ax.of_int(Ax.ae(), 1), Ax.null(Ax.ae())) else { return .None }
+    property(if safari { "cTab" } else { "acTa" }, .Some(front))
+}
+
+/// `reply` is `kAutoGenerateReturnID` except in tests, which need the same bytes every time.
+priv fn make_event(pid: i32, suite: str, id: str, fields: [(str, ns.Obj)], reply: i16 = -1) -> ns.Obj needs { Ax } {
+    let e = Ax.event(Ax.ae(), code(suite), code(id), Ax.of_pid(Ax.ae(), pid), reply, 0)
+    for f in fields { Ax.put_param(e, f.1, code(f.0)) }
+    e
+}
+
+priv fn send(p: Player, suite: str, id: str, fields: [(str, ns.Obj)]) -> Option<ns.Obj> needs { Ax } {
+    if Ax.terminated(p.app) { return .None }
+    let .Some(reply) = Ax.send(make_event(p.pid, suite, id, fields), QUIET, 1.0, .None) else { return .None }
+    if Ax.param(reply, code("errn")) is .Some(e) { if Ax.int_of(e) != 0 { return .None } }
+    .Some(reply)
+}
+
+priv fn get(p: Player, object: Option<ns.Obj>) -> Option<ns.Obj> needs { Ax } {
+    let .Some(o) = object else { return .None }
+    let .Some(reply) = send(p, "core", "getd", [("----", o)]) else { return .None }
+    Ax.param(reply, code("----"))
+}
+
+priv fn web_event(p: Player, script: str) -> Option<(str, str, Vec<(str, ns.Obj)>)> needs { ns.Rt, Ax } {
+    let safari = p.kind == .Safari
+    let .Some(tab) = front_tab(safari) else { return .None }
+    let js = Ax.of_text(Ax.ae(), ns.text(script))
+    if safari { .Some(("sfri", "dojs", [("----", js), ("dcnm", tab)])) } else { .Some(("CrSu", "ExJa", [("----", tab), ("JvSc", js)])) }
+}
+
+/// Which main-thread condition a worker job depends on.
+@derive(Copy, Eq)
+enum Why { Pausing, Resuming, Allowing }
+
+@derive(Copy)
+struct Check { why: Why, generation: u64, began: f64 }
+
+/// A `Check` on its way to the main thread and back.
+@derive(Copy)
+struct Question { check: Check, yes: bool = false }
+
+/// The real players. Use it only on the worker queue: every operation can block for a second.
+layer Live(check: Check): Remote needs { ns.Rt, Ax } {
+    fn gone(p: Player) -> bool { Ax.terminated(p.app) }
+    fn permitted(p: Player, ask: bool) -> bool {
+        if Ax.terminated(p.app) { return false }
+        let target = Ax.of_pid(Ax.ae(), p.pid)
+        match Ax.raw(target) { .Some(d) => Ax.permission(d, code(TYPE_ANY), code(TYPE_ANY), ask) == 0, .None => false }
+    }
+    fn playback(p: Player) -> Playback {
+        let .Some(v) = get(p, property("pPlS", .None)) else { return .Other }
+        let now = Ax.enum_of(v)
+        if now == code("kPSP") { .Playing } else if now == code("kPSp") { .Paused } else { .Other }
+    }
+    fn receipt(p: Player) -> Option<Receipt> {
+        let .Some(track) = property("pTrk", .None) else { return .None }
+        let .Some(found) = get(p, property(if p.kind == .Spotify { "ID  " } else { "pPIS" }, .Some(track))) else { return .None }
+        let .Some(raw) = Ax.text_of(found) else { return .None }
+        let key = ns.str_of(raw)
+        if key.is_empty() || key == "0000000000000000" { return .None }
+        let .Some(at) = get(p, property("pPos", .None)) else { return .None }
+        let .Some(seconds) = Ax.coerce(at, code(TYPE_DOUBLE)) else { return .None }
+        let position = Ax.double_of(seconds)
+        // Refuses NaN and infinity too.
+        if !(position >= 0.0 && position < 1.0e300) { return .None }
+        .Some(Receipt { fingerprint: std.crypto.sha256(std.bytes.of_str(key)), position })
+    }
+    fn pause(p: Player) -> bool { send(p, "hook", "Paus", []).is_some() }
+    fn play(p: Player) { let _ = send(p, "hook", "Play", []) }
+    fn web(p: Player, script: str) -> bool {
+        let .Some(e) = web_event(p, script) else { return false }
+        let .Some(reply) = send(p, e.0, e.1, e.2) else { return false }
+        let .Some(said) = Ax.param(reply, code("----")) else { return false }
+        match Ax.text_of(said) { .Some(t) => ns.str_of(t) == "paused", .None => false }
+    }
+    fn nonce() -> str { ns.str_of(Ax.uuid_text(Ax.uuid(Ax.uuid_cls()))) }
+    fn current() -> bool {
+        let q = std.hot.box_new_shared<Question>(Question { check })
+        Ax.on_main_now(ns.Rt.main_queue(), q, Ax.cb_current())
+        match std.hot.try_box_into_inner<Question>(q) { .Some(a) => a.yes, .None => false }
+    }
+}

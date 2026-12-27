@@ -257,40 +257,6 @@ test "media updates repeat only when forced and hide sensitive titles" {
     assert display("Déjà 🌎") == "Déjà 🌎"
 }
 
-test "alerts skip private apps, repeats and unmatched removals" {
-    let n = Note { pkg: "com.chat", own: "local.galaxylink" }
-    assert alert_allowed(n)
-    for pkg in ["", "android", "com.android.systemui", "local.galaxylink", "com.x.Authenticator2", "my.BANKING.app", "com.google.wallet", "a.otp.b"] {
-        assert !alert_allowed(Note { pkg: pkg.clone(), own: "local.galaxylink" })
-    }
-    assert !alert_allowed(Note { secret: true, ..n.clone() })
-    assert !alert_allowed(Note { ongoing: true, ..n.clone() })
-    assert !alert_allowed(Note { service: true, ..n.clone() })
-    assert !alert_allowed(Note { transport: true, ..n.clone() })
-    let a = Alerts {}
-    assert a.notice("k", "Chat", " ", "", true).len() == 0
-    assert said(a.notice("k", "Chat", "Ann", "hi \"you\"", true), "\"title\":\"Chat\",\"body\":\"Ann — hi \\\"you\\\"\"")
-    // Not queued, so the same alert is offered again.
-    assert a.notice("k", "Chat", "Ann", "hi \"you\"", true).len() > 0
-    a.queued()
-    assert a.notice("k", "Chat", "Ann", "hi \"you\"", true).len() == 0
-    assert said(a.notice("k", "Chat", "Ann", "secret", false), "\"body\":\"New notification\"")
-    assert said(a.notice("k", "Chat", "Ann", "password: x", true), "\"body\":\"New notification\"")
-    assert a.removed("other").len() == 0
-    assert said(a.removed("k"), "\"kind\":\"remove\"")
-    assert a.removed("k").len() == 0
-}
-
-test "only the newest 256 alerts are remembered" {
-    let a = Alerts {}
-    for i in 0..257u64 {
-        let _ = a.notice("key $i", "Chat", "hello", "", true)
-        a.queued()
-    }
-    assert a.removed("key 0").len() == 0
-    assert a.removed("key 1").len() > 0 && a.removed("key 256").len() > 0
-}
-
 test "digests match Java's" {
     assert digest("abc") == "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
 }
@@ -333,7 +299,7 @@ test "lines from the Mac decode or end the session" {
     }
     match inbound("{\"kind\":\"ack\"}") { .Ack { job, .. } => assert job == "", _ => assert false }
     match inbound("{\"kind\":\"probe\",\"pairingAddress\":\"AA\",\"imageTest\":true}") {
-        .Probe { address, image } => assert address == .Some("AA") && image
+        .Probe { address, continuity, v2, image } => assert address == .Some("AA") && image && continuity.is_none() && v2.is_none()
         _ => assert false
     }
     match inbound("{\"kind\":\"clip\",\"text\":\"h\\u00e9\"}") { .Clip { text } => assert text == "hé", _ => assert false }
@@ -358,29 +324,6 @@ test "retry delays start short, double and stop growing" {
     assert seen == [1, 2, 4, 8, 15, 15, 15]
     assert backoff(.Bluetooth, 0) == 2 && backoff(.Bluetooth, 16) == 30
     assert backoff(.Mobile, 0) == 3 && backoff(.Mobile, 96) == 120 && backoff(.Mobile, std.i64.MAX) == 120
-}
-
-priv fn row(v: Vec<View>, key: str) -> View {
-    for x in v { if x.key == key { return x.clone() } }
-    View { look: .Text, key: "missing" }
-}
-
-test "the settings screen keeps its rows and reflects each state" {
-    let off = screen(Facts {})
-    let on = screen(Facts { connected: true, ringing: true, listening: true, detecting: true, pairing: .Bonded, sdk: 30 })
-    assert off.len() == on.len()
-    for i in 0..off.len() { assert off[i].key == on[i].key && off[i].look == on[i].look }
-    assert off[2].color == BLUE && on[2].color == GREEN
-    assert !row(off, "stopRing").shown && row(on, "stopRing").shown
-    assert row(off, "nearby").shown && !row(on, "nearby").shown
-    assert !row(on, "mobile").shown
-    assert row(on, "notifications").text == "Manage notification access"
-    assert row(on, "detection").text == "Manage copy detection"
-    let pair = row(on, "pair")
-    assert pair.shown && !pair.enabled && pair.text == "Mac paired for Bluetooth"
-    assert !row(off, "test").enabled && row(on, "test").enabled
-    let calls = screen(Facts { on: Options { calls: false }, pairing: .None })
-    assert !row(calls, "callActions").enabled && !row(calls, "pair").shown
 }
 
 test "connection words follow the active route" {

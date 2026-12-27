@@ -1,12 +1,14 @@
 /// Validating and normalizing one line. A frame is rebuilt with sorted, unique, plainly spelled
 /// keys and no spacing, so no later parser can read a different message kind out of it. Output
-/// matches Go's `encoding/json` byte for byte, which is what v1.6 sends.
+/// matches Go's `encoding/json` byte for byte, which is what the Go transport sends.
 namespace wire
 
 pub struct Frame {
     pub kind: str
     /// The normalized line with its newline.
     pub data: std.bytes.Bytes
+    /// The decoded size of a `dropChunk` payload, else 0. Bluetooth allows `MAX_BLE_CHUNK`.
+    pub chunk: u64 = 0
 }
 
 /// Not a position: the JSON is malformed.
@@ -33,15 +35,24 @@ pub fn frame(line: [u8], from_phone: bool) -> Option<Frame> {
     let name = std.bytes.Bytes.new()
     if !text(line, kind, mut name) { return .None }
     let .Some(k) = Kind.of(name.view_of()) else { return .None }
+    let strict_values: Option<Strict> = if k.sender is .Probe | .Status | .Notice | .Exact { strict(line, mut p) } else { .None }
+    let chunk: u64 = 0
     let ok = match k.sender {
         .Either => true
+        .Probe => !from_phone && (match strict_values { .Some(s) => valid_probe(line, p, s), .None => false })
+        .Status => from_phone && (match strict_values { .Some(s) => valid_status(line, p, s), .None => false })
+        .Notice => from_phone && (!extended(line, p) || (match strict_values { .Some(s) => valid_notice(line, p, s), .None => false }))
+        .Exact => (match strict_values { .Some(s) => valid_message(line, p, s, k.name, from_phone, mut chunk), .None => false })
         .Phone => from_phone
-        .Parent => !from_phone
         .Switch => !from_phone && switch_value(line, p)
         .Control => !from_phone && control(line, p)
     }
     if !ok { return .None }
-    let data = if p.normal {
+    let respell = if strict_values is .Some(s) { k.sender == .Exact && !(p.normal && s.plain) } else { false }
+    let data = if respell {
+        let .Some(s) = strict_values else { return .None }
+        rebuild_strict(line, p, s)
+    } else if p.normal {
         let same = std.bytes.Bytes.with_capacity(line.len() + 1)
         same.push_bytes(line)
         same
@@ -50,7 +61,7 @@ pub fn frame(line: [u8], from_phone: bool) -> Option<Frame> {
     }
     if data.len() > MAX_LINE { return .None }
     data.push_byte('\n')
-    .Some(Frame { kind: k.name, data: move data })
+    .Some(Frame { kind: k.name, data: move data, chunk })
 }
 
 /// Whether `line` is a complete, unambiguous control command: exactly the five known keys, once
@@ -63,7 +74,7 @@ pub fn valid_control(line: [u8]) -> bool {
 // ---- Meaning -------------------------------------------------------------------------------
 
 @derive(Copy, Eq)
-priv enum Sender { Either, Phone, Parent, Switch, Control }
+priv enum Sender { Either, Phone, Switch, Control, Probe, Status, Notice, Exact }
 
 priv struct Kind { name: str, sender: Sender }
 
@@ -74,11 +85,11 @@ priv fn Kind.of(name: [u8]) -> Option<Kind> {
         "ack" => .Either
         "wifi" => .Switch
         "mobile" => .Switch
-        "probe" => .Parent
+        "probe" => .Probe
         "control" => .Control
-        "notice" => .Phone
+        "notice" => .Notice
         "remove" => .Phone
-        "status" => .Phone
+        "status" => .Status
         "test" => .Phone
         "pong" => .Phone
         "image" => .Phone
@@ -87,6 +98,9 @@ priv fn Kind.of(name: [u8]) -> Option<Kind> {
         "finder" => .Phone
         "call" => .Phone
         "controlResult" => .Phone
+        "dropStart" | "dropChunk" | "dropEnd" | "dropAck" | "dropCancel" | "handoff" | "handoffResult" | "reply"
+        | "replyResult" | "replyRefresh" | "photoRequest" | "photoThumb" | "photoResult" | "webcam" | "webcamState"
+        | "webcamFrame" | "hotspot" | "hotspotResult" | "dismiss" | "dismissResult" | "dismissRefresh" => .Exact
         _ => return .None
     }
     .Some(Kind { name: text, sender })
@@ -112,6 +126,11 @@ priv fn text(line: [u8], f: Field, mut out: std.bytes.Bytes) -> bool {
     if line[f.value] != '"' { return false }
     unescape(line, f.value + 1, f.value_end - 1, mut out)
     true
+}
+
+/// Whether an alert uses anything 1.6 did not have.
+priv fn extended(line: [u8], p: Parsed) -> bool {
+    field(line, p, "replyToken").is_some() || field(line, p, "dismissToken").is_some() || field(line, p, "family").is_some()
 }
 
 priv fn switch_value(line: [u8], p: Parsed) -> bool {
@@ -468,7 +487,7 @@ priv fn rebuild(line: [u8], move p: Parsed) -> std.bytes.Bytes {
         let key = key_of(line, p, f)
         if n + 1 < order.len() && std.bytes.eq(key, key_of(line, p, p.fields[order[n + 1]])) { continue }
         if out.len() > 1 { out.push_byte(',') }
-        push_key(mut out, key)
+        push_text(mut out, key)
         out.push_byte(':')
         if f.spaced { compact(line, f.value, f.value_end, mut out) } else { out.push_bytes(line[f.value..f.value_end]) }
     }
@@ -493,14 +512,22 @@ priv fn compact(d: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) {
 
 priv const HEX: [u8; 16] = b"0123456789abcdef"
 
-/// Writes a key the way Go does with HTML escaping off.
-priv fn push_key(mut out: std.bytes.Bytes, key: [u8]) {
+/// Writes a string the way Go does with HTML escaping off.
+priv fn push_text(mut out: std.bytes.Bytes, d: [u8]) {
     out.push_byte('"')
     let i: u64 = 0
-    while i < key.len() {
-        let b = key[i]
-        if b == 0xe2 && key[i + 1] == 0x80 && (key[i + 2] == 0xa8 || key[i + 2] == 0xa9) {
-            out.push_str(if key[i + 2] == 0xa8 { "\\u2028" } else { "\\u2029" })
+    while i < d.len() {
+        // Copy whole runs. Only a payload is long, and it has nothing to escape.
+        let stop = plain_end(d, i)
+        let run = std.bytes.find_byte(d, i, stop, 0xe2)
+        out.push_bytes(d[i..run])
+        i = run
+        if i == d.len() { break }
+        let b = d[i]
+        if b == 0xe2 {
+            if d[i + 1] == 0x80 && (d[i + 2] == 0xa8 || d[i + 2] == 0xa9) {
+                out.push_str(if d[i + 2] == 0xa8 { "\\u2028" } else { "\\u2029" })
+            } else { out.push_bytes(d[i..i + 3]) }
             i += 3
             continue
         }
@@ -512,11 +539,11 @@ priv fn push_key(mut out: std.bytes.Bytes, key: [u8]) {
             '\n' => out.push_str("\\n")
             '\r' => out.push_str("\\r")
             '\t' => out.push_str("\\t")
-            _ => if b < 0x20 {
+            _ => {
                 out.push_str("\\u00")
                 out.push_byte(HEX[(b >> 4).to_u64()])
                 out.push_byte(HEX[(b & 15).to_u64()])
-            } else { out.push_byte(b) }
+            }
         }
         i += 1
     }

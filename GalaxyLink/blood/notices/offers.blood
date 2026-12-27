@@ -1,0 +1,70 @@
+/// Single-use capabilities behind mirrored notifications. Notification Center only ever sees the
+/// local `nonce`; the phone's `token` stays here.
+namespace notices
+
+priv const MAX_OFFERS: u64 = 256
+
+struct Offer {
+    /// The notification's identifier.
+    id: str
+    nonce: str
+    token: str
+    /// False after a route change, until the phone revalidates the same posting.
+    live: bool = true
+    expires: u64
+}
+
+struct Offers { list: Vec<Offer> = [] }
+
+/// A lowercase UUID, the only form the phone uses for tokens.
+fn is_token(s: str) -> bool {
+    if !state.is_uuid(s) { return false }
+    for i in 0..s.len() { if s.byte(i) >= 'A' && s.byte(i) <= 'Z' { return false } }
+    true
+}
+
+fn Offers.remove(mut o: Offers, id: str) { o.list.retain { x => x.id != id } }
+fn Offers.clear(mut o: Offers) { o.list.clear() }
+
+fn Offers.add(mut o: Offers, id: str, nonce: str, token: str, now: u64, life: u64) {
+    o.remove(id)
+    o.list.retain { x => x.expires > now }
+    if o.list.len() >= MAX_OFFERS {
+        let oldest: u64 = 0
+        for i in 1..o.list.len() { if o.list[i].expires < o.list[oldest].expires { oldest = i } }
+        let gone = o.list[oldest].id.clone()
+        o.remove(gone)
+    }
+    o.list.push(Offer { id: id.clone(), nonce: nonce.clone(), token: token.clone(), expires: now + life })
+}
+
+/// Keeps the nonces but makes every token unusable.
+fn Offers.suspend(mut o: Offers, now: u64) {
+    o.list.retain { x => x.expires > now }
+    for i in 0..o.list.len() { o.list[i].live = false }
+}
+
+/// Takes the token for the exact notification the person acted on. It works once.
+fn Offers.claim(mut o: Offers, id: str, nonce: str, now: u64) -> Option<str> {
+    for i in 0..o.list.len() {
+        if o.list[i].id == id {
+            if !o.list[i].live || o.list[i].expires <= now || o.list[i].nonce != nonce { return .None }
+            let token = o.list[i].token.clone()
+            o.remove(id)
+            return .Some(token)
+        }
+    }
+    .None
+}
+
+/// Replaces a suspended token, without extending its lifetime.
+fn Offers.refresh(mut o: Offers, old: str, fresh: str, now: u64) {
+    if old == fresh || !is_token(fresh) { return }
+    for i in 0..o.list.len() {
+        if !o.list[i].live && o.list[i].token == old && o.list[i].expires > now {
+            o.list[i].token = fresh.clone()
+            o.list[i].live = true
+            return
+        }
+    }
+}

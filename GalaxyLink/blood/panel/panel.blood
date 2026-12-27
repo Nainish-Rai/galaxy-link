@@ -1,1 +1,168 @@
+/// The menu bar panel's contents: what the state means, with no drawing.
+///
+/// The panel only shows capabilities. Commands and confirmations stay with the packages that own
+/// the authenticated session. `app` fills in a `PanelState` and calls, on the main thread with
+/// `provide { lime.Ui, panel.Entry }`:
+///
+/// ```
+/// panel.view_controller() -> ns.Obj   // for the popover; permanent
+/// panel.start(state)                  // when the popover opens: back to the first page
+/// panel.refresh(state)                // cheap when nothing changed
+/// panel.size() -> ns.Size
+/// ```
+///
+/// Clicks arrive as `gl_app_event(6, name)`, where `PanelAction.parse(name)` gives the action back,
+/// and a new size as `gl_app_event(7, "")`: read `panel.size()` and resize the popover. Neither is
+/// sent while the panel holds a borrow, so the hook may call `refresh` directly.
 namespace panel
+
+@derive(Eq, Show)
+pub struct PanelState {
+    pub connected: bool = false, pub nearby: bool = false, pub can_send: bool = false, pub can_browse: bool = false
+    pub handoff: bool = false, pub incoming_page: bool = false, pub photo_pending: bool = false
+    pub webcam: bool = false, pub preview: bool = false, pub can_ring: bool = false, pub ringing: bool = false
+    pub media: bool = false, pub call: bool = false, pub transfer: bool = false, pub clipboard: bool = false
+    pub sync_text: bool = false, pub sync_alerts: bool = false, pub bluetooth: bool = false, pub mobile: bool = false
+    pub hotspot: bool = false, pub testing: bool = false
+    pub route: str = "", pub issue: str = ""
+    pub battery: i64 = -1
+    pub test_result: str = "", pub notice: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum PanelAction {
+    PhotoRequest, All, Send, Transfer, Call, Media, Camera, Photos, ViewCamera,
+    History, EnableHistory, Handoff, Find, Silence, Connection, Hotspot,
+    SyncText, SyncAlerts, Bluetooth, Mobile, Test, Automations, Calls,
+}
+
+priv const NAMES: [(PanelAction, str); 23] = [
+    (.PhotoRequest, "photoRequest"), (.All, "all"), (.Send, "send"), (.Transfer, "transfer"), (.Call, "call"),
+    (.Media, "media"), (.Camera, "camera"), (.Photos, "photos"), (.ViewCamera, "viewCamera"), (.History, "history"),
+    (.EnableHistory, "enableHistory"), (.Handoff, "handoff"), (.Find, "find"), (.Silence, "silence"),
+    (.Connection, "connection"), (.Hotspot, "hotspot"), (.SyncText, "syncText"), (.SyncAlerts, "syncAlerts"),
+    (.Bluetooth, "bluetooth"), (.Mobile, "mobile"), (.Test, "test"), (.Automations, "automations"), (.Calls, "calls"),
+]
+
+pub fn PanelAction.name(a: PanelAction) -> str {
+    for n in NAMES { if n.0 == a { return n.1.clone() } }
+    ""
+}
+pub fn PanelAction.parse(name: str) -> Option<PanelAction> {
+    for n in NAMES { if n.1 == name { return .Some(n.0) } }
+    .None
+}
+
+/// One line of the list.
+@derive(Eq, Show)
+struct Line {
+    action: PanelAction
+    title: str
+    icon: str
+    enabled: bool = true
+    hint: str = ""
+    toggle: Option<bool> = .None
+    arrow: bool = true
+}
+
+const WIDTH: f64 = 352.0
+const ROW: f64 = 40.0
+/// The most lines either page can show.
+const LINES: u64 = 9
+
+/// Everything one page shows, top to bottom.
+@derive(Eq, Show)
+struct Page {
+    settings: bool
+    status: str
+    summary: str
+    /// The summary without "Nearby", for when it does not fit.
+    short: str
+    primary: PanelAction
+    primary_title: str
+    primary_icon: str
+    section: str
+    section_y: f64
+    top: f64
+    lines: Vec<Line>
+    notice: str
+    notice_y: f64
+    line_y: f64
+    height: f64
+}
+
+priv fn primary(s: PanelState) -> (PanelAction, str, str) {
+    if s.ringing { (.Silence, "Stop ringing", "bell.slash") }
+    else if s.call { (.Call, "Call controls", "phone") }
+    else if s.transfer { (.Transfer, "View transfer", "arrow.up.arrow.down") }
+    else if s.photo_pending { (.PhotoRequest, "View photo request", "camera") }
+    else if s.incoming_page { (.Handoff, "Continue from Galaxy", "safari") }
+    else if !s.connected { (.Connection, "Connection options", "antenna.radiowaves.left.and.right") }
+    else if !s.can_send { (.Connection, "Check sharing settings", "gearshape") }
+    else { (.Send, "Send files", "arrow.up.right") }
+}
+
+priv fn home(s: PanelState) -> Vec<Line> {
+    let v: Vec<Line> = [
+        Line { action: .Photos, title: "Recent photos", icon: "photo.on.rectangle", enabled: s.can_browse },
+        Line { action: .Camera, title: "Take a photo", icon: "camera", enabled: s.can_browse && !s.photo_pending },
+        Line {
+            action: if s.clipboard { .History } else { .EnableHistory }, title: "Clipboard history", icon: "clipboard"
+            hint: if s.clipboard { "⌥V" } else { "Set up" }
+        },
+        Line { action: .Handoff, title: "Handoff", icon: "arrow.right.square", enabled: s.handoff || s.incoming_page },
+        Line {
+            action: .ViewCamera, title: "Galaxy webcam", icon: "video", enabled: s.webcam || s.preview
+            hint: if s.preview { "View" } else if s.connected && !s.webcam { "Wi-Fi required" } else { "" }
+        },
+    ]
+    if s.media { v.push(Line { action: .Media, title: "Media controls", icon: "playpause" }) }
+    v.push(Line {
+        action: if s.ringing { .Silence } else { .Find }
+        title: if s.ringing { "Stop ringing" } else { "Find my phone" }
+        icon: if s.ringing { "bell.slash" } else { "bell" }
+        enabled: s.can_ring, hint: if s.can_ring && !s.ringing { "Ring" } else { "" }, arrow: false
+    })
+    v
+}
+
+priv fn options(s: PanelState) -> Vec<Line> {
+    [
+        Line { action: .SyncText, title: "Clipboard sync", icon: "clipboard", toggle: .Some(s.sync_text) },
+        Line { action: .SyncAlerts, title: "Phone notifications", icon: "bell", toggle: .Some(s.sync_alerts) },
+        Line { action: .Bluetooth, title: "Bluetooth fallback", icon: "antenna.radiowaves.left.and.right", toggle: .Some(s.bluetooth) },
+        Line { action: .Mobile, title: "Mobile data fallback", icon: "cellularbars", toggle: .Some(s.mobile) },
+        Line { action: .Automations, title: "Automations", icon: "switch.2" },
+        Line { action: .Calls, title: "Bluetooth calls", icon: "phone" },
+        Line { action: .Hotspot, title: "Request hotspot", icon: "personalhotspot", enabled: s.hotspot },
+        Line {
+            action: .Test, title: "Test connection", icon: "waveform.path.ecg", enabled: s.connected && !s.testing
+            hint: s.test_result.clone(), arrow: false
+        },
+    ]
+}
+
+fn page(s: PanelState, settings: bool) -> Page {
+    let parts: Vec<str> = [s.route.clone()]
+    if s.nearby { parts.push("Nearby") }
+    let short: Vec<str> = [s.route.clone()]
+    if s.battery >= 0 && s.battery <= 100 {
+        parts.push("${s.battery}% battery")
+        short.push("${s.battery}% battery")
+    }
+    let main = primary(s)
+    let lines = if settings { options(s) } else { home(s) }
+    let top = if settings { 110.0 } else { 300.0 }
+    let end = top + lines.len().to_f64() * ROW + 8.0
+    let rule = if s.notice.is_empty() { end } else { end + 44.0 }
+    Page {
+        settings
+        status: if s.connected { "Connected" } else { "Disconnected" }
+        summary: if s.connected { std.text.join(parts, "  ·  ") } else if s.issue.is_empty() { "Waiting for your phone" } else { s.issue.clone() }
+        short: if s.connected { std.text.join(short, "  ·  ") } else { "" }
+        primary: main.0, primary_title: main.1.clone(), primary_icon: main.2.clone()
+        section: if settings { "Sync and connection" } else { "Quick actions" }
+        section_y: if settings { 76.0 } else { 268.0 }
+        top, lines: move lines, notice: s.notice.clone(), notice_y: end, line_y: rule, height: rule + 54.0
+    }
+}

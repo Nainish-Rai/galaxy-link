@@ -1,0 +1,258 @@
+/// Exact, flat schemas for 2.0 messages and for the capabilities older messages gained. These are
+/// stateless checks: the paired endpoints own freshness, offsets, consent and one-shot tokens.
+namespace wire
+
+/// Webcam messages may only travel over Wi-Fi.
+pub fn webcam_message(kind: str) -> bool { kind == "webcam" || kind == "webcamFrame" || kind == "webcamState" }
+
+/// A UUID in the lowercase form 2.0 messages require, so a request and its answer always match.
+pub fn is_canonical_uuid(d: [u8]) -> bool {
+    if !is_uuid(d) { return false }
+    for b in d { if b >= 'A' && b <= 'F' { return false } }
+    true
+}
+
+/// No schema has more members, so a longer object has an unknown or repeated one.
+priv const MOST: u64 = 16
+
+@derive(Copy, Eq)
+priv enum Shape { Text, Flag, Number }
+
+/// A decoded member. Text that needed decoding lives in the side buffer.
+@derive(Copy)
+priv struct Value { shape: Shape, from: u64, to: u64, aside: bool }
+
+/// A flat object whose keys are unique and whose values are strings, booleans or numbers.
+priv struct Strict {
+    values: Vec<Value>
+    /// Whether every string already is spelled the way Go writes it.
+    plain: bool
+}
+
+priv fn strict(line: [u8], mut p: Parsed) -> Option<Strict> {
+    let n = p.fields.len()
+    if n > MOST { return .None }
+    for i in 0..n {
+        for j in 0..i { if std.bytes.eq(key_of(line, p, p.fields[i]), key_of(line, p, p.fields[j])) { return .None } }
+    }
+    let s = Strict { values: Vec.with_capacity<Value>(n), plain: true }
+    for i in 0..n {
+        let f = p.fields[i]
+        let v = match line[f.value] {
+            '"' => {
+                let from = f.value + 1
+                let to = f.value_end - 1
+                let decoded = std.bytes.find_byte(line, from, to, '\\') < to
+                if decoded || std.bytes.find_byte(line, from, to, 0xe2) < to { s.plain = false }
+                if decoded {
+                    let start = p.side.len()
+                    unescape(line, from, to, mut p.side)
+                    Value { shape: .Text, from: start, to: p.side.len(), aside: true }
+                } else { Value { shape: .Text, from, to, aside: false } }
+            }
+            't' | 'f' => Value { shape: .Flag, from: f.value, to: f.value_end, aside: false }
+            'n' | '{' | '[' => return .None
+            _ => Value { shape: .Number, from: f.value, to: f.value_end, aside: false }
+        }
+        s.values.push(v)
+    }
+    .Some(move s)
+}
+
+/// The position of member `key`, or the member count.
+priv fn member(line: [u8], p: Parsed, key: str) -> u64 {
+    for i in 0..p.fields.len() { if std.bytes.eq(key_of(line, p, p.fields[i]), key) { return i } }
+    p.fields.len()
+}
+
+priv fn bytes_of(line: [u8], p: Parsed, v: Value) -> [u8] {
+    if v.aside { p.side.view_range(v.from, v.to) } else { line[v.from..v.to] }
+}
+
+/// The text of member `key`, or nothing when it is missing or not a string.
+priv fn text_at(line: [u8], p: Parsed, s: Strict, key: str) -> [u8] {
+    let i = member(line, p, key)
+    if i == s.values.len() || s.values[i].shape != .Text { return line[0..0] }
+    bytes_of(line, p, s.values[i])
+}
+
+priv fn has(line: [u8], p: Parsed, s: Strict, key: str, shape: Shape) -> bool {
+    let i = member(line, p, key)
+    i < s.values.len() && s.values[i].shape == shape
+}
+
+/// A nonnegative integer, or -1 for anything else.
+priv fn number_at(line: [u8], p: Parsed, s: Strict, key: str) -> i64 {
+    let i = member(line, p, key)
+    if i == s.values.len() || s.values[i].shape != .Number { return -1 }
+    std.num.max(integer(line[s.values[i].from..s.values[i].to]) ?? -1, -1)
+}
+
+/// A JSON number that is a plain 64-bit integer.
+priv fn integer(d: [u8]) -> Option<i64> {
+    let minus = d[0] == '-'
+    let digits = if minus { d[1..d.len()] } else { d }
+    if digits.len() > 19 { return .None }
+    let n: u64 = 0
+    for b in digits {
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    if n > 9223372036854775807 { return if minus && n == 9223372036854775808 { .Some(std.i64.MIN) } else { .None } }
+    .Some(if minus { -n.to_i64() } else { n.to_i64() })
+}
+
+priv fn one_of(d: [u8], words: [str]) -> bool {
+    for w in words { if std.bytes.eq(d, w) { return true } }
+    false
+}
+
+priv fn as_text(d: [u8]) -> str { try { std.bytes.to_str(d)? } catch { std.Malformed { .. } => "" } }
+
+priv const PROBE_FLAGS: [str; 3] = ["continuity", "v2", "imageTest"]
+priv const STATUS_FLAGS: [str; 13] = [
+    "alerts", "auto", "previews", "clipboard", "continuity", "drop", "replies", "handoff", "v2", "photos", "webcam", "hotspot", "dismiss",
+]
+
+/// Capabilities stay optional for older releases.
+priv fn valid_probe(line: [u8], p: Parsed, s: Strict) -> bool {
+    for i in 0..s.values.len() {
+        let key = key_of(line, p, p.fields[i])
+        let v = s.values[i]
+        let ok = if std.bytes.eq(key, "kind") { true }
+            else if std.bytes.eq(key, "pairingAddress") { v.shape == .Text && is_address(bytes_of(line, p, v)) }
+            else { one_of(key, PROBE_FLAGS) && v.shape == .Flag }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Empty, or six colon-separated hex bytes.
+priv fn is_address(d: [u8]) -> bool {
+    if d.len() == 0 { return true }
+    if d.len() != 17 { return false }
+    for i in 0..17u64 { if (if i % 3 == 2 { d[i] != ':' } else { hex(d[i]) > 15 }) { return false } }
+    true
+}
+
+priv fn valid_status(line: [u8], p: Parsed, s: Strict) -> bool {
+    for i in 0..s.values.len() {
+        let key = key_of(line, p, p.fields[i])
+        let v = s.values[i]
+        let ok = if std.bytes.eq(key, "kind") { true }
+            else if std.bytes.eq(key, "battery") {
+                // Android reports the smallest Int when it does not know.
+                v.shape == .Number && (match integer(line[v.from..v.to]) {
+                    .Some(n) => n == -2147483648 || (n >= -1 && n <= 100)
+                    .None => false
+                })
+            }
+            else { one_of(key, STATUS_FLAGS) && v.shape == .Flag }
+        if !ok { return false }
+    }
+    true
+}
+
+/// An alert with a reply or dismissal token, or an app family. Plain alerts keep the old format.
+priv fn valid_notice(line: [u8], p: Parsed, s: Strict) -> bool {
+    if !has(line, p, s, "title", .Text) || !has(line, p, s, "body", .Text) { return false }
+    if text_at(line, p, s, "title").len() > MAX_NOTE || text_at(line, p, s, "body").len() > MAX_NOTE { return false }
+    if binary_len(text_at(line, p, s, "id"), 32) != 32 { return false }
+    for i in 0..s.values.len() {
+        let key = key_of(line, p, p.fields[i])
+        let ok = if one_of(key, ["kind", "title", "body", "id"]) { true }
+            else if one_of(key, ["replyToken", "dismissToken"]) { s.values[i].shape == .Text && is_canonical_uuid(bytes_of(line, p, s.values[i])) }
+            else if std.bytes.eq(key, "family") { s.values[i].shape == .Text && one_of(bytes_of(line, p, s.values[i]), ["whatsapp", "slack", "gmail"]) }
+            else { false }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Whether this side may send this 2.0 message. The member count and the presence of each known
+/// member together rule out extras.
+priv fn valid_message(line: [u8], p: Parsed, s: Strict, kind: str, from_phone: bool, mut size: u64) -> bool {
+    let count = s.values.len()
+    if !is_canonical_uuid(text_at(line, p, s, "id")) { return false }
+    let recent = number_at(line, p, s, "at") > 0
+    let token = text_at(line, p, s, "token")
+    let reason = text_at(line, p, s, "reason")
+    let action = text_at(line, p, s, "action")
+    match kind {
+        "dropStart" => {
+            let bytes = number_at(line, p, s, "size")
+            count == 5 && bytes >= 0 && bytes <= MAX_DROP_SIZE.to_i64() && has(line, p, s, "document", .Flag)
+                && valid_name(as_text(text_at(line, p, s, "name")))
+        }
+        "dropChunk" => {
+            let offset = number_at(line, p, s, "offset")
+            size = binary_len(text_at(line, p, s, "data"), MAX_DROP_CHUNK)
+            count == 4 && size > 0 && offset >= 0 && offset <= (MAX_DROP_SIZE - size).to_i64()
+        }
+        "dropEnd" => count == 3 && is_digest(text_at(line, p, s, "sha256"))
+        "dropAck" => {
+            let offset = number_at(line, p, s, "offset")
+            count == 4 && offset >= 0 && offset <= MAX_DROP_SIZE.to_i64() && has(line, p, s, "done", .Flag)
+        }
+        "dropCancel" => count == 3 && one_of(reason, ["canceled", "busy", "unavailable", "invalid", "tooLarge", "storage", "timeout", "changed"])
+        "handoff" => count == 4 && recent && valid_url(as_text(text_at(line, p, s, "url")))
+        "handoffResult" => count == 3 && has(line, p, s, "ok", .Flag)
+        "reply" => !from_phone && count == 5 && recent && is_canonical_uuid(token) && valid_reply_text(as_text(text_at(line, p, s, "text")))
+        "replyRefresh" | "dismissRefresh" =>
+            from_phone && count == 3 && is_canonical_uuid(token) && !std.bytes.eq(token, text_at(line, p, s, "id"))
+        "replyResult" => {
+            if !from_phone || count != 4 || !has(line, p, s, "ok", .Flag) { return false }
+            let ok = line[p.fields[member(line, p, "ok")].value] == 't'
+            if ok { std.bytes.eq(reason, "sent") } else { one_of(reason, ["expired", "unavailable", "invalid", "blocked"]) }
+        }
+        "photoRequest" => {
+            if from_phone || count != 5 || !recent { return false }
+            if one_of(action, ["camera", "recent"]) { has(line, p, s, "token", .Text) && token.len() == 0 }
+            else { std.bytes.eq(action, "download") && is_canonical_uuid(token) }
+        }
+        "photoThumb" => from_phone && count == 4 && is_canonical_uuid(token) && valid_jpeg(text_at(line, p, s, "data"), MAX_THUMB)
+        "photoResult" => from_phone && count == 3
+            && one_of(reason, ["ready", "sending", "busy", "denied", "expired", "unavailable", "canceled", "empty", "failed"])
+        "webcam" => {
+            if from_phone || count != 5 || !recent { return false }
+            let seq = number_at(line, p, s, "seq")
+            if one_of(action, ["start", "stop"]) { seq == 0 } else { std.bytes.eq(action, "ack") && is_sequence(seq) }
+        }
+        "webcamState" => from_phone && count == 3
+            && one_of(text_at(line, p, s, "state"), ["waiting", "live", "denied", "stopped", "busy", "failed", "expired"])
+        "webcamFrame" => from_phone && count == 4 && is_sequence(number_at(line, p, s, "seq")) && valid_jpeg(text_at(line, p, s, "data"), MAX_VIDEO)
+        "hotspot" => !from_phone && count == 3 && recent
+        "hotspotResult" => from_phone && count == 3
+            && one_of(reason, ["ready", "waiting", "opened", "denied", "failed", "expired", "busy", "unavailable"])
+        "dismiss" => !from_phone && count == 4 && recent && is_canonical_uuid(token)
+        "dismissResult" => from_phone && count == 3 && has(line, p, s, "ok", .Flag)
+        _ => false
+    }
+}
+
+/// Android counts frames with a signed Int.
+priv fn is_sequence(n: i64) -> bool { n > 0 && n <= 2147483647 }
+
+priv fn is_digest(d: [u8]) -> bool {
+    if d.len() != 64 { return false }
+    for b in d { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+/// Rewrites a strict message with sorted keys and Go's spelling of every string.
+priv fn rebuild_strict(line: [u8], p: Parsed, s: Strict) -> std.bytes.Bytes {
+    let order: Vec<u64> = Vec.with_capacity<u64>(p.fields.len())
+    for i in 0..p.fields.len() { order.push(i) }
+    order.sort_by { (a: u64, b: u64) -> Ordering => std.bytes.cmp(key_of(line, p, p.fields[a]), key_of(line, p, p.fields[b])) }
+    let out = std.bytes.Bytes.with_capacity(line.len() + 1)
+    out.push_byte('{')
+    for i in order {
+        if out.len() > 1 { out.push_byte(',') }
+        push_text(mut out, key_of(line, p, p.fields[i]))
+        out.push_byte(':')
+        let v = s.values[i]
+        if v.shape == .Text { push_text(mut out, bytes_of(line, p, v)) } else { out.push_bytes(line[v.from..v.to]) }
+    }
+    out.push_byte('}')
+    out
+}

@@ -44,11 +44,25 @@ final class HostChecks {
         check(Core.call(Core.MEDIA_ACT, "mediaPause", a).refusal() == null);
         check(Core.call(Core.MEDIA_ACT, "mediaPlay", a).refusal() != null);
 
-        check(Core.call(Core.ALERT_ALLOWED, "com.chat", "me", false, false, false, false).flag());
-        check(Core.call(Core.NOTICE, "k", "Chat", "Ann", "hi", true).bytes().length > 0);
-        Core.call(Core.NOTICE_QUEUED);
-        check(Core.call(Core.NOTICE, "k", "Chat", "Ann", "hi", true).bytes().length == 0);
-        check(Core.call(Core.NOTICE_REMOVED, "k").bytes().length > 0);
+        Object[] notice = {5L, 3L, "me", true, true, true, true, true, true, true, true, true, "Chat",
+            "k", "com.chat", false, false, false, false, true, true, false, true, 7, 100L, 0L, true, "Ann", true, "hi", false, 0, a, b};
+        check(text(Core.call(Core.NOTICE, notice).bytes()).contains("\"body\":\"Ann — hi\",\"dismissToken\":\"" + b + "\""));
+        Core.call(Core.NOTICE_SENT, true);
+        check(Core.call(Core.NOTICE, notice).bytes().length == 0);
+        check(Core.call(Core.WITHDRAWAL).bytes().length == 0);
+        Core.call(Core.NOTICE_REMOVED, "k", 100L);
+        check(Core.call(Core.WITHDRAWAL).bytes().length > 0);
+        Core.call(Core.WITHDRAWN);
+        check(Core.call(Core.WITHDRAWAL).bytes().length == 0);
+        byte[] hotspot = Core.utf8("{\"kind\":\"hotspot\",\"id\":\"" + b + "\",\"at\":" + now + "}");
+        r = Core.call(Core.HOTSPOT, true, now, 5L, 3L, hotspot);
+        check(r.text().equals(b) && r.text().equals("waiting") && Core.call(Core.HOTSPOT_ACTIVE, 6L, 3L).text().equals(b));
+        check(!Core.call(Core.HOTSPOT_USE, 6L, 4L, b).flag() && Core.call(Core.HOTSPOT_USE, 6L, 3L, b).flag());
+        check(Core.call(Core.HOTSPOT_EXPIRE, 6L, 3L).number() == 0);
+        check(Core.call(Core.RADIO_STATUS, true, true, true, true, "x").text().equals("Mac nearby · Bluetooth connected"));
+        check(Core.call(Core.MOBILE_STATUS, true, true, 3, "x").text().equals("Connected directly over mobile data"));
+        r = Core.call(Core.INBOUND, "{\"kind\":\"dropEnd\",\"id\":\"x\"}");
+        check(r.number() == 8 && r.text().equals("dropEnd"));
         check(Core.call(Core.COPY_EVENT, true, "Copy image").number() == 2);
         check(Core.call(Core.CLIP_CHOICE, true, false, false, false, false, false, false, 1000L, 900L, 0L, 1200L).number() == 5);
         check(Core.call(Core.ROUTE, 9L, 2, true).number() == 9 && Core.call(Core.ROUTE, 8L, 1, true).number() == 8);
@@ -59,17 +73,6 @@ final class HostChecks {
         r = Core.call(Core.INBOUND, "{\"kind\":\"ack\",\"imageProgress\":\"x\",\"offset\":4096}");
         check(r.number() == 6 && r.text().equals("x") && r.flag() && !r.flag() && r.number() == 4096);
 
-        ArrayList<Object> facts = new ArrayList<>(List.of(34));
-        for (int i = 0; i < 10; i++) facts.add(true);
-        facts.addAll(List.of(true, 1, false, true, "state", "radio", "mobile", false, true, true, false, 1, "Done", 3, 4));
-        r = Core.call(Core.SCREEN, facts.toArray());
-        long rows = r.number();
-        String all = "";
-        for (int i = 0; i < rows; i++) {
-            r.number(); r.text(); all += r.text() + "\n";
-            for (int skip = 0; skip < 7; skip++) r.number();
-        }
-        check(rows == 33 && all.contains("Connected over Wi-Fi\nradio\n") && all.endsWith("Done\nText received  3   ·   Delivered to Mac  4\n"));
         System.out.println("Java and Blood agree on every operation");
 
         byte[] image = new byte[100000];
@@ -87,7 +90,7 @@ final class HostChecks {
 
         // Truncated and random input must answer nothing, and must not poison later calls.
         Random random = new Random(7);
-        int[] ops = {1, 2, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 30, 32, 100, 101, 102, 103, 104, 105, 106, 110, 111, 114, 120, 121, 122, 130, 131, 140, 999, -1};
+        int[] ops = {1, 2, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 50, 51, 52, 53, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 114, 121, 122, 130, 131, 132, 133, 999, -1};
         for (int i = 0; i < 200000; i++) {
             Object[] junk = new Object[random.nextInt(6)];
             for (int n = 0; n < junk.length; n++) {
@@ -109,7 +112,7 @@ final class HostChecks {
 
         time("filter, 1 KB", 20000, () -> Core.allowed("plain words and more ".repeat(48)));
         time("image chunk, 32 KB", 5000, () -> Core.chunk(a, false, false, image, 0));
-        time("settings screen", 20000, () -> Core.call(Core.SCREEN, facts.toArray()));
+        time("posted alert", 20000, () -> Core.call(Core.NOTICE, notice));
     }
     static void time(String name, int n, Runnable r) {
         for (int i = 0; i < n; i++) r.run();

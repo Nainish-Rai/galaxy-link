@@ -1,0 +1,390 @@
+/// Ported from drop-phone, webhandoff.java, webcam.java and HomePreview.java.
+namespace phone
+
+priv const ID1: str = "11111111-2222-4333-8444-555555555555"
+priv const ID2: str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+priv const ID3: str = "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+priv const T0: i64 = 1_800_000_000_000
+
+priv fn line(b: std.bytes.Bytes) -> str { b.to_str() ?? "not UTF-8" }
+priv fn uuid_n(n: u64) -> str {
+    let tail = "${100000000000 + n}"
+    "11111111-2222-4333-8444-$tail"
+}
+priv fn start_line(id: str, name: str, size: str, document: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, name)
+    "{\"kind\":\"dropStart\",\"id\":\"$id\",\"name\":${line(b)},\"size\":$size,\"document\":$document}"
+}
+priv fn chunk_line(id: str, offset: str, data: str) -> str { "{\"kind\":\"dropChunk\",\"id\":\"$id\",\"offset\":$offset,\"data\":\"$data\"}" }
+priv fn ack_line(id: str, offset: i64, done: str) -> str { "{\"kind\":\"dropAck\",\"id\":\"$id\",\"offset\":$offset,\"done\":$done}" }
+priv fn pattern(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(n)
+    let x: u64 = 41
+    for _ in 0..n { x = (x * 1103515245 + 12345) % 2147483648; v.push((x >> 16).to_u8()) }
+    v
+}
+
+/// Sends `n` bytes through both state machines, as Java's two workers would.
+priv fn roundtrip(n: u64, ble: bool) -> bool {
+    let bytes = pattern(n)
+    let mac = Drop {}
+    let galaxy = Drop {}
+    if !galaxy.reserve(ID1) || galaxy.reserve(ID2) { return false }
+    let opening = galaxy.send(ID1, "Résumé 1.txt", n.to_i64(), true, ble)
+    let arrived = mac.receive(opening.view_of(), true, true)
+    if arrived != (Arrival.Start { id: ID1, name: "Résumé 1.txt", size: n.to_i64(), document: true }) { return false }
+    let acks: Vec<str> = [line(mac.ready(ID1, ble))]
+    if galaxy.acked(ID1, acks[0]) != .Some(false) { return false }
+    acks.clear()
+    let got = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let most = chunk_size(ble)
+    let widest: u64 = 0
+    while at < n {
+        let end = std.num.min(n, at + most)
+        let (frame, wait) = galaxy.chunk(ID1, bytes.view_of()[at..end])
+        let .Some(d) = mac.data(ID1, frame.view_of()) else { return false }
+        got.push_bytes(d.0)
+        acks.push(line(d.1))
+        widest = std.num.max(widest, acks.len())
+        at = end
+        if wait {
+            let due: str = acks.remove(0) ?? ""
+            if galaxy.acked(ID1, due) is .None { return false }
+        }
+    }
+    while !acks.is_empty() {
+        let more = acks.len() > 1
+        let due: str = acks.remove(0) ?? ""
+        if galaxy.acked(ID1, due) != .Some(more) { return false }
+    }
+    if n > 4 * 32768 && widest != (if ble { 1 } else { 4 }) { return false }
+    let sum = std.crypto.sha256(got.view_of())
+    let end = galaxy.finish(ID1, sum)
+    if !mac.saved(ID1).is_empty() || !mac.verified(ID1, end.view_of(), sum) { return false }
+    if galaxy.acked(ID1, line(mac.saved(ID1))) != .Some(false) { return false }
+    got.view_of() == bytes.view_of()
+}
+
+test "files cross both state machines at every chunk boundary" {
+    for ble in [true, false] {
+        for n in [0u64, 1, 4095, 4096, 4097, 32768, 32769, 300001] { assert roundtrip(n, ble) }
+    }
+}
+
+test "names, sizes, types and extra fields are checked before a slot is taken" {
+    for name in ["", "..", ".hidden", "one\\two", "one:two", "../escape", "x\n.txt", "safe.txt.", "safe.pdf ", " a.txt", "a.txt\u{a0}",
+        "\u{202e}exe.pdf", "bad\u{200b}name", "a\u{2028}b", "tag\u{e0041}.txt"] {
+        let d = Drop {}
+        assert d.receive(start_line(ID1, name, "1", "true"), true, true) == Arrival.Refuse { id: ID1, reason: "invalid" }
+        assert !d.sending() && d.status().is_empty()
+    }
+    let long = "é"
+    while long.len() < 202 { long.push("é") }
+    assert !valid_name(long) && valid_name(long[0..200]) && valid_name("Report.pdf") && valid_name("日本 語.txt")
+    for size in ["-1", "\"1\"", "1.0", "1.5", "9223372036854775808", "null"] {
+        let d = Drop {}
+        assert d.receive(start_line(ID1, "a.txt", size, "true"), true, true) == Arrival.Refuse { id: ID1, reason: "invalid" }
+    }
+    let d = Drop {}
+    assert d.receive(start_line(ID1, "a.txt", "268435457", "true"), true, true) == Arrival.Refuse { id: ID1, reason: "tooLarge" }
+    assert d.receive(start_line(ID1, "a.txt", "1", "\"true\""), true, true) == Arrival.Refuse { id: ID1, reason: "invalid" }
+    assert d.receive(start_line(ID1, "a.txt", "1", "true,\"extra\":1"), true, true) == Arrival.Refuse { id: ID1, reason: "invalid" }
+    assert d.receive(start_line("1-2-3-4-5", "a.txt", "1", "true"), true, true) == .Ignore
+    assert d.receive(start_line("AAAAAAAA-bbbb-4ccc-8ddd-eeeeeeeeeeee", "a.txt", "1", "true"), true, true) == .Ignore
+    assert d.receive(start_line(ID1, "a.txt", "1", "true"), true, false) == Arrival.Refuse { id: ID1, reason: "unavailable" }
+    assert d.receive(start_line(ID1, "a.txt", "268435456", "true"), true, true) is .Start { .. }
+    for junk in ["", "[]", "{", "{\"kind\":\"dropStart\"}"] { assert d.receive(junk, true, true) == .Ignore }
+}
+
+test "one file each way and no repeated IDs" {
+    let d = Drop {}
+    assert d.receive(start_line(ID1, "a.txt", "3", "false"), true, true) is .Start { .. }
+    assert d.receive(start_line(ID2, "a.txt", "3", "false"), true, true) == Arrival.Refuse { id: ID2, reason: "busy" }
+    assert d.receive(start_line(ID1, "a.txt", "3", "false"), true, true) == Arrival.Stop { way: .Down, reason: "invalid", tell: true }
+    d.close(ID1)
+    assert d.receive(start_line(ID1, "a.txt", "3", "false"), true, true) == Arrival.Refuse { id: ID1, reason: "invalid" }
+    assert !d.reserve(ID1) && d.reserve(ID2) && d.sending()
+    let cancel = "{\"kind\":\"dropCancel\",\"id\":\"$ID2\",\"reason\":\"canceled\"}"
+    assert d.receive(cancel, true, true) == Arrival.Stop { way: .Up, reason: "canceled", tell: false }
+    d.close(ID2)
+    assert d.receive(cancel, true, true) == Arrival.Canceled { id: ID2, reason: "canceled" }
+    assert d.receive("{\"kind\":\"dropCancel\",\"id\":\"$ID2\",\"reason\":\"timeout\",\"extra\":true}", true, true) == .Ignore
+    for i in 0..256u64 {
+        assert d.receive(start_line(uuid_n(i), "a.txt", "3", "false"), true, true) is .Start { .. }
+        d.close(uuid_n(i))
+    }
+    // Only the newest 256 are remembered.
+    assert d.receive(start_line(ID1, "a.txt", "3", "false"), true, true) is .Start { .. }
+}
+
+priv fn receiving(size: str, ble: bool) -> Drop {
+    let d = Drop {}
+    let _ = d.receive(start_line(ID1, "a.bin", size, "false"), true, true)
+    let _ = d.ready(ID1, ble)
+    d
+}
+
+test "damaged, misplaced or oversized chunks are refused" {
+    for data in ["", "x", "AA", "AB==", "AA==\\n", "AAAA", "!@#$", "AA=A"] {
+        let d = receiving("1", false)
+        assert d.data(ID1, chunk_line(ID1, "0", data)) is .None
+    }
+    let d = receiving("1", false)
+    assert d.data(ID1, chunk_line(ID1, "1", "AA==")) is .None && d.data(ID1, chunk_line(ID1, "\"0\"", "AA==")) is .None
+    assert d.data(ID1, chunk_line(ID2, "0", "AA==")) is .None && d.data(ID2, chunk_line(ID2, "0", "AA==")) is .None
+    assert d.data("", chunk_line("", "0", "AA==")) is .None
+    let small = receiving("4097", true)
+    assert small.data(ID1, chunk_line(ID1, "0", std.enc.base64_str(pattern(4097), .Standard))) is .None
+    let sum = std.crypto.sha256([0u8])
+    let hex = std.enc.hex_32(sum)
+    assert !d.verified(ID1, "{\"kind\":\"dropEnd\",\"id\":\"$ID1\",\"sha256\":\"$hex\"}", sum)
+    assert d.data(ID1, chunk_line(ID1, "0", "AA==")) is .Some
+    assert !d.verified(ID1, "{\"kind\":\"dropEnd\",\"id\":\"$ID1\",\"sha256\":\"bad\"}", sum) && d.saved(ID1).is_empty()
+    assert d.verified(ID1, "{\"kind\":\"dropEnd\",\"id\":\"$ID1\",\"sha256\":\"$hex\"}", sum)
+    assert d.data(ID1, chunk_line(ID1, "1", "AA==")) is .None
+}
+
+test "wrong acknowledgments end a send" {
+    for bad in [ack_line(ID1, 0, "true"), ack_line(ID1, 1, "false"), ack_line(ID2, 0, "false"), ack_line(ID1, 0, "\"false\""), "{}", ""] {
+        let d = Drop {}
+        assert d.reserve(ID1) && !d.send(ID1, "one.txt", 1, false, false).is_empty()
+        assert d.acked(ID1, bad) is .None
+    }
+    let d = Drop {}
+    assert d.send(ID1, "one.txt", 1, false, false).is_empty()
+    assert d.reserve(ID1) && d.status() == "Preparing file…"
+    assert d.send(ID1, "../x", 1, false, false).is_empty() && d.send(ID2, "x", 1, false, false).is_empty()
+    assert !d.send(ID1, "one.txt", 3, false, true).is_empty() && d.send(ID1, "one.txt", 3, false, true).is_empty()
+    // Nothing may be sent before the first acknowledgment, past the end, or closed early.
+    assert d.chunk(ID1, [1u8]).0.is_empty()
+    assert d.acked(ID1, ack_line(ID1, 0, "false")) == .Some(false)
+    assert d.chunk(ID1, [1u8, 2u8, 3u8, 4u8]).0.is_empty() && d.finish(ID1, std.crypto.sha256([])).is_empty()
+    assert line(d.chunk(ID1, [1u8, 2u8, 3u8]).0) == "{\"kind\":\"dropChunk\",\"id\":\"$ID1\",\"offset\":0,\"data\":\"AQID\"}\n"
+}
+
+test "status and failure words" {
+    let d = receiving("4", false)
+    assert d.status() == "Receiving from Mac · 0%"
+    let _ = d.data(ID1, chunk_line(ID1, "0", "AQID"))
+    assert d.reserve(ID2) && d.status() == "Receiving from Mac · 75%\nPreparing file…"
+    let _ = d.data(ID1, chunk_line(ID1, "3", "AQ=="))
+    d.close(ID2)
+    assert d.status() == "Verifying transfer…"
+    assert drop_failure("tooLarge") == "Choose a file up to 256 MiB." && drop_failure("?") == "Transfer unavailable. Check both devices."
+}
+
+test "only known documents may be opened" {
+    assert view_type("test.PDF", "%PDF-1.5") == "application/pdf" && view_type("a.txt", "text") == "text/plain"
+    assert view_type("a.jpeg", [0xFFu8, 0xD8u8, 0xFFu8]) == "image/jpeg" && view_type("a.webp", "RIFF0000WEBP") == "image/webp"
+    assert view_type("a.png", [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 13u8, 10u8, 26u8, 10u8]) == "image/png"
+    assert view_type("a.pdf", "MZ...") == "" && view_type("a.apk", "%PDF-") == "" && view_type("a.webp", "RIFF") == ""
+}
+
+priv const URL: str = "https://example.org:8443/read?q=a%20b&c=two#part"
+priv fn url_of(raw: str) -> str { match page_of(raw) { .Some(p) => p.url, .None => "" } }
+
+test "only complete, visible web addresses are accepted" {
+    assert page_of(URL) == .Some(Page { url: URL, origin: "https://example.org:8443" })
+    assert url_of("HTTPS://example.org/ABC") == "https://example.org/ABC" && url_of("http://[::1]/") == "http://[::1]/"
+    assert url_of("https://example.org/🍋") == "https://example.org/%F0%9F%8D%8B"
+    for bad in ["", "file:///tmp/a", "javascript:alert(1)", "intent://a", "content://a", "https:foo", "https://", "https:///a",
+        "https://user@example.org/", "https://user:pass@example.org", "http://a:65536", "https://a:", "https://a:0", "https://a%2fb/",
+        "https://a\\@b/", "https://a/\u{202E}hidden", "https://a/\nfoo", "https://a/%0D", "https://a/%00", "https://a/%xx", "https://a/%4",
+        "https://a/path x", "https://a_b/", "https://-a/", "https://1.2.3/", "https://1.2.3.256/", "https://é.org/", "https://a/[", "https://a/#x#y",
+        "https://[1.2.3.4]/", "https://[::1", "https://[::1]x/", "https://a/\u{3000}", "https://a/\"", "https://a/{b}"] { assert page_of(bad) is .None }
+    let long = "https://a/"
+    while long.len() <= 4096 { long.push("z") }
+    assert page_of(long) is .None && page_of(long[0..4096]) is .Some
+}
+
+test "a share holds exactly one address" {
+    for text in ["News article\n$URL", "A topic $URL more words", URL] {
+        assert match shared_page(text) { .Some(p) => p.url == URL, .None => false }
+    }
+    assert shared_page("$URL $URL") is .None && shared_page("Title only") is .None && shared_page("") is .None
+    assert shared_page("$URL https://bad host") is .None && shared_page("$URL https://a_b/") is .None
+}
+
+test "one page waits for review, once, for five minutes" {
+    let h = Handoff {}
+    assert !h.offer("1-2-3-4-5", URL, T0, T0, 321) && !h.offer(ID3, URL, T0 - 30001, T0, 321) && !h.offer(ID3, URL, T0 + 5001, T0, 321)
+    assert !h.offer(ID3, "data:text/html,1", T0, T0, 321)
+    assert h.offer(ID1, URL, T0, T0, 321) && !h.offer(ID2, URL, T0, T0, 321)
+    assert h.page_for(ID2, 321) is .None && h.page_for("", 321) is .None
+    assert match h.page_for(ID1, 321) { .Some(p) => p.url == URL, .None => false }
+    h.clear()
+    assert h.pending(321).is_empty() && !h.offer(ID1, URL, T0, T0, 321) && !h.offer(ID2, URL, T0, T0, 321)
+    assert h.offer(ID3, URL, T0, T0, 321)
+    assert h.pending(321 + 299_999) == ID3 && h.pending(321 + 300_000).is_empty()
+}
+
+test "Handoff frames are exact and one page is sent at a time" {
+    let h = Handoff {}
+    let offer = "{\"kind\":\"handoff\",\"id\":\"$ID1\",\"url\":\"https://a.org/\",\"at\":$T0}"
+    match h.receive(offer, false, T0, 1) { .Offered { accepted, .. } => assert !accepted, _ => assert false }
+    match h.receive(offer, true, T0, 1) {
+        .Offered { id, accepted, reply } => assert accepted && id == ID1 && line(reply) == "{\"kind\":\"handoffResult\",\"id\":\"$ID1\",\"ok\":true}\n"
+        _ => assert false
+    }
+    assert h.send(ID2, "https://a b/", T0).is_empty()
+    assert line(h.send(ID2, "https://a.org/", T0)) == "{\"kind\":\"handoff\",\"id\":\"$ID2\",\"url\":\"https://a.org/\",\"at\":$T0}\n"
+    h.sent(ID2)
+    assert h.waiting() && h.send(ID3, "https://a.org/", T0).is_empty()
+    assert h.receive("{\"kind\":\"handoffResult\",\"id\":\"$ID1\",\"ok\":true}", true, T0, 1) is .Ignore
+    assert h.receive("{\"kind\":\"handoffResult\",\"id\":\"$ID2\",\"ok\":\"true\"}", true, T0, 1) is .Ignore
+    match h.receive("{\"kind\":\"handoffResult\",\"id\":\"$ID2\",\"ok\":false}", true, T0, 1) { .Answered { ok } => assert !ok, _ => assert false }
+    assert !h.waiting() && !h.give_up(ID2)
+}
+
+test "photo requests are fresh, exact and never replayed" {
+    let p = Photos {}
+    let now: i64 = 100_000
+    assert p.accept(ID1, "recent", "", now, now, 1) && !p.accept(ID1, "camera", "", now, now, 2)
+    assert !p.accept("1-2-3-4-5", "recent", "", now, now, 2) && !p.accept(ID2, "camera", ID3, now, now, 2)
+    assert !p.accept(ID2, "recent", "", now + 5001, now, 2) && !p.accept(ID2, "camera", "", now - 30001, now, 2)
+    assert !p.accept(ID2, "download", "", now, now, 2) && !p.accept(ID2, "download", "/etc/confidential", now, now, 2)
+    assert !p.accept(ID2, "none", "", now, now, 2) && p.accept(ID2, "download", ID3, now, now, 2)
+    assert !p.accept(ID1, "camera", "", now, now, 36_000) && p.accept(ID1, "camera", "", now, now, 36_001)
+}
+
+test "a photo handle works once, in its own session, for five minutes" {
+    let p = Photos {}
+    p.publish(7, 1, [ID1])
+    assert !p.take(ID2, 7, 2) && p.take(ID1, 7, 2) && !p.take(ID1, 7, 2)
+    p.publish(7, 1, [ID1])
+    assert !p.take(ID1, 8, 2) && !p.take(ID1, 7, 2)
+    p.publish(7, 1, [ID1])
+    assert !p.take(ID1, 7, 300_001)
+    p.publish(7, 1, [ID1])
+    assert p.take(ID1, 7, 300_000)
+    let many: Vec<str> = []
+    for i in 0..12u64 { many.push(uuid_n(i)) }
+    p.publish(7, 1, many)
+    assert p.take(uuid_n(3), 7, 1)
+    many.push(ID2.clone())
+    p.publish(7, 1, many)
+    assert !p.take(uuid_n(4), 7, 1)
+    p.publish(0, 1, [ID1])
+    assert !p.take(ID1, 0, 1)
+}
+
+priv fn photo_line(id: str, action: str, token: str) -> str { "{\"kind\":\"photoRequest\",\"id\":\"$id\",\"action\":\"$action\",\"token\":\"$token\",\"at\":$T0}" }
+
+test "photo requests follow the phone's lock, access and settings" {
+    let p = Photos {}
+    let open = PhotoGate { session: 7, enabled: true, busy: false, unlocked: true, access: true }
+    assert p.receive(photo_line(uuid_n(1), "camera", ""), PhotoGate { enabled: false, ..open }, T0, 1) == PhotoArrival.Refuse { id: uuid_n(1), reason: "unavailable" }
+    assert p.receive(photo_line(uuid_n(2), "camera", ""), PhotoGate { busy: true, ..open }, T0, 1) == PhotoArrival.Refuse { id: uuid_n(2), reason: "busy" }
+    assert p.receive(photo_line(uuid_n(3), "camera", ""), open, T0, 1) == PhotoArrival.Review { id: uuid_n(3), action: "camera" }
+    p.publish(7, 1, [ID1, ID2])
+    assert p.receive(photo_line(uuid_n(4), "download", ID1), PhotoGate { unlocked: false, ..open }, T0, 2) == PhotoArrival.Refuse { id: uuid_n(4), reason: "denied" }
+    assert p.receive(photo_line(uuid_n(5), "download", ID1), open, T0, 2) == PhotoArrival.Download { id: uuid_n(5), token: ID1 }
+    assert p.receive(photo_line(uuid_n(6), "download", ID1), open, T0, 2) == PhotoArrival.Refuse { id: uuid_n(6), reason: "expired" }
+    // Losing photo access, or a new album request, ends every handle.
+    assert p.receive(photo_line(uuid_n(7), "camera", ""), PhotoGate { access: false, ..open }, T0, 2) is .Review { .. }
+    assert p.receive(photo_line(uuid_n(8), "download", ID2), open, T0, 2) == PhotoArrival.Refuse { id: uuid_n(8), reason: "expired" }
+    assert p.receive("{\"kind\":\"photoRequest\",\"id\":\"$ID3\",\"action\":\"camera\",\"token\":\"\",\"at\":1.0}", open, T0, 2) == .Ignore
+    assert photo_extension("image/heic") == "heic" && photo_extension("video/mp4") == ""
+    assert photo_thumb(ID1, ID2, pattern(24577)).is_empty() && !photo_thumb(ID1, ID2, pattern(24576)).is_empty()
+}
+
+priv fn cam(id: str, action: str, seq: i64) -> str { "{\"kind\":\"webcam\",\"id\":\"$id\",\"action\":\"$action\",\"seq\":$seq,\"at\":$T0}" }
+priv const OPEN: CamGate = CamGate { ours: true, route: true, enabled: true }
+priv fn step(a: CamArrival) -> CamStep { a.step.clone() }
+
+test "a webcam request needs Wi-Fi, permission and one tap on this screen" {
+    let w = Webcam {}
+    assert step(w.receive(cam(ID1, "start", 0), CamGate { route: false, ..OPEN }, T0, 0)) == .None
+    assert step(w.receive(cam(ID1, "start", 0), CamGate { enabled: false, ..OPEN }, T0, 0)) == CamStep.Report { id: ID1, state: "denied" }
+    assert step(w.receive(cam(ID2, "start", 0), OPEN, T0 + 20_000, 0)) == .None
+    assert step(w.receive(cam(ID1, "start", 0), OPEN, T0, 0)) == CamStep.Ask { id: ID1 }
+    w.started(ID1, 0)
+    assert w.pending(true, 0) == ID1 && w.pending(false, 0).is_empty() && !w.ready()
+    assert step(w.receive(cam(ID2, "start", 0), OPEN, T0, 0)) == CamStep.Report { id: ID2, state: "busy" }
+    assert !w.attach(ID2, true, 0) && !w.attach("", true, 0) && w.approve(true, true, 0).is_empty()
+    assert w.attach(ID1, true, 0) && !w.attach(ID1, true, 0) && w.pending(true, 0).is_empty()
+    assert w.approve(true, false, 0).is_empty() && w.approve(false, true, 0).is_empty() && w.publish(true, true, 3, 0) == 0
+    assert w.approve(true, true, 0) == ID1 && w.approve(true, true, 0).is_empty()
+}
+
+test "one frame is outstanding and only its exact acknowledgment frees the camera" {
+    let w = Webcam {}
+    let _ = w.receive(cam(ID1, "start", 0), OPEN, T0, 0)
+    w.started(ID1, 0)
+    assert w.attach(ID1, true, 0) && w.approve(true, true, 0) == ID1
+    assert w.publish(true, true, 3, 0) == 1 && !w.ready() && w.publish(true, true, 3, 0) == 0
+    let _ = w.receive(cam(ID2, "ack", 1), OPEN, T0, 0)
+    let _ = w.receive(cam(ID1, "ack", 2), OPEN, T0, 0)
+    assert !w.ready()
+    let _ = w.receive(cam(ID1, "ack", 1), OPEN, T0, 5000)
+    assert w.ready() && w.check(true, true, 14_999).is_empty() && w.check(true, true, 15_000) == "expired"
+    assert w.publish(true, true, 65537, 5000) == -1 && w.publish(false, true, 3, 5000) == -1
+    // A replayed start never reopens a finished session.
+    w.end()
+    assert step(w.receive(cam(ID1, "start", 0), OPEN, T0, 5000)) == .None && w.pending(true, 5000).is_empty()
+}
+
+test "a webcam session ends on silence, lock, lost Wi-Fi or a stop from the Mac" {
+    let w = Webcam {}
+    w.started(ID1, 0)
+    assert w.check(true, false, 0).is_empty() && w.check(true, true, 60_000) == "expired" && w.check(false, true, 0) == "stopped"
+    assert !w.attach(ID1, true, 60_000)
+    assert w.attach(ID1, true, 0) && w.approve(true, true, 60_001).is_empty() && w.approve(true, true, 1) == ID1
+    assert w.check(true, false, 1) == "stopped"
+    assert w.receive(cam(ID2, "stop", 0), OPEN, T0, 2) == CamArrival {} && w.ready()
+    assert w.receive(cam(ID1, "stop", 0), OPEN, T0 + 99_000, 2) == CamArrival { ended: "stopped" } && !w.ready()
+    w.started(ID2, 0)
+    let next = w.receive(cam(ID3, "start", 0), CamGate { ours: false, ..OPEN }, T0, 3)
+    assert next == CamArrival { ended: "expired", step: .Ask { id: ID3 } }
+    for i in 0..8u64 { let _ = w.receive(cam(uuid_n(i), "start", 0), OPEN, T0, 3) }
+    assert step(w.receive(cam(uuid_n(9), "start", 0), OPEN, T0, 3)) == CamStep.Report { id: uuid_n(9), state: "busy" }
+}
+
+priv fn slot(h: Home, key: str) -> Slot {
+    for s in h.slots { if s.key == key { return s.clone() } }
+    Slot { key: "missing" }
+}
+
+test "settings keep seventeen switches in one order" {
+    let rows = settings(34)
+    let switches: u64 = 0
+    for r in rows { if r.kind == .Option { switches += 1 } }
+    assert switches == 17 && rows[0].text == "Connection" && rows[1].key == "sync"
+    let old = settings(30)
+    for r in old { assert r.key != "bluetooth" && r.key != "mobile" && r.key != "BLUETOOTH" }
+}
+
+test "the home screen reflects connection, sharing and requests" {
+    let on = HomeFacts { route: "Wi-Fi", nearby: true, continuity: true, listening: true, detecting: true }
+    let h = home(on)
+    assert h.press == .File && h.tone == .Good && slot(h, "route").text == "Wi-Fi · Nearby" && slot(h, "primary").enabled
+    assert !slot(h, "inbox").shown && !slot(h, "STOP").shown && slot(h, "clipState").text == "Automatic" && slot(h, "alertState").text == "On"
+    let off = home(HomeFacts { route: "", offline: "Looking for your Mac", nearby: false, ..on.clone() })
+    assert off.press == .Retry && off.tone == .Waiting && slot(off, "route").text == "Looking for your Mac" && !slot(off, "PHOTO").enabled
+    let paused = home(HomeFacts { sync: false, ..on.clone() })
+    assert paused.press == .Resume && slot(paused, "primary").text == "Resume connection"
+    let closed = home(HomeFacts { drop: false, ..on.clone() })
+    assert closed.press == .Sharing && !slot(closed, "DOCUMENT").shown
+    let busy = home(HomeFacts { busy: true, transfer: "Sending to Mac · 5%", ..on.clone() })
+    assert busy.press == .Nothing && !slot(busy, "primary").enabled && slot(busy, "CANCEL").shown && slot(busy, "transfer").shown
+    let old = home(HomeFacts { continuity: false, ..on.clone() })
+    assert slot(old, "transfer").text == "Update Galaxy Link on your Mac to share files."
+    let asks = home(HomeFacts { photo: true, page: true, ringing: true, handoff: false, ..on.clone() })
+    assert slot(asks, "CAMERA").shown && !slot(asks, "PAGE").shown && slot(asks, "inbox").shown && slot(asks, "STOP").shown
+    assert !slot(home(HomeFacts { alerts: false, ..on.clone() }), "replies").enabled && slot(h, "replies").enabled
+    assert !slot(h, "PAIR").shown && slot(home(HomeFacts { bond: .None, ..on.clone() }), "PAIR").enabled && !slot(home(HomeFacts { bond: .Bonded, ..on.clone() }), "PAIR").enabled
+}
+
+test "operations refuse truncated input and unknown numbers" {
+    let s = Share {}
+    for op in [200i32, 203, 207, 221, 240, 260, 281] {
+        let r = Reply.new()
+        let failed = try { run_share(mut s, op, mut Args.new(std.bytes.Bytes.new()), mut r)?; false } catch { std.Malformed { .. } => true }
+        assert failed
+    }
+    let r = Reply.new()
+    try { run_share(mut s, 299, mut Args.new(std.bytes.Bytes.new()), mut r)? } catch { std.Malformed { .. } => assert false }
+    assert r.view_of().len() == 0
+}

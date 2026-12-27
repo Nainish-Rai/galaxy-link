@@ -1,0 +1,7 @@
+/// Runs `share` over standard input and output, as the phone's side of a transfer.
+Package {
+    name: "share_peer"
+    entry: "share_peer.main"
+    deps: [Dep { name: "ns", allow_ffi: true }, Dep { name: "share", allow_ffi: true }]
+    ffi: Ffi { symbols: ["gl_app_*", "CFRunLoopRun", "read", "write", "_exit", "dispatch_async_f", "dispatch_queue_create", "gl_peer_*"] }
+}

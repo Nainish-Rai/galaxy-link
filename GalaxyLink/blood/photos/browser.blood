@@ -1,0 +1,236 @@
+/// The Recent Photos window: one short-lived picker. Nothing here writes a file, a recent item, a
+/// thumbnail cache or the pasteboard, and the window cannot be captured by screen sharing.
+namespace photos
+
+struct Browser {
+    /// Retained. The views below belong to it.
+    panel: ns.Obj
+    content: ns.Obj
+    detail: ns.Obj
+    reload: ns.Obj
+    save: ns.Obj
+    spinner: ns.Obj
+    placeholder: ns.Obj
+    tiles: Vec<ns.Obj> = []
+    tokens: Vec<str> = []
+    selected: str = ""
+}
+
+priv const TILE: str = "GLPhotoTile"
+priv const LEFT: i64 = 0
+priv const CENTER: i64 = 1
+
+pub fn browse() needs { Host } {
+    let allowed = read(false) { p => p.gallery.enabled && (p.gallery.pending is .None || p.browser.is_some()) }
+    if !allowed { return }
+    expire()
+    ns.pooled() {
+        let open = peek() { p => match p.browser { .Some(b) => .Some(b.panel), .None => .None } }
+        if open is .Some(w) {
+            bring(w)
+            return
+        }
+        let b = make_browser()
+        let w = b.panel
+        edit(()) { mut p => p.browser = .Some(b.clone()) }
+        bring(w)
+        let _ = request(.Recent, "", "")
+    }
+}
+
+priv fn bring(w: ns.Obj) needs { Kit } {
+    Kit.activate(Kit.shared_app(Kit.app_cls()), true)
+    Kit.front(w, .None)
+}
+
+/// Builds the window without showing it.
+fn make_browser() -> Browser needs { Host } {
+    let target = read(Option<ns.Obj>.None) { p => .Some(p.target) } ?? ns.text("")
+    let panel = Kit.init_window(ns.Rt.alloc(Kit.panel_cls()), ns.rect(0.0, 0.0, 640.0, 600.0), 3, 2, true)
+    dress(panel, "Recent Photos", target)
+    Kit.sharing(panel, 0)
+    Kit.center(panel)
+    let content = lime.surface(.Raised, 0.0)
+    Kit.set_content(panel, content)
+    let heading = lime.plain_label("Recent photos", 22.0, .Semibold, .Fg)
+    lime.Kit.set_frame(heading, ns.rect(24.0, 550.0, 380.0, 28.0))
+    lime.Kit.add_subview(content, heading)
+    let detail = lime.Kit.wrapping_label(lime.Kit.field_cls(), ns.text(""))
+    lime.Kit.set_font(detail, lime.font(14.0, .Regular))
+    lime.Kit.text_color(detail, lime.color(.Fg2))
+    lime.Kit.add_subview(content, detail)
+    let reload = lime.button("Refresh", .Secondary, .Some(target), .Some(ns.sel("refresh:")))
+    lime.Kit.set_image(reload, lime.Kit.symbol(lime.Kit.image_cls(), ns.text("arrow.clockwise"), .None))
+    Kit.image_position(reload, 7) // leading
+    lime.Kit.add_subview(content, reload)
+    let save = lime.button("Save original", .Primary, .Some(target), .Some(ns.sel("save:")))
+    lime.Kit.set_frame(save, ns.rect(464.0, 24.0, 152.0, 40.0))
+    Kit.key(save, ns.text("\r"))
+    lime.Kit.add_subview(content, save)
+    let spinner = ns.Rt.autorelease(ns.Rt.new(Kit.spinner_cls()))
+    Kit.spinner_style(spinner, 1)
+    Kit.shown_stopped(spinner, false)
+    lime.Kit.add_subview(content, spinner)
+    let placeholder = lime.plain_label("", 18.0, .Semibold, .Fg)
+    lime.Kit.align(placeholder, CENTER)
+    lime.Kit.set_frame(placeholder, ns.rect(80.0, 320.0, 480.0, 24.0))
+    lime.Kit.add_subview(content, placeholder)
+    Browser { panel, content, detail, reload, save, spinner, placeholder }
+}
+
+/// Closing calls back into `browser_closed` through the window's delegate.
+priv fn close_browser() needs { ns.Rt, Kit } {
+    if (peek() { p => match p.browser { .Some(b) => .Some(b.panel), .None => .None } }) is .Some(w) { Kit.close(w) }
+}
+
+priv fn browser_closed() needs { Host } {
+    let old = edit(Option<Browser>.None) { mut p => std.mem.replace(mut p.browser, .None) }
+    let .Some(b) = old else { return }
+    Kit.set_delegate(b.panel, .None)
+    ns.Rt.autorelease(b.panel)
+    let now = drop_now()
+    edit(()) { mut p => p.gallery.dismissed(now) }
+    settle()
+}
+
+/// Lays the window out for the current previews, message and request.
+priv fn render_browser() needs { Host } {
+    let .Some(b) = peek() { p => p.browser.clone() } else { return }
+    let now = peek() { p =>
+        let shown: Vec<(str, ns.Obj)> = []
+        if p.gallery.expires != 0 {
+            for t in p.gallery.tokens { for x in p.pictures { if x.0 == t { shown.push(x.clone()) } } }
+        }
+        .Some((shown, p.gallery.pending is .Some, p.gallery.feedback.clone()))
+    }
+    if now is .Some(n) { render(b, n.0, n.1, n.2) }
+}
+
+fn render(b: Browser, photos: Vec<(str, ns.Obj)>, busy: bool, message: str) needs { Host } {
+    let empty = photos.is_empty()
+    lime.Kit.set_text(b.detail, ns.text(message))
+    lime.Kit.align(b.detail, if empty { CENTER } else { LEFT })
+    let width = if empty { 400.0 } else { 420.0 }
+    let height = Kit.cell_size(Kit.cell(b.detail), ns.rect(0.0, 0.0, width, 64.0)).h.ceil()
+    lime.Kit.set_frame(b.detail, if empty { ns.rect(120.0, 312.0 - height, width, height) } else { ns.rect(24.0, 44.0 - height / 2.0, width, height) })
+    lime.Kit.set_hidden(b.save, empty)
+    lime.Kit.set_enabled(b.reload, !busy)
+    lime.Kit.set_hidden(b.reload, empty && busy)
+    lime.set_style(b.reload, if empty { .Primary } else { .Secondary })
+    lime.Kit.set_frame(b.reload, if empty { ns.rect(260.0, 216.0, 120.0, 40.0) } else { ns.rect(496.0, 544.0, 120.0, 40.0) })
+    lime.Kit.set_frame(b.spinner, if empty { ns.rect(308.0, 360.0, 24.0, 24.0) } else { ns.rect(460.0, 552.0, 24.0, 24.0) })
+    if busy { Kit.spin(b.spinner, .None) } else { Kit.rest(b.spinner, .None) }
+    lime.Kit.set_hidden(b.placeholder, !empty)
+    lime.Kit.set_text(b.placeholder, ns.text(if busy { "Waiting for your Galaxy" } else { "No photos to show" }))
+    for t in b.tiles { Kit.remove(t) }
+    let target = peek() { p => .Some(p.target) }
+    let tiles: Vec<ns.Obj> = []
+    let tokens: Vec<str> = []
+    for i in 0..photos.len() {
+        let t = Kit.image_button(tile_class(), photos[i].1, target ?? b.panel, ns.sel("select:"))
+        Kit.set_tag(t, i.to_i64())
+        lime.Kit.ax_label(t, .Some(ns.text("Galaxy photo ${i + 1} of ${photos.len()}")))
+        lime.Kit.set_frame(t, ns.rect(24.0 + 151.0 * (i % 4).to_f64(), 393.0 - 151.0 * (i / 4).to_f64(), 139.0, 139.0))
+        Kit.bordered(t, false)
+        lime.Kit.set_enabled(t, !busy)
+        lime.Kit.add_subview(b.content, t)
+        tiles.push(t)
+        tokens.push(photos[i].0.clone())
+    }
+    let next = Browser { tiles, selected: if tokens.contains(b.selected) { b.selected.clone() } else { "" }, tokens, ..b.clone() }
+    edit(()) { mut p => if p.browser is .Some { p.browser = .Some(next.clone()) } }
+    mark_selection()
+}
+
+priv fn mark_selection() needs { Host } {
+    let .Some(b) = peek() { p => p.browser.clone() } else { return }
+    for i in 0..b.tiles.len() { choose(b.tiles[i], !b.selected.is_empty() && b.tokens[i] == b.selected) }
+    lime.Kit.set_enabled(b.save, !b.selected.is_empty() && lime.Kit.enabled(b.reload))
+}
+
+@c_fn("gl_photos_select")
+pub fn on_select(this: ns.Obj, cmd: ns.Sel, tile: ns.Obj) {
+    provide { Host } {
+        let .Some(b) = peek() { p => p.browser.clone() } else { return }
+        let i = Kit.tag(tile).to_u64()
+        // A tile from an earlier layout has a tag but is no longer listed.
+        if i >= b.tiles.len() || b.tiles[i] != tile { return }
+        let next = Browser { selected: b.tokens[i].clone(), ..b.clone() }
+        edit(()) { mut p => p.browser = .Some(next.clone()) }
+        ns.pooled() { mark_selection() }
+    }
+}
+
+@c_fn("gl_photos_refresh")
+pub fn on_refresh(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) { provide { Host } { let _ = request(.Recent, "", "") } }
+
+@c_fn("gl_photos_save")
+pub fn on_save(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) {
+    provide { Host } {
+        let .Some(b) = peek() { p => p.browser.clone() } else { return }
+        if !b.selected.is_empty() && lime.Kit.enabled(b.save) { let _ = request(.Download, b.selected, "") }
+    }
+}
+
+// Tiles
+
+priv fn tile_class() -> ns.Cls needs { ns.Rt, Kit, lime.Kit } {
+    if ns.class_named(TILE) is .Some(c) { return c }
+    let .Some(c) = ns.begin_sub("NSButton", TILE) else { return lime.Kit.button_cls() }
+    lime.add_word(c, c"_chosen")
+    let _ = lime.Kit.add_draw(c, ns.sel("drawRect:"), Kit.cb_tile(), lime.DRAW)
+    ns.register(c)
+    c
+}
+
+priv fn choose(tile: ns.Obj, on: bool) needs { Kit, lime.Kit } {
+    lime.set_word(tile, c"_chosen", if on { 1 } else { 0 })
+    Kit.ax_selected(tile, on)
+    lime.Kit.redraw(tile, true)
+}
+
+/// Fits the complete thumbnail, with a selection mark that also reads on high-contrast photos.
+@c_fn("gl_photos_tile")
+pub fn draw_tile(this: ns.Obj, cmd: ns.Sel, move dirty: ns.Rect) { provide { lime.Ui, Kit } { ns.pooled() { paint_tile(this) } } }
+
+priv fn paint_tile(this: ns.Obj) needs { Kit, lime.Ui } {
+    let area = lime.Kit.bounds(this).inset(1.0, 1.0)
+    let shape = lime.rounded(area, 16.0)
+    lime.Kit.set_fill_color(lime.color(.Surface))
+    lime.Kit.fill(shape)
+    if lime.Kit.image_of(this) is .Some(image) {
+        let s = lime.Kit.image_size(image)
+        if s.w > 0.0 && s.h > 0.0 {
+            let scale = std.num.min(area.w / s.w, area.h / s.h)
+            let w = s.w * scale
+            let h = s.h * scale
+            if lime.Kit.context(lime.Kit.context_cls()) is .Some(now) {
+                Kit.push_state(now)
+                Kit.clip(shape)
+                let at = ns.rect(area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0, w, h)
+                lime.Kit.draw_image(image, at, ns.rect(0.0, 0.0, 0.0, 0.0), 2, if lime.Kit.highlighted(this) { 0.7 } else { 1.0 }, true, .None)
+                Kit.pop_state(now)
+            }
+        }
+    }
+    if lime.word(this, c"_chosen") == 0 { return }
+    lime.Kit.set_stroke_color(lime.color(lime.ACCENT_LINE))
+    lime.Kit.line_width(shape, 2.0)
+    lime.Kit.stroke(shape)
+    let flipped = Kit.flipped(this)
+    let mark = ns.rect(area.x + area.w - 32.0, if flipped { area.y + 8.0 } else { area.y + area.h - 32.0 }, 24.0, 24.0)
+    lime.Kit.set_fill_color(lime.color(.Accent))
+    lime.Kit.fill(lime.Kit.oval(lime.Kit.path_cls(), mark))
+    let check = Kit.path(lime.Kit.path_cls())
+    let down = if flipped { 1.0 } else { -1.0 }
+    let x = mark.x + 12.0
+    let y = mark.y + 12.0
+    Kit.move_to(check, ns.Point { x: x - 5.0, y })
+    Kit.line_to(check, ns.Point { x: x - 1.0, y: y + 4.0 * down })
+    Kit.line_to(check, ns.Point { x: x + 6.0, y: y - 4.0 * down })
+    Kit.caps(check, 1)
+    Kit.joins(check, 1)
+    lime.Kit.line_width(check, 2.0)
+    lime.Kit.set_stroke_color(lime.color(lime.ON_ACCENT))
+    lime.Kit.stroke(check)
+}

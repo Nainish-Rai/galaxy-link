@@ -29,6 +29,7 @@ final class MobilePipe implements Runnable {
     }
 
     private static final String ALIAS = "galaxylink.discovery";
+    private static final int STARTUP_MS = 90_000;
     private final Context app;
     private final ConnectivityManager cm;
     private final Listener listener;
@@ -104,6 +105,10 @@ final class MobilePipe implements Runnable {
         return null;
     }
 
+    private void unwatch() {
+        try { cm.unregisterNetworkCallback(callback); } catch (RuntimeException ignored) {}
+    }
+
     @Override public void run() {
         if (Build.VERSION.SDK_INT < 31) {
             phase = "Mobile fallback needs Android 12 or later";
@@ -111,11 +116,11 @@ final class MobilePipe implements Runnable {
         }
         PrivateKey key = null;
         Attempt current = null;
+        Network previous = null;
+        boolean watching = false;
         long next = 0;
         int delay = Core.backoff(Core.MOBILE, 0);
         try {
-            try { cm.registerDefaultNetworkCallback(callback); }
-            catch (RuntimeException ignored) { /* Periodic eligibility checks remain active. */ }
             while (!stopped) {
                 if (key == null) {
                     try { key = provision(app); }
@@ -125,19 +130,32 @@ final class MobilePipe implements Runnable {
                         continue;
                     }
                 }
+                // Link signals changes to settings, local routes and TLS readiness.
+                // Leave no cellular callback or timer running during local sync.
+                if (!enabled() || listener.localConnected()) {
+                    if (current != null) { current.cancel(); current = null; }
+                    if (watching) { unwatch(); watching = false; }
+                    previous = null;
+                    phase = !enabled() ? "Mobile fallback is off" : "On standby · local connection active";
+                    changed.take();
+                    continue;
+                }
+                // Register before taking the snapshot so a change cannot be lost.
+                if (!watching) {
+                    try { cm.registerDefaultNetworkCallback(callback); watching = true; }
+                    catch (RuntimeException ignored) { /* Bounded recheck below. */ }
+                }
                 Network network = eligible();
                 long now = SystemClock.elapsedRealtime();
-                if (current != null && !current.network.equals(network)) {
-                    current.cancel();
-                    current = null;
+                if (network == null || !network.equals(previous)) {
+                    if (current != null) { current.cancel(); current = null; }
                     next = 0;
                     delay = Core.backoff(Core.MOBILE, 0);
+                    previous = network;
                 }
+                long wait = Long.MAX_VALUE;
                 if (network == null) {
-                    phase = !enabled() ? "Mobile fallback is off" : listener.localConnected()
-                            ? "On standby · local connection active" : "Waiting for mobile data";
-                    next = 0;
-                    delay = Core.backoff(Core.MOBILE, 0);
+                    phase = "Waiting for mobile data";
                 } else {
                     if (current != null && current.finished(now)) {
                         current.cancel();
@@ -151,14 +169,22 @@ final class MobilePipe implements Runnable {
                         current = new Attempt(network, key);
                         new Thread(current, "GalaxyLink-Direct").start();
                     }
-                    if (current != null) phase = current.state;
+                    if (current == null) wait = next - now;
+                    else {
+                        phase = current.state;
+                        if (!current.direct) wait = current.started + STARTUP_MS - now;
+                    }
                 }
-                changed.poll(network == null ? 30 : 2, TimeUnit.SECONDS);
+                // Only a pending retry, a stalled setup or a missing platform
+                // callback needs a deadline. A live session signals its own end.
+                if (!watching) wait = Math.min(wait, network == null ? 30_000 : 2_000);
+                if (wait == Long.MAX_VALUE) changed.take();
+                else if (wait > 0) changed.poll(wait, TimeUnit.MILLISECONDS);
             }
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         finally {
             if (current != null) current.cancel();
-            try { cm.unregisterNetworkCallback(callback); } catch (RuntimeException ignored) {}
+            if (watching) unwatch();
         }
     }
 
@@ -191,7 +217,7 @@ final class MobilePipe implements Runnable {
 
         boolean finished(long now) {
             Process process = child;
-            return done || (process != null && !process.isAlive()) || (!direct && now - started > 90000);
+            return done || (process != null && !process.isAlive()) || (!direct && now - started >= STARTUP_MS);
         }
 
         void cancel() {
@@ -221,7 +247,7 @@ final class MobilePipe implements Runnable {
                 JSONArray stun = resolve("stun.l.google.com");
                 JSONArray ips = addresses(network);
                 server = new ServerSocket(0, 1, InetAddress.getByAddress(new byte[]{127, 0, 0, 1}));
-                server.setSoTimeout(90000);
+                server.setSoTimeout(STARTUP_MS);
                 check();
                 File exe = new File(app.getApplicationInfo().nativeLibraryDir, "libgalaxyp2p.so");
                 child = new ProcessBuilder(exe.getPath()).redirectError(new File("/dev/null")).start();
@@ -267,12 +293,17 @@ final class MobilePipe implements Runnable {
                         case "looking": state = "Looking for your Mac on mobile data"; break;
                         case "connecting": state = "Connecting directly to your Mac"; break;
                         case "direct": state = "Securing direct connection"; break;
-                        case "failed": done = true; break;
+                        case "failed": return;
                         default: continue;
                     }
                     refresh();
                 }
             } catch (IOException ignored) {}
+            finally {
+                // The helper can exit before accepting a connection, including
+                // without printing a final status. Its stdout then reaches EOF.
+                if (!cancelled) { done = true; refresh(); }
+            }
         }
     }
 }

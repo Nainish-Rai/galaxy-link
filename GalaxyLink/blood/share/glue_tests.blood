@@ -1,0 +1,264 @@
+/// The real queues, drag target and Finder services, with stand-ins for `app`. Pasteboards are
+/// unique ones, dialogs are answered by calling what follows them, and no service is registered.
+/// One test holds everything because the package has one state and runs on the main thread.
+namespace share
+
+struct Heard { lines: Vec<str>, events: Vec<(u32, str)>, changes: u64, photos: Vec<(str, str)>, accept: bool }
+priv const HEARD: u32 = 14
+
+fn heard<R: ?Discard>(move or: R, f: |mut Heard| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box_mut<Heard, R>(ns.Rt.cell_get(HEARD), f) ?? or
+}
+
+@export("gl_app_send")
+pub fn test_send(line: [u8]) -> bool {
+    provide { ns.Rt } {
+        let s = std.text.from_utf8_slice(line) ?? ""
+        heard(false) { mut h =>
+            if h.accept { h.lines.push(s.clone()) }
+            h.accept
+        }
+    }
+}
+@export("gl_app_changed")
+pub fn test_changed() { provide { ns.Rt } { heard(()) { mut h => h.changes += 1 } } }
+@export("gl_app_event")
+pub fn test_event(kind: u32, text: [u8]) {
+    provide { ns.Rt } {
+        let s = std.text.from_utf8_slice(text) ?? ""
+        heard(()) { mut h => h.events.push((kind, s.clone())) }
+    }
+}
+@c_fn("gl_share_test_photo")
+pub fn test_photo(ctx: u64) {
+    provide { ns.Rt } { if photo_result(ctx) is .Some(p) { heard(()) { mut h => h.photos.push((p.id.clone(), p.path.clone())) } } }
+}
+@c_fn("gl_share_test_click")
+pub fn test_click(this: ns.Obj, cmd: ns.Sel, event: Option<ns.Obj>) { provide { ns.Rt } { heard(()) { mut h => h.events.push((100, "click")) } } }
+@c_fn("gl_share_test_board")
+pub fn test_board(this: ns.Obj, cmd: ns.Sel) -> ns.Obj { provide { Probe, ns.Rt } { Probe.kept(ns.Rt.cell_get(13)) } }
+@c_fn("gl_share_test_mask")
+pub fn test_mask(this: ns.Obj, cmd: ns.Sel) -> u64 { provide { ns.Rt } { ns.Rt.cell_get(12) } }
+
+@repr(C) struct ErrorSlot { text: u64 }
+
+extern service Probe {
+    fn run_loop(mode: ns.Obj, secs: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
+    @objc("pasteboardWithUniqueName") fn board(c: ns.Cls) -> ns.Obj
+    @objc("releaseGlobally") fn forget(b: ns.Obj)
+    @objc("clearContents") fn clear(b: ns.Obj) -> i64
+    @objc("setString:forType:") fn put(b: ns.Obj, s: ns.Obj, t: ns.Obj) -> bool
+    @objc("setPropertyList:forType:") fn put_list(b: ns.Obj, l: ns.Obj, t: ns.Obj) -> bool
+    @objc("writeObjects:") fn write(b: ns.Obj, a: ns.Obj) -> bool
+    @objc("draggingEntered:") fn entered(v: ns.Obj, d: ns.Obj) -> u64
+    @objc("draggingExited:") fn exited(v: ns.Obj, d: ns.Obj)
+    @objc("performDragOperation:") fn dropped(v: ns.Obj, d: ns.Obj) -> bool
+    @objc("sendToGalaxy:userData:error:") fn send_service(o: ns.Obj, b: ns.Obj, d: Option<ns.Obj>, mut e: ErrorSlot)
+    @objc("takePhotoWithGalaxy:userData:error:") fn photo_service(o: ns.Obj, b: ns.Obj, d: Option<ns.Obj>, mut e: ErrorSlot)
+    fn kept(raw: u64) -> ns.Obj = "objc_retainAutorelease"
+    fn raw(o: ns.Obj) -> u64 = "objc_retainAutorelease"
+    fn add_getter(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_mask(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> u64>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_share_test_photo") fn cb_photo() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_test_click") fn cb_click() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_share_test_board") fn cb_board() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>
+    @c_symbol("gl_share_test_mask") fn cb_mask() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> u64>
+}
+
+priv fn spin(secs: f64) needs { Probe, ns.Rt } { let _ = Probe.run_loop(ns.text("kCFRunLoopDefaultMode"), secs, true) }
+/// Runs the loop until `n` frames were sent, or gives up after about four seconds.
+priv fn await_lines(n: u64) -> bool needs { Probe, ns.Rt } {
+    for _ in 0..400u64 {
+        if (heard(0) { mut h => h.lines.len() }) >= n { return true }
+        spin(0.01)
+    }
+    false
+}
+priv fn await_events(n: u64) -> bool needs { Probe, ns.Rt } {
+    for _ in 0..400u64 {
+        if (heard(0) { mut h => h.events.len() }) >= n { return true }
+        spin(0.01)
+    }
+    false
+}
+priv fn line_at(i: u64) -> str needs { ns.Rt } { heard("") { mut h => if i < h.lines.len() { h.lines[i].clone() } else { "" } } }
+priv fn event_at(i: u64) -> (u32, str) needs { ns.Rt } { heard((0u32, "")) { mut h => if i < h.events.len() { h.events[i].clone() } else { (0u32, "") } } }
+priv fn forget_heard() needs { ns.Rt } {
+    heard(()) { mut h =>
+        h.lines.clear()
+        h.events.clear()
+        h.photos.clear()
+    }
+}
+
+priv fn fill_board(b: ns.Obj, value: str, kind: str) needs { Probe, ns.Rt } {
+    let _ = Probe.clear(b)
+    let _ = Probe.put(b, ns.text(value), ns.text(kind))
+}
+priv fn array_of(items: Vec<ns.Obj>) -> ns.Obj needs { Mac } { Kit.list(Kit.array_cls(), items, items.len()) }
+priv fn write_files(b: ns.Obj, paths: Vec<str>) needs { Mac, Probe } {
+    let urls: Vec<ns.Obj> = []
+    for p in paths { urls.push(Kit.file_url(Kit.url_cls(), ns.text(p))) }
+    let _ = Probe.clear(b)
+    let _ = Probe.write(b, array_of(urls))
+}
+/// The error Finder would get, or nothing.
+priv fn finder(b: ns.Obj, photo: bool) -> str needs { Mac, Probe } {
+    let .Some(o) = services() else { return "no provider" }
+    let e = ErrorSlot { text: 0 }
+    if photo { Probe.photo_service(o, b, .None, mut e) } else { Probe.send_service(o, b, .None, mut e) }
+    if e.text == 0 { "" } else { ns.str_of(Probe.kept(e.text)) }
+}
+/// Answers the pending review as its dialog would, without running the dialog.
+priv fn answer(ok: bool) -> u64 needs { Mac } { end_review(review_route() ?? "", ok) }
+
+test "the running package: transfers, drags and Finder requests" {
+    provide { Mac, Probe, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        ns.Rt.cell_set(HEARD, std.hot.box_new<Heard>(Heard { lines: [], events: [], changes: 0, photos: [], accept: true }))
+        start(root)
+        ns.pooled() {
+            let one = std.path.join(root, "one – sample #1.txt")
+            let two = std.path.join(root, "two's %.bin")
+            std.sys.Fs.write(one, std.bytes.of_str("Test\n")) ?? ()
+            std.sys.Fs.write(two, pattern(66_001)) ?? ()
+            let board = Probe.board(Kit.board_cls())
+            defer Probe.forget(board)
+
+            // Finder selections.
+            let bad = "Choose up to 32 files with simple names. Folders aren’t supported."
+            assert finder(board, false) == bad
+            fill_board(board, one, "public.utf8-plain-text")
+            assert finder(board, false) == bad
+            for value in ["https://example.invalid/abc", "file://remote.invalid/a", "file:///tmp/end/", "file:///tmp/a%00b",
+                          "file:///tmp/a%2Fb", "file:///tmp/hidden%0Aname", "file:///tmp/.hidden", "file:///tmp/a?b", "file:///tmp/a#b",
+                          "file://user@localhost/a", "file:///tmp/%E2%80%AEtxt.exe"] {
+                fill_board(board, value, "public.file-url")
+                assert finder(board, false) == bad
+            }
+            let many: Vec<str> = []
+            for _ in 0..33u64 { many.push(one.clone()) }
+            write_files(board, many)
+            assert finder(board, false) == bad
+            let _ = Probe.clear(board)
+            let _ = Probe.put_list(board, array_of([ns.text(one), ns.text(two)]), ns.text("NSFilenamesPboardType"))
+            assert selection(board, false) == .Some([one.clone(), two.clone()])
+
+            // Offline, canceled, rerouted, then approved. Finder's board may change after the call.
+            write_files(board, [one.clone(), two.clone()])
+            assert request(board, false) == "" && request(board, false) == BUSY
+            assert answer(true) == NOT_CONNECTED
+            configure(true, "wifi")
+            set_route("Wi-Fi")
+            assert request(board, false) == "" && answer(false) == 0
+            assert request(board, false) == ""
+            set_route("Mobile data")
+            assert end_review("Wi-Fi", true) == ROUTE_CHANGED
+            assert (heard(1) { mut h => h.lines.len() }) == 0
+            assert request(board, false) == ""
+            let _ = Probe.clear(board)
+            assert end_review("Mobile data", true) == 0
+            assert await_lines(1) && line_at(0).contains("\"dropStart\"") && line_at(0).contains("one – sample #1.txt")
+            act(CANCEL_SEND)
+            assert line_at(1).contains("canceled") && status()[1].1 == "false"
+
+            // The camera service.
+            write_files(board, [one.clone(), two.clone()])
+            assert finder(board, true) == "Choose one folder for your Galaxy photo."
+            write_files(board, [root.clone()])
+            assert finder(board, false) == bad && request(board, true) == ""
+            assert end_review("Mobile data", true) == 0 && event_at(0) == (EVENT_PHOTO, root.clone())
+            assert request(board, true) == "" && end_review("Wi-Fi", true) == PHOTO_FAILED
+            forget_heard()
+
+            // A download through the disk queue and back.
+            let id = id_of(900)
+            receive(start_line(id, "Cafe\u{301}.txt", "1", "false"))
+            assert await_lines(1) && line_at(0) == ack_line(id, 0, false)
+            receive(chunk_line(id, 0, "eA=="))
+            assert await_lines(2) && line_at(1) == ack_line(id, 1, false)
+            receive(end_line(id, X_HASH))
+            assert await_events(1) && line_at(2) == ack_line(id, 1, true)
+            assert event_at(0) == (EVENT_FILE, std.path.join(root, "Galaxy Link/Café.txt"))
+            assert last_file() == .Some((std.path.join(root, "Galaxy Link/Café.txt"), false))
+            forget_heard()
+
+            // A photo: the waiting package hears first, once.
+            let shot = id_of(901)
+            let png = std.enc.base64_decode_vec(PNG, .Standard) ?? []
+            assert !expect_photo(shot, std.path.join(root, "missing"), Disk.wall_ms() + 60_000, Probe.cb_photo())
+            assert expect_photo(shot, root, Disk.wall_ms() + 60_000, Probe.cb_photo())
+            assert !expect_photo(id_of(902), root, Disk.wall_ms() + 60_000, Probe.cb_photo())
+            receive(start_line(shot, "Shot.png", "${png.len()}", "false"))
+            assert await_lines(1) && receiving_photo(shot)
+            receive(chunk_line(shot, 0, std.enc.base64_str(png, .Standard)))
+            assert await_lines(2)
+            receive(end_line(shot, digest(png)))
+            assert await_events(1)
+            let none: Vec<(str, str)> = []
+            assert (heard(none.clone()) { mut h => h.photos.clone() }) == [(shot.clone(), std.path.join(root, "Shot.png"))]
+            assert expect_photo(id_of(903), "", Disk.wall_ms() + 60_000, Probe.cb_photo())
+            clear()
+            assert (heard(none) { mut h => h.photos.clone() })[1] == (id_of(903), "") && !available()
+            forget_heard()
+
+            // The confirmation's file list. The dialog itself needs a person.
+            let list = path_list(abbreviated(one), 3)
+            assert Kit.content_size(list).w > 300.0
+            ns.Rt.release(list)
+            ns.Rt.release(alert("Title", problem_text(NOT_QUEUED)))
+
+            drags(board, one)
+            stop()
+            spin(0.05)
+        }
+        let left = 0u64
+        for e in std.sys.Fs.list(std.path.join(root, "Galaxy Link"))? { if e.name.starts_with(".") { left += 1 } }
+        assert left == 0
+    }
+}
+
+priv fn drags(board: ns.Obj, file: str) needs { Mac, Probe, std.test.Asserts } {
+    let .Some(bc) = ns.begin_sub("NSStatusBarButton", "GLShareTestButton") else { assert false; return }
+    let _ = Kit.add_action(bc, ns.sel("mouseDown:"), Probe.cb_click(), c"v@:@")
+    ns.register(bc)
+    let button = Kit.init_frame(ns.Rt.alloc(bc), ns.rect(0.0, 0.0, 30.0, 22.0))
+    let before = Kit.count(Kit.subviews(button))
+    attach(button)
+    attach(button)
+    assert Kit.count(Kit.subviews(button)) == before + 1
+    let view = Kit.at(Kit.subviews(button), before)
+    Kit.mouse_down(view, board) // any object stands in for the event
+    assert event_at(0) == (100, "click")
+
+    let .Some(dc) = ns.begin("GLShareTestDrag") else { assert false; return }
+    let _ = Probe.add_getter(dc, ns.sel("draggingPasteboard"), Probe.cb_board(), c"@@:")
+    let _ = Probe.add_mask(dc, ns.sel("draggingSourceOperationMask"), Probe.cb_mask(), c"Q@:")
+    let drag = ns.finish(dc)
+    ns.Rt.cell_set(13, Probe.raw(board))
+    ns.Rt.cell_set(12, COPY)
+    write_files(board, [file.clone()])
+    assert Probe.entered(view, drag) == 0 // disconnected
+    configure(true, "wifi")
+    ns.Rt.cell_set(12, 16) // move only
+    assert Probe.entered(view, drag) == 0 && !Probe.dropped(view, drag)
+    ns.Rt.cell_set(12, COPY)
+    assert Probe.entered(view, drag) == COPY
+    Probe.exited(view, drag)
+    assert Probe.dropped(view, drag) && await_lines(1) && line_at(0).contains("dropStart")
+    act(CANCEL_SEND)
+    let web = Kit.url(Kit.url_cls(), ns.text("https://example.org/document"))
+    let _ = Probe.clear(board)
+    if web is .Some(u) { let _ = Probe.write(board, Kit.one(Kit.array_cls(), u)) }
+    assert Probe.entered(view, drag) == 0 // Handoff is off
+    documents_enabled(true)
+    ns.Rt.cell_set(12, COPY | LINK)
+    assert Probe.entered(view, drag) == LINK
+    ns.Rt.cell_set(12, COPY)
+    assert Probe.entered(view, drag) == COPY && Probe.dropped(view, drag)
+    assert event_at(1) == (EVENT_ADDRESS, "https://example.org/document")
+    ns.Rt.release(drag)
+    ns.Rt.release(button)
+}

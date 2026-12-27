@@ -1,0 +1,106 @@
+/// `peer DOWNLOADS MEDIUM RECEIVE [d:]FILE...` sends the files and exits after also saving RECEIVE
+/// files. Frames are lines on standard input and output. Saved paths go to standard error.
+namespace share_peer
+
+extern service Os {
+    fn read(fd: i32, mut b: [u8]) -> i64 = "read"
+    fn write(fd: i32, b: [u8]) -> i64 = "write"
+    fn exit(code: i32) = "_exit"
+    fn run() = "CFRunLoopRun"
+    fn queue(name: std.ffi.CStr, attr: Option<ns.Obj>) -> ns.Obj = "dispatch_queue_create"
+    fn on_queue(q: ns.Obj, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    @c_symbol("gl_peer_read") fn cb_read() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_peer_done") fn cb_done() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_peer_line") fn cb_line() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+struct Line { bytes: Vec<u8> }
+
+priv fn put(fd: i32, b: [u8]) needs { Os } {
+    let at: u64 = 0
+    while at < b.len() {
+        let n = Os.write(fd, b[at..b.len()])
+        if n <= 0 { Os.exit(3) }
+        at += n.to_u64()
+    }
+}
+
+@export("gl_app_send")
+pub fn send(line: [u8]) -> bool {
+    provide { Os } {
+        let b: Vec<u8> = Vec.with_capacity(line.len() + 1)
+        for c in line { b.push(c) }
+        b.push('\n')
+        put(1, b)
+    }
+    true
+}
+
+/// Leaves once every file went out and the expected ones arrived.
+@export("gl_app_changed")
+pub fn changed() {
+    provide { ns.Rt, Os } {
+        let s = share.status()
+        if s.is_empty() { return }
+        if s[1].1 == "false" && s[2].1 == "false" && s[3].1 == "${ns.Rt.cell_get(13)}" && s[4].1 == "${ns.Rt.cell_get(14)}" { ns.main_async(0, Os.cb_done()) }
+    }
+}
+
+/// Runs after the rest of the update, which still reports the saved path.
+@c_fn("gl_peer_done")
+pub fn on_done(ctx: u64) { provide { Os } { Os.exit(0) } }
+
+@export("gl_app_event")
+pub fn event(kind: u32, text: [u8]) {
+    provide { ns.Rt, Os } {
+        put(2, text)
+        put(2, "\n")
+        changed()
+    }
+}
+
+@c_fn("gl_peer_read")
+pub fn on_read(ctx: u64) {
+    provide { Os, ns.Rt } {
+        let buf: Vec<u8> = Vec.filled(65_536, 0u8)
+        let line: Vec<u8> = []
+        while true {
+            let n = Os.read(0, mut buf.items.slice_mut(0, 65_536))
+            if n <= 0 { Os.exit(4) }
+            for c in buf.view_of()[0..n.to_u64()] {
+                if c == '\n' {
+                    ns.main_async(std.hot.box_new_shared<Line>(Line { bytes: std.mem.replace(mut line, []) }), Os.cb_line())
+                } else {
+                    line.push(c)
+                }
+            }
+        }
+    }
+}
+
+@c_fn("gl_peer_line")
+pub fn on_line(ctx: u64) { provide { share.Mac } { if std.hot.try_box_into_inner<Line>(ctx) is .Some(l) { share.receive(l.bytes) } } }
+
+pub fn main() needs { std.sys.Env } {
+    provide { share.Mac, Os } {
+        let args = std.os.args()
+        if args.len() < 3 { Os.exit(2) }
+        share.start(args[0])
+        share.configure(true, args[1])
+        share.documents_enabled(true)
+        ns.Rt.cell_set(13, args.len() - 3)
+        ns.Rt.cell_set(14, std.num.parse_u64(args[2]) ?? 0)
+        Os.on_queue(Os.queue(c"peer.stdin", .None), 0, Os.cb_read())
+        let batch: Vec<str> = []
+        for i in 3..args.len() {
+            if args[i].starts_with("d:") {
+                if !batch.is_empty() { let _ = share.send_files(std.mem.replace(mut batch, [])) }
+                let _ = share.send_document(args[i].replace("d:", ""))
+            } else {
+                batch.push(args[i].clone())
+            }
+        }
+        if !batch.is_empty() { let _ = share.send_files(batch) }
+        Os.run()
+    }
+}

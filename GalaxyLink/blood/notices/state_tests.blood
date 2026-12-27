@@ -1,0 +1,341 @@
+/// The state machines, with no Notification Center, browser or clock.
+namespace notices
+
+priv const T1: str = "11111111-1111-4111-8111-111111111111"
+priv const T2: str = "22222222-2222-4222-8222-222222222222"
+priv const T3: str = "33333333-3333-4333-8333-333333333333"
+priv const T4: str = "44444444-4444-4444-8444-444444444444"
+priv const NOW: u64 = 1_797_000_000_000
+
+priv fn pressed(category: str, action: str, id: str, nonce: str) -> Press {
+    Press { category: category.clone(), action: action.clone(), id: id.clone(), nonce: nonce.clone() }
+}
+priv fn frame_of(line: str) -> Fields { fields(std.bytes.of_str(line)) ?? Fields { kind: "", count: 0, texts: [], flags: [], at: .None } }
+priv fn said(e: Vec<Effect>) -> str {
+    for x in e { if x is .Feedback { text } { return text.clone() } }
+    ""
+}
+priv fn changed(e: Vec<Effect>) -> bool {
+    for x in e { if x == .Changed { return true } }
+    false
+}
+priv fn try_reply(mut r: Replies, nonce: str, text: str, id: str, now: u64) -> Submit { r.submit(pressed(MESSAGE, REPLY, "example", nonce), text, id, now) }
+priv fn ready(s: Submit) -> str { match s { .Ready { line, .. } => line.clone(), _ => "" } }
+priv fn reason(s: Submit) -> str { match s { .Done { effects } => said(effects), _ => "not done" } }
+priv fn reply_result(id: str, ok: str, reason: str) -> Fields { frame_of("{\"kind\":\"replyResult\",\"id\":\"$id\",\"ok\":$ok,\"reason\":\"$reason\"}") }
+
+test "a reply is offered only for a visible message with a canonical token" {
+    let r = Replies {}
+    assert !r.offer("example", "Test message", .Some(T1), "n", NOW)
+    let _ = r.enable(true)
+    assert !r.offer("example", "Test message", .None, "n", NOW)
+    assert !r.offer("example", "Test message", .Some("bad-id"), "n", NOW)
+    assert !r.offer("example", "Test message", .Some("ABCDEF00-1111-4111-8111-111111111111"), "n", NOW)
+    assert !r.offer("example", "New notification", .Some(T1), "n", NOW)
+    assert !r.offer("example", "", .Some(T1), "n", NOW)
+    assert !r.offer("", "Test message", .Some(T1), "n", NOW)
+    assert r.offer("example", "Test message", .Some(T1), "n", NOW)
+    // An undecorated replacement revokes the earlier offer.
+    assert !r.offer("example", "Test message", .None, "m", NOW)
+    assert reason(try_reply(mut r, "n", "hi", T2, NOW)) == "Reply expired. Open the latest message on your phone."
+}
+
+test "a reply is one-shot, exact and acknowledged once" {
+    let r = Replies {}
+    let _ = r.enable(true)
+    assert r.offer("example", "Test message", .Some(T1), "n1", NOW)
+    assert r.submit(pressed(MESSAGE, "other", "example", "n1"), "Thank you ✓", T2, NOW) == .NotMine
+    assert r.submit(pressed(SYNCED_NOTICE, REPLY, "example", "n1"), "Thank you ✓", T2, NOW) == .NotMine
+    let first = try_reply(mut r, "n1", "Thank \"you\" ✓", T2, NOW)
+    assert ready(first) == "{\"kind\":\"reply\",\"id\":\"$T2\",\"token\":\"$T1\",\"text\":\"Thank \\\"you\\\" ✓\",\"at\":$NOW}"
+    assert wire.frame(std.bytes.of_str(ready(first)), false).is_some()
+    assert r.sent(T2, true) == [Effect.After { ms: 12_000, timer: .Reply, token: 1 }]
+    assert reason(try_reply(mut r, "n1", "again", T3, NOW)).starts_with("Reply expired")
+    assert r.receive(reply_result(T2, "1", "sent"), NOW).is_empty() && r.confirmed == 0
+    assert r.receive(reply_result(T2, "true", "unavailable"), NOW).is_empty() && r.confirmed == 0
+    assert r.receive(reply_result(T2, "false", "sent"), NOW).is_empty() && r.pending.len() == 1
+    assert r.receive(reply_result(T3, "true", "sent"), NOW).is_empty() && r.confirmed == 0
+    assert said(r.receive(reply_result(T2, "true", "sent"), NOW)) == "Reply handed to the phone app." && r.confirmed == 1
+    assert r.receive(reply_result(T2, "true", "sent"), NOW).is_empty() && r.confirmed == 1
+    assert r.timed_out(1).is_empty()
+}
+
+test "replies refuse stale notices, bad text, expiry and a lost link" {
+    let r = Replies {}
+    let _ = r.enable(true)
+    let _ = r.offer("example", "m", .Some(T1), "stale", NOW)
+    let _ = r.offer("example", "m", .Some(T1), "new", NOW)
+    assert reason(try_reply(mut r, "stale", "hi", T2, NOW)).starts_with("Reply expired")
+    // The stale click must not use up the current notice.
+    assert !ready(try_reply(mut r, "new", "hi", T2, NOW)).is_empty()
+    let _ = r.offer("example", "m", .Some(T1), "removed", NOW)
+    r.offers.remove("example")
+    assert reason(try_reply(mut r, "removed", "hi", T2, NOW)).starts_with("Reply expired")
+    let _ = r.offer("example", "m", .Some(T1), "off", NOW)
+    let _ = r.enable(false)
+    let _ = r.enable(true)
+    assert reason(try_reply(mut r, "off", "hi", T2, NOW)).starts_with("Reply expired")
+    let globe = "🌐"
+    let many = std.bytes.Bytes.new()
+    for _ in 0..1024u64 { many.push_str(globe) }
+    let longest = many.to_str() ?? ""
+    for text in ["  \n", "$longest🌐", "abc\0", "\u{200b}", "", "\u{7f}x", "a\u{85}"] {
+        let _ = r.offer("example", "m", .Some(T1), "t", NOW)
+        assert reason(try_reply(mut r, "t", text, T2, NOW)) == "Reply not sent. Enter a shorter, nonempty message."
+    }
+    let _ = r.offer("example", "m", .Some(T1), "t", NOW)
+    assert !ready(try_reply(mut r, "t", longest, T2, NOW)).is_empty()
+    let _ = r.offer("example", "m", .Some(T1), "t", NOW)
+    assert !ready(try_reply(mut r, "t", "\tline\r\nline", T2, NOW)).is_empty()
+    let _ = r.offer("example", "m", .Some(T1), "late", NOW)
+    assert reason(try_reply(mut r, "late", "hi", T2, NOW + 600_000)).starts_with("Reply expired")
+    let _ = r.offer("example", "m", .Some(T1), "late", NOW)
+    assert !ready(try_reply(mut r, "late", "hi", T2, NOW + 599_999)).is_empty()
+    assert said(r.sent(T2, false)) == "Reply not sent. Reconnect to your phone." && r.submitted == 0 && r.pending.is_empty()
+}
+
+test "an unanswered reply is reported once, and turning replies off reports it too" {
+    let r = Replies {}
+    let _ = r.enable(true)
+    let _ = r.sent(T1, true)
+    let _ = r.sent(T2, true)
+    assert said(r.timed_out(1)) == UNCONFIRMED && r.timed_out(1).is_empty()
+    assert r.receive(reply_result(T1, "true", "sent"), NOW).is_empty()
+    assert said(r.receive(reply_result(T2, "false", "blocked"), NOW)).contains("blocked")
+    let _ = r.sent(T3, true)
+    assert said(r.enable(false)) == UNCONFIRMED && r.enable(false).is_empty()
+}
+
+test "a banner needs a matching refresh after a route change" {
+    let r = Replies {}
+    let _ = r.enable(true)
+    let _ = r.offer("example", "m", .Some(T1), "n", NOW)
+    assert r.suspend(NOW + 1).is_empty()
+    // Refreshes are ignored until the new session enables replies.
+    let _ = r.receive(frame_of("{\"kind\":\"replyRefresh\",\"id\":\"$T1\",\"token\":\"$T2\"}"), NOW + 1)
+    let _ = r.enable(true)
+    assert reason(try_reply(mut r, "n", "hi", T4, NOW + 1)).starts_with("Reply expired")
+    let wrong: Vec<str> = [
+        "{\"kind\":\"replyRefresh\",\"id\":\"$T2\",\"token\":\"$T1\"}",
+        "{\"kind\":\"replyRefresh\",\"id\":\"$T1\",\"token\":\"$T1\"}",
+        "{\"kind\":\"replyRefresh\",\"id\":\"$T1\",\"token\":\"bad\"}",
+        "{\"kind\":\"replyRefresh\",\"id\":\"$T1\",\"token\":\"$T2\",\"x\":true}",
+    ]
+    for line in wrong { assert r.receive(frame_of(line), NOW + 1).is_empty() }
+    assert reason(try_reply(mut r, "n", "hi", T4, NOW + 1)).starts_with("Reply expired")
+    let _ = r.receive(frame_of("{\"kind\":\"replyRefresh\",\"id\":\"$T1\",\"token\":\"$T2\"}"), NOW + 2)
+    // A live token cannot be swapped again.
+    let _ = r.receive(frame_of("{\"kind\":\"replyRefresh\",\"id\":\"$T2\",\"token\":\"$T3\"}"), NOW + 2)
+    assert ready(try_reply(mut r, "n", "hi", T4, NOW + 2)).contains("\"token\":\"$T2\"")
+    assert reason(try_reply(mut r, "n", "hi", T4, NOW + 2)).starts_with("Reply expired")
+    // Refreshing does not extend the original ten minutes.
+    let _ = r.offer("example", "m", .Some(T1), "old", NOW)
+    let _ = r.suspend(NOW + 599_000)
+    let _ = r.enable(true)
+    let _ = r.receive(frame_of("{\"kind\":\"replyRefresh\",\"id\":\"$T1\",\"token\":\"$T2\"}"), NOW + 599_500)
+    assert reason(try_reply(mut r, "old", "hi", T4, NOW + 600_000)).starts_with("Reply expired")
+}
+
+test "offers are bounded and drop the oldest" {
+    let o = Offers {}
+    for i in 0..300u64 { o.add("n$i", "x", T1, NOW + i, 600_000) }
+    assert o.list.len() == 256
+    assert o.claim("n0", "x", NOW + 300) is .None && o.claim("n299", "x", NOW + 300) == .Some(T1)
+}
+
+test "only the phone's own notice is dismissed, once" {
+    let d = Dismissals {}
+    assert !d.offer("sample", .Some(T1), "n", NOW)
+    d.configure(true)
+    assert !d.offer("sample", .None, "n", NOW) && !d.offer("sample", .Some("invalid"), "n", NOW)
+    assert d.offer("sample", .Some(T1), "n", NOW)
+    for action in ["com.apple.UNNotificationDefaultActionIdentifier", REPLY, ""] { assert d.submit(pressed(SYNCED_NOTICE, action, "sample", "n"), T2, NOW) == .NotMine }
+    assert d.submit(pressed(MESSAGE, CLOSED, "sample", "n"), T2, NOW) == .NotMine
+    assert d.submit(pressed("local.galaxylink.hotspot", CLOSED, "sample", "n"), T2, NOW) == .NotMine
+    let s = d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "n"), T2, NOW)
+    assert ready(s) == "{\"kind\":\"dismiss\",\"id\":\"$T2\",\"token\":\"$T1\",\"at\":$NOW}"
+    assert wire.frame(std.bytes.of_str(ready(s)), false).is_some()
+    assert changed(d.sent(T2, true)) && d.submitted == 1
+    // The explicit action after the close button does nothing more, but is still handled here.
+    assert d.submit(pressed(SYNCED_NOTICE, DISMISS, "sample", "n"), T3, NOW) == .Done { effects: [] }
+    assert d.receive(frame_of("{\"kind\":\"dismissResult\",\"id\":\"$T2\",\"ok\":1}"), NOW).is_empty() && d.confirmed == 0
+    assert changed(d.receive(frame_of("{\"kind\":\"dismissResult\",\"id\":\"$T2\",\"ok\":true}"), NOW)) && d.confirmed == 1
+    assert d.receive(frame_of("{\"kind\":\"dismissResult\",\"id\":\"$T2\",\"ok\":true}"), NOW).is_empty() && d.confirmed == 1
+    let _ = d.sent(T3, true)
+    let _ = d.receive(frame_of("{\"kind\":\"dismissResult\",\"id\":\"$T3\",\"ok\":false}"), NOW)
+    assert d.feedback == "Notification changed or expired on Galaxy." && d.confirmed == 1
+    let _ = d.sent(T4, false)
+    assert d.feedback == "Dismissal unavailable. Check your Galaxy." && d.submitted == 2
+    let _ = d.sent(T4, true)
+    assert d.feedback.is_empty() && changed(d.timed_out(3)) && d.feedback.starts_with("Dismissal unconfirmed")
+}
+
+test "dismissal survives replacement, reconnect and refresh rules" {
+    let d = Dismissals {}
+    d.configure(true)
+    let _ = d.offer("sample", .Some(T1), "old", NOW)
+    let _ = d.offer("sample", .Some(T1), "fresh", NOW)
+    assert ready(d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "old"), T2, NOW)).is_empty()
+    d.offers.remove("sample")
+    assert ready(d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "fresh"), T2, NOW)).is_empty()
+    let _ = d.offer("sample", .Some(T1), "cleared", NOW)
+    d.clear()
+    d.configure(true)
+    assert ready(d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "cleared"), T2, NOW)).is_empty()
+    let _ = d.offer("sample", .Some(T1), "banner", NOW)
+    let _ = d.sent(T4, true)
+    d.suspend(NOW)
+    assert ready(d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "banner"), T2, NOW)).is_empty()
+    d.configure(true)
+    assert ready(d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "banner"), T2, NOW)).is_empty()
+    assert d.receive(frame_of("{\"kind\":\"dismissResult\",\"id\":\"$T4\",\"ok\":true}"), NOW).is_empty()
+    let _ = d.receive(frame_of("{\"kind\":\"dismissRefresh\",\"id\":\"$T3\",\"token\":\"$T1\"}"), NOW)
+    assert ready(d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "banner"), T2, NOW)).is_empty()
+    let _ = d.receive(frame_of("{\"kind\":\"dismissRefresh\",\"id\":\"$T1\",\"token\":\"$T3\"}"), NOW)
+    assert ready(d.submit(pressed(SYNCED_MESSAGE, DISMISS, "sample", "banner"), T2, NOW)).contains(T3)
+    let _ = d.offer("sample", .Some(T1), "day", NOW)
+    assert ready(d.submit(pressed(SYNCED_NOTICE, CLOSED, "sample", "day"), T2, NOW + 86_400_000)).is_empty()
+    let _ = d.sent(T2, true)
+    d.configure(false)
+    assert d.receive(frame_of("{\"kind\":\"dismissResult\",\"id\":\"$T2\",\"ok\":true}"), NOW).is_empty() && d.confirmed == 0
+}
+
+test "adaptive matching is exact" {
+    for f in FAMILIES {
+        assert f.in_front(f.bundle(), .None) && !f.in_front("${f.bundle()}.other", .None) && !f.in_front("", .None)
+    }
+    for browser in ["com.google.Chrome", "com.apple.mail", "com.google.gmail"] { assert !Family.Gmail.in_front(browser, .None) }
+    let mine: Option<str> = .Some("local.testing.gmail")
+    assert Family.Gmail.in_front("local.testing.gmail", mine) && !Family.Gmail.in_front("com.google.Gmail", mine)
+    assert !Family.Slack.in_front("local.testing.gmail", mine) && !Family.WhatsApp.in_front("local.testing.gmail", mine)
+    assert Family.of("other") is .None && Family.of("Slack") is .None && Family.of("") is .None
+}
+
+test "frames are read strictly" {
+    for bad in ["", "[]", "1", "{", "{\"kind\":\"a\",\"kind\":\"b\"}", "{\"k\\u0069nd\":\"a\"}"] { assert fields(std.bytes.of_str(bad)) is .None }
+    let f = frame_of("{\"kind\":\"handoff\",\"at\":12,\"ok\":true,\"x\":null}")
+    assert f.kind == "handoff" && f.count == 4 && f.at == .Some(12) && f.flag("ok") == .Some(true) && f.text("x") is .None
+}
+
+test "web addresses must be unambiguous" {
+    let full = "https://example.org:8443/read?q=a%20b&c=two#part"
+    assert Address.parse(full) == .Some(Address { url: full, origin: "https://example.org:8443" })
+    assert Address.parse("http://[::1]/") is .Some && Address.parse("http://[2001:db8::1]:80") is .Some
+    assert Address.parse("HTTPS://example.org/ABC") == .Some(Address { url: "https://example.org/ABC", origin: "https://example.org" })
+    assert (Address.parse("https://example.org/🍋") ?? Address { url: "", origin: "" }).url.ends_with("%F0%9F%8D%8B")
+    for ok in ["https://a", "https://a.", "https://1.2.3.4/x", "https://123/", "https://a?b", "https://a#b", "https://x-y.example/", "https://a:1", "https://a:65535"] {
+        assert Address.parse(ok) is .Some
+    }
+    let long = std.bytes.Bytes.new()
+    long.push_str("https://a/")
+    for _ in 0..4096u64 { long.push_byte('z') }
+    let grows = std.bytes.Bytes.new()
+    grows.push_str("https://a/")
+    for _ in 0..1000u64 { grows.push_str("🍋") }
+    for bad in [
+        "", "file:///tmp/a", "javascript:alert(1)", "intent://a", "content://a", "https:foo", "https://",
+        "https://user@example.org/", "https://user:pass@example.org", "http://a:65536", "https://a:", "https://a:0",
+        "https://a%2fb/", "https://a\\@b/", "https://a/\u{202e}hidden", "https://a/\nfoo", "https://a/%0D", "https://a/%00",
+        "https://a/%xx", "https://a/path x", "https://a/%", "https://a/%4", "https://a/?q=%0a", "https://a/#%09",
+        "https://1.2.3/", "https://1.2.3.256/", "https://1.2.3.4.5/", "https://a..b/", "https://-a/", "https://a-/",
+        "https://a_b/", "https://exämple.org/", "https://[::1/", "https://[1.2.3.4]/", "https://[::1]x/", "https://[::1]:0/",
+        "https://a:80:90/", "https://a:+80/", "https://a:8 0/", "https:///x", "https://?x", "https://a\u{a0}b/", "https://a/\u{feff}",
+        "https://./", "https://a/\u{2028}", "ftp://a/", " https://a/", long.to_str() ?? "", grows.to_str() ?? "",
+    ] {
+        assert Address.parse(bad) is .None
+    }
+}
+
+priv fn page(id: str, url: str, at: u64) -> Fields { frame_of("{\"kind\":\"handoff\",\"id\":\"$id\",\"at\":$at,\"url\":\"$url\"}") }
+/// The answer sent for a webpage offer. Every offer gets exactly one.
+priv fn answer(e: Vec<Effect>, id: str) -> bool {
+    let lines: Vec<str> = []
+    for x in e { if x is .Send { line } { lines.push(line.clone()) } }
+    assert lines.len() == 1
+    assert wire.frame(std.bytes.of_str(lines[0]), false).is_some()
+    lines[0] == "{\"kind\":\"handoffResult\",\"id\":\"$id\",\"ok\":true}"
+}
+priv fn titles(rows: Vec<state.Row>) -> str {
+    let out: Vec<str> = []
+    for r in rows { out.push(if r.kind == .Separator { "-" } else { r.title.clone() }) }
+    std.text.join(out, "|")
+}
+
+test "one webpage at a time goes to the phone" {
+    let w = Web {}
+    let .Some(a) = Address.parse("https://example.org/a?b=\"c\"") else { assert false; return }
+    assert w.submit(a, T1, NOW) is .None
+    assert changed(w.configure(true)) && w.configure(true).is_empty()
+    let line = w.submit(a, T1, NOW) ?? ""
+    assert line == "{\"kind\":\"handoff\",\"id\":\"$T1\",\"url\":\"https://example.org/a?b=%22c%22\",\"at\":$NOW}"
+    assert wire.frame(std.bytes.of_str(line), false).is_some()
+    let _ = w.sent(T1)
+    assert w.submit(a, T2, NOW) is .None && titles(w.rows(NOW)) == "Web Handoff|Sending webpage…"
+    assert w.receive(frame_of("{\"kind\":\"handoffResult\",\"id\":\"$T2\",\"ok\":true}"), NOW).is_empty()
+    assert w.receive(frame_of("{\"kind\":\"handoffResult\",\"id\":\"$T1\",\"ok\":1}"), NOW).is_empty() && w.submitted == 0
+    let done = w.receive(frame_of("{\"kind\":\"handoffResult\",\"id\":\"$T1\",\"ok\":true}"), NOW)
+    assert w.submitted == 1 && titles(w.rows(NOW)) == "Web Handoff|Webpage ready on Galaxy"
+    assert done[1] == .After { ms: 15_000, timer: .Feedback, token: 1 }
+    assert w.request_timer(1).is_empty()
+    let _ = w.sent(T2)
+    assert w.request_timer(1).is_empty() && changed(w.request_timer(2)) && w.feedback == "No confirmation. Check your Galaxy."
+    assert w.feedback_timer(1).is_empty() && changed(w.feedback_timer(2)) && w.feedback.is_empty()
+    let _ = w.sent(T3)
+    let _ = w.receive(frame_of("{\"kind\":\"handoffResult\",\"id\":\"$T3\",\"ok\":false}"), NOW)
+    assert w.submitted == 1 && w.feedback.starts_with("Check Handoff")
+}
+
+test "incoming pages are fresh, valid, single and never replayed" {
+    let url = "https://example.org/read"
+    let w = Web {}
+    assert !answer(w.receive(page(T1, url, NOW), NOW), T1)
+    let _ = w.configure(true)
+    let _ = w.show_notices(true)
+    assert !answer(w.receive(page(T1, url, NOW - 30_001), NOW), T1) && !answer(w.receive(page(T1, url, NOW + 5_001), NOW), T1)
+    assert !answer(w.receive(page(T1, "file:///tmp/a", NOW), NOW), T1)
+    assert !answer(w.receive(frame_of("{\"kind\":\"handoff\",\"id\":\"$T1\",\"at\":\"$NOW\",\"url\":\"$url\"}"), NOW), T1)
+    assert w.receive(page("bad", url, NOW), NOW).is_empty()
+    let got = w.receive(page(T1, url, NOW), NOW)
+    assert answer(got, T1) && w.received == 1 && got[0] == .Show { id: "local.galaxylink.web.$T1" }
+    assert got[2] == .After { ms: 300_000, timer: .Page, token: 1 }
+    assert !answer(w.receive(page(T2, url, NOW), NOW), T2)
+    assert titles(w.rows(NOW)) == "Continue from Galaxy…|Web Handoff"
+    assert titles(w.menu([true, false, true, false], NOW)) == "Send Current Safari Tab…|Send Current Brave Tab…|Enter Web Address…|-|Review Webpage…|Dismiss Webpage"
+    let old = w.menu([false, false, false, false], NOW)
+    assert w.resolve(old[2].action) == .Review { id: T1 } && w.resolve(old[3].action) == .Discard { id: T1 }
+    // A route change keeps the acknowledged page, and turning Handoff off drops it.
+    w.suspend()
+    assert titles(w.rows(NOW)) == "Continue from Galaxy…" && w.waiting(NOW)
+    assert titles(w.menu([true, true, true, true], NOW)) == "Handoff unavailable"
+    let _ = w.configure(true)
+    assert w.waiting(NOW)
+    assert w.configure(false) == [Effect.Hide { id: "local.galaxylink.web.$T1" }, Effect.Changed]
+    assert w.rows(NOW).is_empty() && !w.waiting(NOW)
+    let _ = w.configure(true)
+    assert !answer(w.receive(page(T1, url, NOW), NOW), T1) && !answer(w.receive(page(T2, url, NOW), NOW), T2) && w.received == 1
+    assert answer(w.receive(page(T3, url, NOW), NOW), T3)
+    // The old menu names the first page, so it can neither open nor discard this one.
+    assert w.resolve(old[2].action) == .Review { id: "" } && w.resolve(old[3].action) == .None
+    assert w.page_timer(1).is_empty() && w.waiting(NOW + 299_999) && !w.waiting(NOW + 300_000)
+    assert w.expire(NOW + 299_999).is_empty() && changed(w.expire(NOW + 300_000)) && w.incoming is .None
+    // A replayed ID may be reused only after its timestamp could no longer be fresh.
+    assert answer(w.receive(page(T1, url, NOW + 36_000), NOW + 36_000), T1)
+    assert w.show_notices(false) == [Effect.Hide { id: "local.galaxylink.web.$T1" }] && w.show_notices(false).is_empty()
+}
+
+test "a flood of page requests is bounded" {
+    let w = Web {}
+    let _ = w.configure(true)
+    for i in 0..400u64 {
+        let id = "00000000-0000-4000-8000-000000000${100 + i}"
+        let _ = w.receive(page(id, "https://a/", NOW), NOW)
+    }
+    assert w.recent.len() == 128 && w.received == 1
+}
+
+test "browser scripts are fixed text" {
+    assert browser_script("com.apple.Safari") == "with timeout of 8 seconds\ntell application id \"com.apple.Safari\" to get URL of current tab of front window\nend timeout"
+    assert browser_script("com.google.Chrome").contains("active tab of front window")
+    let w = Web {}
+    assert w.resolve(511) == .Enter && w.resolve(515) == .Browser { index: 3 } && w.resolve(516) == .None && w.resolve(599) == .None && w.resolve(0) == .None
+}

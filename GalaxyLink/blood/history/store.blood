@@ -1,0 +1,217 @@
+/// The clipboard list and the rules for what may enter it. Nothing here touches the pasteboard:
+/// pictures are numbers that `history.blood` maps to pixels, and the clock is an argument.
+/// Entries live only in memory, for at most an hour.
+namespace history
+
+pub const ENTRIES: u64 = 30
+pub const BYTES: u64 = 64 * 1024 * 1024
+pub const LIFETIME_MS: i64 = 3_600_000
+
+@derive(Copy, Eq, Show)
+enum Origin { Mac, Galaxy }
+fn Origin.name(o: Origin) -> str { match o { .Mac => "Mac", .Galaxy => "Galaxy" } }
+
+@derive(Copy, Eq, Show)
+struct Picture { key: u64, width: u64, height: u64, cost: u64, digest: [u8; 32] }
+
+@derive(Eq, Show)
+enum Content { Text(str), Image(Picture) }
+
+@derive(Eq, Show)
+struct Clip { id: u64, content: Content, origin: Origin, date: i64 }
+
+fn Clip.cost(c: Clip) -> u64 { match c.content { .Text(t) => t.len(), .Image(p) => p.cost } }
+
+fn Clip.title(c: Clip) -> str {
+    match c.content { .Text(t) => trimmed(t), .Image(p) => "Image · ${p.width} × ${p.height}" }
+}
+
+priv fn Clip.same(c: Clip, content: Content) -> bool {
+    match (c.content, content) {
+        (.Text(a), .Text(b)) => a == b
+        (.Image(a), .Image(b)) => a.digest == b.digest
+        _ => false
+    }
+}
+
+/// Foundation's `whitespacesAndNewlines`.
+priv fn is_blank(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200b)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+fn trimmed(s: str) -> str {
+    let from: u64 = s.len()
+    let to: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        if !is_blank(d.c) {
+            if from == s.len() { from = at }
+            to = next
+        }
+        at = next
+    }
+    if to == 0 { "" } else { s[from..to].clone() }
+}
+
+struct Store { clips: Vec<Clip>, next: u64 = 1, changed: bool = false, dropped: Vec<u64> }
+
+fn Store.new() -> Store { Store { clips: [], dropped: [] } }
+
+/// Picture keys that nothing refers to any more. The caller frees their pixels.
+fn Store.take_dropped(mut s: Store) -> Vec<u64> { std.mem.replace(mut s.dropped, []) }
+/// Whether the list changed since the last call.
+fn Store.take_changed(mut s: Store) -> bool { std.mem.replace(mut s.changed, false) }
+
+/// Keeps the clips for which `keep` answers true.
+priv fn Store.sweep(mut s: Store, keep: Clip -> bool) {
+    let old = std.mem.replace(mut s.clips, [])
+    for c in move old {
+        if keep(c) {
+            s.clips.push(move c)
+        } else {
+            s.changed = true
+            if c.content is .Image(p) { s.dropped.push(p.key) }
+        }
+    }
+}
+
+priv fn fresh(date: i64, now: i64) -> bool { now >= date && now - date < LIFETIME_MS }
+
+fn Store.expire(mut s: Store, now: i64) { s.sweep() { c => fresh(c.date, now) } }
+fn Store.clear(mut s: Store) { s.sweep() { _ => false } }
+
+/// Adds a copy, newest first, replacing an older one with the same contents.
+fn Store.insert(mut s: Store, content: Content, origin: Origin, date: i64, now: i64) {
+    s.expire(now)
+    let clip = Clip { id: s.next, content: content.clone(), origin, date }
+    let late = false
+    for c in s.clips { if c.date > date && c.same(content) { late = true } }
+    if clip.cost() > BYTES || !fresh(date, now) || late {
+        if content is .Image(p) { s.dropped.push(p.key) }
+        return
+    }
+    s.next += 1
+    s.sweep() { c => !c.same(content) }
+    let at = s.clips.len()
+    for i in 0..s.clips.len() {
+        if s.clips[i].date <= date {
+            at = i
+            break
+        }
+    }
+    try { s.clips.insert(at, move clip)? } catch { std.NotFound { .. } => return }
+    let used: u64 = 0
+    for c in s.clips { used += c.cost() }
+    while used > BYTES || s.clips.len() > ENTRIES {
+        let last = s.clips[s.clips.len() - 1].clone()
+        used -= last.cost()
+        s.clips.truncate(s.clips.len() - 1)
+        if last.content is .Image(p) { s.dropped.push(p.key) }
+    }
+    s.changed = true
+}
+
+fn Store.find(s: Store, id: u64) -> Option<Clip> {
+    for c in s.clips { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+/// Clips whose title or device contains `query`. `contains` compares as the user's language does.
+fn Store.search(s: Store, query: str, contains: (str, str) -> bool) -> Vec<Clip> {
+    let q = trimmed(query)
+    let out: Vec<Clip> = []
+    for c in s.clips { if q.is_empty() || contains(c.title(), q) || contains(c.origin.name(), q) { out.push(c.clone()) } }
+    out
+}
+
+/// A picture waiting for the decoder.
+@derive(Copy, Eq, Show)
+struct Waiting { origin: Origin, date: i64, session: u64 }
+
+/// The state around the list: whether copies are being kept, and which one was seen last.
+struct Core {
+    store: Store
+    enabled: bool = false
+    asleep: bool = false
+    screens_asleep: bool = false
+    inactive: bool = false
+    /// The pasteboard version already handled. It is separate from sync's, so reconnecting never
+    /// imports an old copy.
+    seen: i64 = 0
+    /// Changes at every clear, so that a decode started before it is thrown away.
+    session: u64 = 1
+    pending: Option<Waiting> = .None
+    decoding: bool = false
+}
+
+fn Core.new() -> Core { Core { store: Store.new() } }
+fn Core.active(c: Core) -> bool { c.enabled && !c.asleep && !c.screens_asleep && !c.inactive }
+
+/// Forgets everything. `version` is the pasteboard's, which counts as seen.
+fn Core.clear(mut c: Core, version: i64) {
+    c.session += 1
+    c.pending = .None
+    c.store.clear()
+    if c.enabled { c.seen = version }
+}
+
+/// Sleep, screen and login session changes. False for a notification this does not know.
+fn Core.session_changed(mut c: Core, name: str) -> bool {
+    match name {
+        "NSWorkspaceWillSleepNotification" => c.asleep = true
+        "NSWorkspaceDidWakeNotification" => c.asleep = false
+        "NSWorkspaceScreensDidSleepNotification" => c.screens_asleep = true
+        "NSWorkspaceScreensDidWakeNotification" => c.screens_asleep = false
+        "NSWorkspaceSessionDidResignActiveNotification" => c.inactive = true
+        "NSWorkspaceSessionDidBecomeActiveNotification" => c.inactive = false
+        _ => return false
+    }
+    true
+}
+
+/// Takes the waiting picture if the decoder is free. At most one decodes and one waits.
+fn Core.next_decode(mut c: Core) -> Option<Waiting> {
+    if c.decoding { return .None }
+    let w = std.mem.replace(mut c.pending, Option.None)
+    if w is .Some { c.decoding = true }
+    w
+}
+
+fn Core.decoded(mut c: Core, w: Waiting, picture: Option<Picture>, now: i64) {
+    c.decoding = false
+    let .Some(p) = picture else { return }
+    if c.active() && w.session == c.session {
+        c.store.insert(.Image(p), w.origin, w.date, now)
+    } else {
+        c.store.dropped.push(p.key)
+    }
+}
+
+priv const PRIVATE: [str; 9] = [
+    "org.nspasteboard.concealedtype", "org.nspasteboard.transienttype", "org.nspasteboard.autogeneratedtype",
+    "com.agilebits.onepassword", "com.apple.is-remote-clipboard", "public.file-url", "nsfilenamespboardtype",
+    "com.apple.pasteboard.promised-file-url", "com.apple.pasteboard.promised-file-content-type",
+]
+/// In order of preference.
+priv const PICTURES: [str; 5] = ["public.png", "public.jpeg", "public.heic", "org.webmproject.webp", "public.tiff"]
+const TEXT: str = "public.utf8-plain-text"
+
+/// Whether any type marks the copy as private, or as a file rather than its contents.
+fn blocked(types: Vec<str>) -> bool {
+    for t in types {
+        let lower = t.lower()
+        for p in PRIVATE { if lower == p { return true } }
+    }
+    false
+}
+fn picture_type(types: Vec<str>) -> Option<str> {
+    for p in PICTURES { if types.contains(p.clone()) { return .Some(p.clone()) } }
+    .None
+}
+fn is_picture(kind: str) -> bool {
+    for p in PICTURES { if p == kind { return true } }
+    false
+}

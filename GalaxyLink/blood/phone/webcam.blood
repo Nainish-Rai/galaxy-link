@@ -1,0 +1,124 @@
+/// The webcam session: one request at a time, over Wi-Fi only, live only after a tap on the
+/// unlocked phone, with one unacknowledged frame.
+namespace phone
+
+priv const FRAME_LIFE: u64 = 10_000
+priv const ASK_LIFE: u64 = 60_000
+
+/// No session has an empty ID.
+priv struct Session { id: str = "", asked: u64 = 0, acked: u64 = 0, attached: bool = false, live: bool = false, sending: bool = false, seq: i64 = 0 }
+pub struct Webcam { priv now: Session = Session {}, priv seen: Vec<Used> = [] }
+
+/// `ours` is false when the session's Wi-Fi connection or permission to share ended.
+/// `route` says whether the connection the message came on is a current Wi-Fi one.
+@derive(Copy)
+pub struct CamGate { pub ours: bool, pub route: bool, pub enabled: bool }
+
+@derive(Eq, Show)
+pub enum CamStep {
+    None,
+    /// Answer without starting anything.
+    Report { id: str, state: str },
+    /// Send "waiting", then call `Webcam.started`.
+    Ask { id: str },
+}
+/// `ended` is the state to end the current session with first, or empty.
+@derive(Eq, Show)
+pub struct CamArrival { pub ended: str = "", pub step: CamStep = .None }
+
+priv fn Session.expired(s: Session, elapsed: u64) -> bool {
+    if s.live { elapsed - s.acked >= FRAME_LIFE } else { elapsed - s.asked >= ASK_LIFE }
+}
+
+pub fn Webcam.receive(mut w: Webcam, line: [u8], g: CamGate, now: i64, elapsed: u64) -> CamArrival {
+    let out = CamArrival {}
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return out }
+    if v.len() != 5 || (text_at(v, "kind") ?? "") != "webcam" { return out }
+    let .Some(at) = int_at(v, "at") else { return out }
+    let .Some(seq) = int_at(v, "seq") else { return out }
+    let id = text_at(v, "id") ?? ""
+    if !is_id(id) { return out }
+    let action = text_at(v, "action") ?? ""
+    let gone = !w.now.id.is_empty() && (!g.ours || w.now.expired(elapsed))
+    if gone {
+        out.ended = "expired"
+        w.now = Session {}
+    }
+    let mine = w.now.id == id
+    if action == "stop" && seq == 0 && mine {
+        out.ended = "stopped"
+        w.now = Session {}
+        return out
+    }
+    if at < now - 15_000 || at > now + 5_000 { return out }
+    if action == "ack" {
+        if mine && w.now.live && w.now.sending && seq == w.now.seq {
+            w.now.acked = elapsed
+            w.now.sending = false
+        }
+        return out
+    }
+    if action != "start" || seq != 0 || !g.route { return out }
+    if !g.enabled { out.step = .Report { id, state: "denied" }; return out }
+    w.seen.retain { u => u.until > elapsed }
+    for u in w.seen { if u.id == id { return out } }
+    if !w.now.id.is_empty() || !first_use(mut w.seen, id, elapsed, ASK_LIFE, 8) {
+        out.step = .Report { id, state: "busy" }
+        return out
+    }
+    out.step = .Ask { id }
+    out
+}
+
+pub fn Webcam.started(mut w: Webcam, id: str, elapsed: u64) {
+    if w.now.id.is_empty() { w.now = Session { id: id.clone(), asked: elapsed, acked: elapsed } }
+}
+/// The request waiting for a tap, or empty.
+pub fn Webcam.pending(w: Webcam, ours: bool, elapsed: u64) -> str {
+    if ours && !w.now.live && !w.now.attached && !w.now.expired(elapsed) { w.now.id.clone() } else { "" }
+}
+/// Ties the request to the one screen that reviews it.
+pub fn Webcam.attach(mut w: Webcam, id: str, ours: bool, elapsed: u64) -> bool {
+    if id.is_empty() || w.pending(ours, elapsed) != id { return false }
+    w.now.attached = true
+    true
+}
+/// The user tapped a camera. `present` is focus, unlocked and camera permission together.
+pub fn Webcam.approve(mut w: Webcam, ours: bool, present: bool, elapsed: u64) -> str {
+    if !w.now.attached || w.now.live || !ours || !present || w.now.expired(elapsed) { return "" }
+    w.now.live = true
+    w.now.acked = elapsed
+    w.now.id.clone()
+}
+pub fn Webcam.ready(w: Webcam) -> bool { w.now.live && !w.now.sending }
+
+/// The number for a frame of `size` bytes, 0 to skip it, or -1 to end the session.
+pub fn Webcam.publish(mut w: Webcam, ours: bool, present: bool, size: i64, elapsed: u64) -> i64 {
+    if !w.now.live || w.now.sending { return 0 }
+    if !ours || !present || w.now.expired(elapsed) || size <= 0 || size > 65536 { return -1 }
+    w.now.sending = true
+    w.now.seq += 1
+    w.now.seq
+}
+/// The periodic check: empty to keep going, or the state to end with.
+pub fn Webcam.check(w: Webcam, ours: bool, present: bool, elapsed: u64) -> str {
+    if w.now.id.is_empty() { return "" }
+    if !ours || (w.now.live && !present) { return "stopped" }
+    if w.now.expired(elapsed) { "expired" } else { "" }
+}
+pub fn Webcam.end(mut w: Webcam) { w.now = Session {} }
+
+pub fn webcam_state(id: str, state: str) -> std.bytes.Bytes {
+    let f = Frame.new("webcamState")
+    f.text("id", id)
+    f.text("state", state)
+    f.done()
+}
+pub fn webcam_frame(id: str, seq: i64, jpeg: [u8]) -> std.bytes.Bytes {
+    if jpeg.len() == 0 || jpeg.len() > 65536 { return std.bytes.Bytes.new() }
+    let f = Frame.new("webcamFrame")
+    f.text("id", id)
+    f.int("seq", seq)
+    f.text("data", std.enc.base64_str(jpeg, .Standard))
+    f.done()
+}

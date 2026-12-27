@@ -1,0 +1,214 @@
+/// Web Handoff: which addresses may be shown and opened, and the one page waiting for review.
+namespace phone
+
+/// `url` is ASCII and exactly what is shown and opened. `origin` is shown separately.
+@derive(Eq, Show)
+pub struct Page { pub url: str, pub origin: str }
+
+priv const URL_LIMIT: u64 = 4096
+priv const PAGE_LIFE: u64 = 300_000
+
+priv fn is_alnum(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// A dotted name of letters, digits and inner hyphens whose last label starts with a letter, or
+/// four decimal octets.
+priv fn valid_host(host: str) -> bool {
+    if host.is_empty() { return false }
+    let labels = host.split(".")
+    // One trailing dot is a fully qualified name.
+    if labels.len() > 1 && labels[labels.len() - 1].is_empty() { let _ = labels.pop() ?? "" }
+    for l in labels {
+        if l.is_empty() || l.byte(0) == '-' || l.byte(l.len() - 1) == '-' { return false }
+        for i in 0..l.len() { if !is_alnum(l.byte(i)) && l.byte(i) != '-' { return false } }
+    }
+    let top = labels[labels.len() - 1].byte(0)
+    if !is_digit(top) { return true }
+    if labels.len() != 4 || host.ends_with(".") { return false }
+    for l in labels {
+        if l.len() > 3 || (std.num.parse_u64(l) ?? 256) > 255 { return false }
+    }
+    true
+}
+
+priv fn valid_authority(a: str) -> bool {
+    let host_end = a.len()
+    if a.starts_with("[") {
+        let close = a.find("]") ?? 0
+        if close == 0 { return false }
+        let ip = try { std.sys.IpAddr.parse(a[1..close])? } catch { std.Malformed { .. } => return false }
+        if ip is .V4(_) { return false }
+        host_end = close + 1
+    } else {
+        host_end = a.find(":") ?? a.len()
+        if !valid_host(a[0..host_end]) { return false }
+    }
+    if host_end == a.len() { return true }
+    if a.byte(host_end) != ':' || host_end + 1 == a.len() || a.len() - host_end > 11 { return false }
+    for i in host_end + 1..a.len() { if !is_digit(a.byte(i)) { return false } }
+    let port = std.num.parse_u64(a[host_end + 1..a.len()]) ?? 0
+    port > 0 && port <= 65535
+}
+
+/// Everything after the authority. Non-ASCII bytes are percent-encoded. Nothing else is repaired.
+priv fn encode_rest(rest: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(rest.len() + 16)
+    // 0 path, 1 query, 2 fragment.
+    let part: u64 = 0
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c >= 128 {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((c >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((c & 15).to_u64()))
+            continue
+        }
+        if c == '#' {
+            if part == 2 { return .None }
+            part = 2
+        } else if c == '?' {
+            if part == 0 { part = 1 }
+        } else if c == '%' {
+            if i + 2 >= rest.len() { return .None }
+            let .Some(high) = std.enc.hex_nibble(rest.byte(i + 1)) else { return .None }
+            let .Some(low) = std.enc.hex_nibble(rest.byte(i + 2)) else { return .None }
+            // An encoded NUL, tab or line break.
+            if high == 0 && (low == 0 || low == 9 || low == 10 || low == 13) { return .None }
+        } else if c == '[' || c == ']' {
+            // Java accepts brackets in a query or fragment only.
+            if part == 0 { return .None }
+        } else if !is_alnum(c) && !(c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')'
+            || c == ';' || c == '/' || c == ':' || c == '@' || c == '&' || c == '=' || c == '+' || c == '$' || c == ',') {
+            return .None
+        }
+        out.push_byte(c)
+    }
+    .Some(out.to_str() ?? "")
+}
+
+/// The address if it is a complete `http` or `https` one without credentials or hidden characters.
+/// Java passes NFC text.
+pub fn page_of(raw: str) -> Option<Page> {
+    if raw.len() > 4 * URL_LIMIT { return .None }
+    for c in raw.chars() { if c == '\\' || is_hidden(c) || is_space(c) { return .None } }
+    let colon = raw.find("://") ?? 0
+    if colon < 4 || colon > 5 { return .None }
+    let prefix = raw[0..colon].clone()
+    let scheme = std.text.ascii_lower_str(prefix)
+    if scheme != "http" && scheme != "https" { return .None }
+    let from = colon + 3
+    let to = raw.len()
+    for i in from..raw.len() {
+        let c = raw.byte(i)
+        if c == '/' || c == '?' || c == '#' { to = i; break }
+    }
+    let authority = raw[from..to].clone()
+    if !valid_authority(authority) { return .None }
+    let .Some(rest) = encode_rest(raw[to..raw.len()]) else { return .None }
+    let origin = "$scheme://$authority"
+    let url = "$origin$rest"
+    if url.len() > URL_LIMIT { return .None }
+    .Some(Page { url, origin })
+}
+
+/// The one address in shared text, which may also hold a page title.
+pub fn shared_page(text: str) -> Option<Page> {
+    if text.len() > 32768 { return .None }
+    let found: Option<Page> = .None
+    let from: u64 = 0
+    for i in 0..text.len() + 1 {
+        let gap = i == text.len() || text.byte(i) == ' ' || (text.byte(i) >= 9 && text.byte(i) <= 13)
+        if !gap { continue }
+        let part = text[from..i].clone()
+        let word = std.text.ascii_lower_str(part)
+        if word.starts_with("http://") || word.starts_with("https://") {
+            if found is .Some { return .None }
+            found = page_of(part)
+            if found is .None { return .None }
+        }
+        from = i + 1
+    }
+    found
+}
+
+priv struct Used { id: str, until: u64 }
+/// Forgets expired IDs and records `id`. False for a repeat or when `most` are already held.
+priv fn first_use(mut seen: Vec<Used>, id: str, now: u64, keep: u64, most: u64) -> bool {
+    seen.retain { u => u.until > now }
+    for u in seen { if u.id == id { return false } }
+    if seen.len() >= most { return false }
+    seen.push(Used { id: id.clone(), until: now + keep })
+    true
+}
+
+priv struct Waiting { id: str, page: Page, until: u64 }
+pub struct Handoff { priv seen: Vec<Used> = [], priv page: Option<Waiting> = .None, priv sent: str = "" }
+
+/// The page waiting for review, or empty. `elapsed` is monotonic milliseconds.
+pub fn Handoff.pending(mut h: Handoff, elapsed: u64) -> str {
+    let id = match h.page { .Some(w) => if elapsed < w.until { w.id.clone() } else { "" }, .None => "" }
+    if id.is_empty() { h.page = .None }
+    id
+}
+pub fn Handoff.page_for(mut h: Handoff, id: str, elapsed: u64) -> Option<Page> {
+    if id.is_empty() || h.pending(elapsed) != id { return .None }
+    match h.page { .Some(w) => .Some(w.page.clone()), .None => .None }
+}
+pub fn Handoff.clear(mut h: Handoff) { h.page = .None }
+
+/// Never replaces a page while the user is checking it.
+pub fn Handoff.offer(mut h: Handoff, id: str, url: str, at: i64, now: i64, elapsed: u64) -> bool {
+    if !is_id(id) || at < now - 30_000 || at > now + 5_000 { return false }
+    let .Some(page) = page_of(url) else { return false }
+    if !first_use(mut h.seen, id, elapsed, 36_000, 128) { return false }
+    if !h.pending(elapsed).is_empty() { return false }
+    h.page = .Some(Waiting { id: id.clone(), page, until: elapsed + PAGE_LIFE })
+    true
+}
+
+pub enum HandoffArrival {
+    Ignore,
+    /// The Mac answered the page we sent.
+    Answered { ok: bool },
+    Offered { id: str, accepted: bool, reply: std.bytes.Bytes },
+}
+
+pub fn Handoff.receive(mut h: Handoff, line: [u8], available: bool, now: i64, elapsed: u64) -> HandoffArrival {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Ignore }
+    let id = text_at(v, "id") ?? ""
+    if !is_id(id) { return .Ignore }
+    let kind = text_at(v, "kind") ?? ""
+    if kind == "handoffResult" {
+        let .Some(ok) = flag_at(v, "ok") else { return .Ignore }
+        if h.sent != id || v.len() != 3 { return .Ignore }
+        h.sent = ""
+        return .Answered { ok }
+    }
+    if kind != "handoff" { return .Ignore }
+    let accepted = match int_at(v, "at") {
+        .Some(at) => available && v.len() == 4 && h.offer(id, text_at(v, "url") ?? "", at, now, elapsed)
+        .None => false
+    }
+    let f = Frame.new("handoffResult")
+    f.text("id", id)
+    f.flag("ok", accepted)
+    .Offered { id, accepted, reply: f.done() }
+}
+
+/// The frame for a confirmed page. Empty while another is unanswered or for a bad address.
+pub fn Handoff.send(h: Handoff, id: str, url: str, now: i64) -> std.bytes.Bytes {
+    if !h.sent.is_empty() || !is_id(id) || page_of(url) is .None { return std.bytes.Bytes.new() }
+    let f = Frame.new("handoff")
+    f.text("id", id)
+    f.text("url", url)
+    f.int("at", now)
+    f.done()
+}
+pub fn Handoff.waiting(h: Handoff) -> bool { !h.sent.is_empty() }
+pub fn Handoff.sent(mut h: Handoff, id: str) { h.sent = id.clone() }
+/// Stops waiting for an answer to `id`, or to any page when it is empty. False if none was awaited.
+pub fn Handoff.give_up(mut h: Handoff, id: str) -> bool {
+    if h.sent.is_empty() || (!id.is_empty() && h.sent != id) { return false }
+    h.sent = ""
+    true
+}

@@ -1,0 +1,189 @@
+/// The system calls history needs beyond `lime.Kit`.
+namespace history
+
+@derive(Copy, Eq)
+@repr(C) struct HotKey { signature: u32, id: u32 }
+@derive(Copy)
+@repr(C) struct EventKind { class: u32, kind: u32 }
+@repr(C) struct Ref { v: u64 }
+
+pub extern service Mac {
+    priv fn event(kind: u32, text: [u8]) = "gl_app_event"
+    priv fn changed() = "gl_app_changed"
+
+    // Pasteboard
+    @objc_class("NSPasteboard") priv fn board_cls() -> ns.Cls
+    @objc("generalPasteboard") priv fn general(c: ns.Cls) -> ns.Obj
+    @objc("changeCount") priv fn version(b: ns.Obj) -> i64
+    @objc("types") priv fn types(b: ns.Obj) -> Option<ns.Obj>
+    @objc("pasteboardItems") priv fn items(b: ns.Obj) -> Option<ns.Obj>
+    @objc("stringForType:") priv fn string(b: ns.Obj, t: ns.Obj) -> Option<ns.Obj>
+    @objc("dataForType:") priv fn data(b: ns.Obj, t: ns.Obj) -> Option<ns.Obj>
+    @objc("clearContents") priv fn clear_board(b: ns.Obj) -> i64
+    @objc("writeObjects:") priv fn write(b: ns.Obj, a: ns.Obj) -> bool
+    @objc_class("NSPasteboardItem") priv fn item_cls() -> ns.Cls
+    @objc("setString:forType:") priv fn item_string(i: ns.Obj, s: ns.Obj, t: ns.Obj) -> bool
+    @objc("setData:forType:") priv fn item_data(i: ns.Obj, d: ns.Obj, t: ns.Obj) -> bool
+    @objc("count") priv fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(a: ns.Obj, i: u64) -> ns.Obj
+    @objc("length") priv fn length(d: ns.Obj) -> u64
+    @objc("bytes") priv fn bytes(d: ns.Obj) -> Option<std.ffi.Ptr<u8>>
+
+    // Pictures
+    priv fn source(d: ns.Obj, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCreateWithData"
+    priv fn kind(s: ns.Obj) -> Option<ns.Obj> = "CGImageSourceGetType"
+    priv fn frames(s: ns.Obj) -> u64 = "CGImageSourceGetCount"
+    priv fn source_status(s: ns.Obj) -> i32 = "CGImageSourceGetStatus"
+    priv fn props(s: ns.Obj, i: u64, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCopyPropertiesAtIndex"
+    priv fn thumbnail(s: ns.Obj, i: u64, opts: ns.Obj) -> Option<ns.Obj> = "CGImageSourceCreateThumbnailAtIndex"
+    priv fn image_width(i: ns.Obj) -> u64 = "CGImageGetWidth"
+    priv fn image_height(i: ns.Obj) -> u64 = "CGImageGetHeight"
+    priv fn row_bytes(i: ns.Obj) -> u64 = "CGImageGetBytesPerRow"
+    priv fn writer(d: ns.Obj, t: ns.Obj, n: u64, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageDestinationCreateWithData"
+    priv fn add_image(w: ns.Obj, i: ns.Obj, opts: Option<ns.Obj>) = "CGImageDestinationAddImage"
+    priv fn finalize(w: ns.Obj) -> bool = "CGImageDestinationFinalize"
+    priv fn cf_release(o: ns.Obj) = "CFRelease"
+    priv fn sha256(b: Option<std.ffi.Ptr<u8>>, n: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA256"
+    @objc_class("NSMutableData") priv fn mutable_data_cls() -> ns.Cls
+    @objc("objectForKey:") priv fn value(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc("longLongValue") priv fn int(n: ns.Obj) -> i64
+
+    // System
+    @objc_class("NSDate") priv fn date_cls() -> ns.Cls
+    @objc("date") priv fn date(c: ns.Cls) -> ns.Obj
+    @objc("dateWithTimeIntervalSince1970:") priv fn date_at(c: ns.Cls, secs: f64) -> ns.Obj
+    @objc("timeIntervalSince1970") priv fn since_1970(d: ns.Obj) -> f64
+    @objc_class("NSDateFormatter") priv fn formatter_cls() -> ns.Cls
+    @objc("localizedStringFromDate:dateStyle:timeStyle:") priv fn date_text(c: ns.Cls, d: ns.Obj, date: u64, time: u64) -> ns.Obj
+    @objc_class("NSUserDefaults") priv fn defaults_cls() -> ns.Cls
+    @objc("standardUserDefaults") priv fn standard(c: ns.Cls) -> ns.Obj
+    @objc("boolForKey:") priv fn flag(d: ns.Obj, k: ns.Obj) -> bool
+    @objc("setBool:forKey:") priv fn set_flag(d: ns.Obj, on: bool, k: ns.Obj)
+    @objc_class("NSWorkspace") priv fn workspace_cls() -> ns.Cls
+    @objc("sharedWorkspace") priv fn workspace(c: ns.Cls) -> ns.Obj
+    @objc("notificationCenter") priv fn center(w: ns.Obj) -> ns.Obj
+    @objc("addObserver:selector:name:object:") priv fn observe(c: ns.Obj, o: ns.Obj, s: ns.Sel, name: ns.Obj, from: Option<ns.Obj>)
+    @objc("removeObserver:") priv fn unobserve(c: ns.Obj, o: ns.Obj)
+    @objc("name") priv fn note_name(n: ns.Obj) -> ns.Obj
+    @objc("frontmostApplication") priv fn front(w: ns.Obj) -> Option<ns.Obj>
+    @objc("processIdentifier") priv fn pid(a: ns.Obj) -> i32
+    priv fn own_pid() -> i32 = "getpid"
+    @objc("activateWithOptions:") priv fn bring(a: ns.Obj, options: u64) -> bool
+    @objc_class("NSApplication") priv fn app_cls() -> ns.Cls
+    @objc("sharedApplication") priv fn app(c: ns.Cls) -> ns.Obj
+    @objc("activateIgnoringOtherApps:") priv fn activate(a: ns.Obj, on: bool)
+    @objc_class("NSAlert") priv fn alert_cls() -> ns.Cls
+    @objc("setMessageText:") priv fn message(a: ns.Obj, t: ns.Obj)
+    @objc("setInformativeText:") priv fn detail(a: ns.Obj, t: ns.Obj)
+    @objc("addButtonWithTitle:") priv fn alert_button(a: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("runModal") priv fn run_modal(a: ns.Obj) -> i64
+    @objc("localizedCaseInsensitiveContainsString:") priv fn contains(s: ns.Obj, q: ns.Obj) -> bool
+    priv fn beep() = "NSBeep"
+    priv fn serial_queue(name: std.ffi.CStr, attr: Option<ns.Obj>) -> ns.Obj = "dispatch_queue_create"
+    priv fn on_queue(q: ns.Obj, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+
+    // Shortcut
+    priv fn event_target() -> u64 = "GetApplicationEventTarget"
+    priv fn install_handler(target: u64, f: std.ffi.CFn<fn(u64, u64, u64) -> i32>, n: u64, kinds: EventKind, ctx: u64, mut out: Ref) -> i32 = "InstallEventHandler"
+    priv fn remove_handler(h: u64) -> i32 = "RemoveEventHandler"
+    priv fn register_key(code: u32, modifiers: u32, move id: HotKey, target: u64, options: u32, mut out: Ref) -> i32 = "RegisterEventHotKey"
+    priv fn unregister_key(h: u64) -> i32 = "UnregisterEventHotKey"
+    priv fn event_key(e: u64, name: u32, kind: u32, actual: Option<std.ffi.Ptr<u8>>, size: u64, wrote: Option<std.ffi.Ptr<u8>>, mut out: HotKey) -> i32 = "GetEventParameter"
+
+    // The browser's window
+    @objc_class("NSPanel") priv fn panel_cls() -> ns.Cls
+    @objc("initWithContentRect:styleMask:backing:defer:") priv fn init_panel(p: ns.Obj, move r: ns.Rect, style: u64, backing: u64, later: bool) -> ns.Obj
+    @objc("setTitle:") priv fn set_title(w: ns.Obj, t: ns.Obj)
+    @objc("setTitleVisibility:") priv fn title_visibility(w: ns.Obj, v: i64)
+    @objc("setTitlebarAppearsTransparent:") priv fn clear_titlebar(w: ns.Obj, on: bool)
+    @objc("setBackgroundColor:") priv fn background(w: ns.Obj, c: ns.Obj)
+    @objc("setSharingType:") priv fn sharing(w: ns.Obj, t: u64)
+    @objc("setRestorable:") priv fn restorable(w: ns.Obj, on: bool)
+    @objc("setReleasedWhenClosed:") priv fn release_on_close(w: ns.Obj, on: bool)
+    @objc("setLevel:") priv fn level(w: ns.Obj, l: i64)
+    @objc("setCollectionBehavior:") priv fn collection(w: ns.Obj, b: u64)
+    @objc("setContentView:") priv fn set_content(w: ns.Obj, v: ns.Obj)
+    @objc("setDelegate:") priv fn set_delegate(o: ns.Obj, d: Option<ns.Obj>)
+    @objc("center") priv fn center_window(w: ns.Obj)
+    @objc("makeKeyAndOrderFront:") priv fn show(w: ns.Obj, sender: Option<ns.Obj>)
+    @objc("isVisible") priv fn visible(w: ns.Obj) -> bool
+    @objc("close") priv fn close(w: ns.Obj)
+
+    // Its search field and list
+    @objc_class("NSSearchField") priv fn search_cls() -> ns.Cls
+    @objc("setPlaceholderString:") priv fn placeholder(f: ns.Obj, t: ns.Obj)
+    @objc("setMaximumRecents:") priv fn max_recents(f: ns.Obj, n: i64)
+    @objc("setRecentsAutosaveName:") priv fn recents_name(f: ns.Obj, n: Option<ns.Obj>)
+    @objc("setControlSize:") priv fn control_size(f: ns.Obj, s: u64)
+    @objc("setBezeled:") priv fn bezeled(f: ns.Obj, on: bool)
+    @objc("setDrawsBackground:") priv fn draws_background(f: ns.Obj, on: bool)
+    @objc_class("NSScrollView") priv fn scroll_cls() -> ns.Cls
+    @objc("setHasVerticalScroller:") priv fn scroller(s: ns.Obj, on: bool)
+    @objc("setAutohidesScrollers:") priv fn hide_scroller(s: ns.Obj, on: bool)
+    @objc("setDocumentView:") priv fn document(s: ns.Obj, v: ns.Obj)
+    @objc_class("NSTableView") priv fn table_cls() -> ns.Cls
+    @objc("setHeaderView:") priv fn header(t: ns.Obj, v: Option<ns.Obj>)
+    @objc("setStyle:") priv fn style(t: ns.Obj, s: i64)
+    @objc("setRowHeight:") priv fn row_height(t: ns.Obj, h: f64)
+    @objc("setIntercellSpacing:") priv fn spacing(t: ns.Obj, move s: ns.Size)
+    @objc("setSelectionHighlightStyle:") priv fn highlight(t: ns.Obj, s: i64)
+    @objc_class("NSTableColumn") priv fn column_cls() -> ns.Cls
+    @objc("initWithIdentifier:") priv fn init_column(c: ns.Obj, id: ns.Obj) -> ns.Obj
+    @objc("addTableColumn:") priv fn add_column(t: ns.Obj, c: ns.Obj)
+    @objc("setColumnAutoresizingStyle:") priv fn column_resizing(t: ns.Obj, s: u64)
+    @objc("setDataSource:") priv fn data_source(t: ns.Obj, d: Option<ns.Obj>)
+    @objc("setDoubleAction:") priv fn double_action(t: ns.Obj, s: ns.Sel)
+    @objc("reloadData") priv fn reload(t: ns.Obj)
+    @objc("selectedRow") priv fn selected(t: ns.Obj) -> i64
+    @objc("selectRowIndexes:byExtendingSelection:") priv fn select(t: ns.Obj, rows: ns.Obj, extend: bool)
+    @objc("scrollRowToVisible:") priv fn scroll_to(t: ns.Obj, row: i64)
+    @objc_class("NSIndexSet") priv fn index_set_cls() -> ns.Cls
+    @objc("indexSetWithIndex:") priv fn index_set(c: ns.Cls, i: u64) -> ns.Obj
+    @objc_class("NSTableCellView") priv fn cell_cls() -> ns.Cls
+    @objc("initWithCGImage:size:") priv fn image_of_cg(i: ns.Obj, cg: ns.Obj, move s: ns.Size) -> ns.Obj
+    @objc("setSymbolConfiguration:") priv fn symbol_config(v: ns.Obj, c: ns.Obj)
+    @objc("setWantsLayer:") priv fn wants_layer(v: ns.Obj, on: bool)
+    @objc("layer") priv fn layer(v: ns.Obj) -> Option<ns.Obj>
+    @objc("setMasksToBounds:") priv fn masks(l: ns.Obj, on: bool)
+    @objc("setCornerRadius:") priv fn corner(l: ns.Obj, r: f64)
+    @objc("setKeyEquivalent:") priv fn key_equivalent(b: ns.Obj, k: ns.Obj)
+
+    // Constraints
+    @objc("setTranslatesAutoresizingMaskIntoConstraints:") priv fn autoresizing(v: ns.Obj, on: bool)
+    @objc("setContentCompressionResistancePriority:forOrientation:") priv fn compression(v: ns.Obj, p: f32, o: i64)
+    @objc("leadingAnchor") priv fn leading(v: ns.Obj) -> ns.Obj
+    @objc("trailingAnchor") priv fn trailing(v: ns.Obj) -> ns.Obj
+    @objc("topAnchor") priv fn top(v: ns.Obj) -> ns.Obj
+    @objc("bottomAnchor") priv fn bottom(v: ns.Obj) -> ns.Obj
+    @objc("centerXAnchor") priv fn center_x(v: ns.Obj) -> ns.Obj
+    @objc("centerYAnchor") priv fn center_y(v: ns.Obj) -> ns.Obj
+    @objc("widthAnchor") priv fn width(v: ns.Obj) -> ns.Obj
+    @objc("heightAnchor") priv fn height(v: ns.Obj) -> ns.Obj
+    @objc("constraintEqualToAnchor:constant:") priv fn equal(a: ns.Obj, b: ns.Obj, c: f64) -> ns.Obj
+    @objc("constraintEqualToConstant:") priv fn equal_to(a: ns.Obj, c: f64) -> ns.Obj
+    @objc("setActive:") priv fn activate_constraint(c: ns.Obj, on: bool)
+
+    // Callbacks
+    priv fn add_note(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_count(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> i64>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_row_view(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, i64) -> Option<ns.Obj>>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_cell(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>, i64) -> Option<ns.Obj>>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_command(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Sel) -> bool>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_style(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> i64>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_history_session") priv fn cb_session() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_history_choose") priv fn cb_choose() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_history_reset") priv fn cb_reset() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_history_typed") priv fn cb_typed() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_history_resigned") priv fn cb_resigned() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_history_closing") priv fn cb_closing() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_history_count") priv fn cb_count() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> i64>
+    @c_symbol("gl_history_row") priv fn cb_row() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, i64) -> Option<ns.Obj>>
+    @c_symbol("gl_history_cell") priv fn cb_cell() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>, i64) -> Option<ns.Obj>>
+    @c_symbol("gl_history_command") priv fn cb_command() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Sel) -> bool>
+    @c_symbol("gl_history_row_style") priv fn cb_row_style() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> i64>
+    @c_symbol("gl_history_selection") priv fn cb_selection() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>
+    @c_symbol("gl_history_hotkey") priv fn cb_hotkey() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("gl_history_ask") priv fn cb_ask() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_history_decode") priv fn cb_decode() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_history_decoded") priv fn cb_decoded() -> std.ffi.CFn<fn(u64) -> ()>
+}

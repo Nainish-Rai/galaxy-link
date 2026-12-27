@@ -1,0 +1,27 @@
+package local.galaxylink;
+
+/** Counts what the hub publishes, standing in for the features and the link. */
+class Link {
+    static Object route=new Object();
+    static JSONObject status;
+    static int frames;
+    static boolean blocked;
+    static void start(Context c){}
+    static String pairingAddress(){return "";}
+    static Object sessionKey(){return route;}
+    static boolean connected(){return route!=null;}
+    static boolean supportsContinuity(){return connected();}
+    static boolean supportsV2(){return connected();}
+    static boolean send(byte[] frame,String kind){
+        assert connected() && frame.length>0;
+        if(blocked){Bridge.retrySnapshot(Context.APP,kind);return false;}
+        frames++; status=JSONObject.parse(frame);
+        return true;
+    }
+}
+class AlertActions extends Feature {
+    static int runs;
+    static void stateChanged(Context c){runs++;}
+    static boolean replies(Context c){return true;}
+    static boolean dismissals(Context c){return true;}
+}

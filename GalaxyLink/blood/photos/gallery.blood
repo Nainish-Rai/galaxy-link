@@ -1,0 +1,266 @@
+/// Photo requests and thumbnails, without any I/O. The Mac holds opaque, short-lived tokens and small
+/// previews. Only the selected original, or a new camera photo, enters Universal Drop.
+///
+/// Times are wall-clock milliseconds, so a request also expires while the Mac sleeps. `Drop` says
+/// what `share` reports at the moment of the call.
+namespace photos
+
+priv const MAX_THUMBS: u64 = 12
+priv const THUMB_TEXT: u64 = 32_768
+priv const REQUEST_MS: u64 = 210_000
+priv const DOWNLOAD_MS: u64 = 60_000
+priv const PREVIEW_MS: u64 = 300_000
+
+@derive(Copy, Eq, Show)
+enum Want { Camera, Recent, Download }
+
+@derive(Copy)
+struct Drop {
+    available: bool
+    /// The pending photo's file is already arriving, so `share` owns its cancellation.
+    receiving: bool = false
+}
+
+@derive(Eq, Show)
+struct Ask { id: str, want: Want, token: str, until: u64, serial: u64 }
+
+@derive(Eq, Show)
+enum PhotoEffect {
+    Send { line: str },
+    /// Ends the grant given to `share`, telling the phone when `notify` is set.
+    CancelDrop { id: str, notify: bool },
+    /// Decode a thumbnail off the main thread, in order, then call `Gallery.decoded`.
+    Thumb { request: u64, token: str, data: str },
+    /// Redraw the browser and tell the app.
+    Changed,
+    After { ms: u64 },
+    CloseBrowser,
+}
+
+struct Gallery {
+    enabled: bool = false
+    medium: str = ""
+    pending: Option<Ask> = .None
+    /// Tokens with a readable preview, oldest first.
+    tokens: Vec<str> = []
+    /// Thumbnails being decoded for the pending request.
+    decoding: Vec<str> = []
+    /// The phone said it sent every thumbnail while some were still being decoded.
+    settled: bool = false
+    /// When the previews go away. 0 until a request for them finished.
+    expires: u64 = 0
+    feedback: str = ""
+    saved: u64 = 0
+    serial: u64 = 0
+    todo: Vec<PhotoEffect> = []
+}
+
+fn Gallery.take(mut g: Gallery) -> Vec<PhotoEffect> { std.mem.replace(mut g.todo, []) }
+fn Gallery.shown(g: Gallery) -> u64 { if g.expires == 0 { 0 } else { g.tokens.len() } }
+
+priv fn Gallery.update(mut g: Gallery, message: str) {
+    g.feedback = message.clone()
+    g.todo.push(.Changed)
+}
+
+priv fn Gallery.forget(mut g: Gallery) {
+    g.tokens.clear()
+    g.decoding.clear()
+    g.settled = false
+}
+
+fn Gallery.configure(mut g: Gallery, enabled: bool, medium: str, drop: Drop) {
+    if g.medium != medium || !enabled { g.clear() }
+    g.enabled = enabled && drop.available
+    g.medium = medium.clone()
+}
+
+fn Gallery.clear(mut g: Gallery) {
+    g.enabled = false
+    g.medium = ""
+    if std.mem.replace(mut g.pending, .None) is .Some(a) { g.todo.push(.CancelDrop { id: a.id, notify: false }) }
+    g.forget()
+    g.expires = 0
+    g.feedback = ""
+    g.todo.push(.CloseBrowser)
+}
+
+fn Gallery.expire(mut g: Gallery, now: u64, drop: Drop) {
+    if g.expires != 0 && g.expires <= now {
+        g.expires = 0
+        g.forget()
+        if g.pending is .None { g.update("Previews expired. Refresh to request more.") } else { g.todo.push(.Changed) }
+    }
+    let late = match g.pending { .Some(a) => a.until <= now && !drop.receiving, .None => false }
+    if late { g.cancel(true, drop) }
+}
+
+priv fn Gallery.cancel(mut g: Gallery, timed_out: bool, drop: Drop) {
+    let .Some(a) = g.pending.clone() else { return }
+    g.fail(if timed_out { "Photo request expired. Try again." } else { "Photo request canceled." })
+    // Once the original starts, Universal Drop sends its own cancellation.
+    if !drop.receiving && g.enabled {
+        let reason = if timed_out { "timeout" } else { "canceled" }
+        g.todo.push(.Send { line: "{\"kind\":\"dropCancel\",\"id\":\"${a.id}\",\"reason\":\"$reason\"}" })
+    }
+}
+
+priv fn Gallery.fail(mut g: Gallery, message: str) {
+    if std.mem.replace(mut g.pending, .None) is .Some(a) {
+        g.todo.push(.CancelDrop { id: a.id, notify: true })
+        if a.want == .Recent { g.forget() }
+    }
+    g.update(message)
+}
+
+/// Starts a request under a fresh `id`, or answers `.None` when one may not start now. For anything
+/// but `.Recent` the caller must next get `share` to expect the photo, then call `refused` if that
+/// failed. After that it sends `request_line` and reports a failure through `unsent`.
+fn Gallery.begin(mut g: Gallery, want: Want, token: str, now: u64, id: str, drop: Drop) -> Option<Ask> {
+    g.expire(now, drop)
+    if !g.enabled || !drop.available || g.pending is .Some { return .None }
+    if want == .Download && (g.expires == 0 || !g.tokens.contains(token)) { return .None }
+    let wait = if want == .Download { DOWNLOAD_MS } else { REQUEST_MS }
+    if want == .Recent {
+        g.forget()
+        g.expires = 0
+    }
+    g.serial += 1
+    let a = Ask { id: id.clone(), want, token: if want == .Download { token.clone() } else { "" }, until: now + wait, serial: g.serial }
+    g.pending = .Some(a.clone())
+    g.update(if want == .Download { "Requesting the original…" } else { "Review the photo request on your Galaxy." })
+    g.todo.push(.After { ms: wait + 1_000 })
+    .Some(a)
+}
+
+fn request_line(a: Ask, now: u64) -> str {
+    let action = match a.want { .Camera => "camera", .Recent => "recent", .Download => "download" }
+    "{\"kind\":\"photoRequest\",\"id\":\"${a.id}\",\"at\":$now,\"action\":\"$action\",\"token\":\"${a.token}\"}"
+}
+
+/// `share` would not take the photo. Nothing was granted or sent.
+fn Gallery.refused(mut g: Gallery) {
+    g.pending = .None
+    g.update("Check the destination folder or finish the current download.")
+}
+
+fn Gallery.unsent(mut g: Gallery) { g.fail("Couldn’t send the request. Reconnect and try again.") }
+
+/// `share` finished with the photo it was told to expect.
+fn Gallery.completed(mut g: Gallery, id: str, saved: bool) {
+    let .Some(a) = g.pending.clone() else { return }
+    if a.id != id { return }
+    g.pending = .None
+    if a.want == .Download { g.spend(a.token) }
+    if saved { g.saved += 1 }
+    g.update(if saved { "Photo saved. Choose Show in Finder to view it." } else { "Photo transfer stopped. Try again." })
+}
+
+priv fn Gallery.spend(mut g: Gallery, token: str) { g.tokens.retain { t => t != token } }
+
+priv fn text_at(j: std.json.Cursor, key: str) -> str {
+    try { j.field(key)?.as_str()? } catch { std.json.Bad { .. } => "" }
+}
+
+priv fn is_token(s: str) -> bool { state.is_uuid(s) && s.lower() == s }
+
+/// A `photoThumb` or `photoResult` line that `wire` already checked for shape.
+fn Gallery.receive(mut g: Gallery, line: [u8], now: u64, drop: Drop) {
+    g.expire(now, drop)
+    let .Some(a) = g.pending.clone() else { return }
+    let j = std.json.Cursor.new(line)
+    if !g.enabled || text_at(j, "id") != a.id { return }
+    let kind = text_at(j, "kind")
+    if kind == "photoThumb" {
+        let token = text_at(j, "token")
+        if a.want != .Recent || g.settled || g.tokens.len() + g.decoding.len() >= MAX_THUMBS || !is_token(token) { return }
+        if g.tokens.contains(token) || g.decoding.contains(token) { return }
+        let data = text_at(j, "data")
+        if data.is_empty() || data.len() > THUMB_TEXT { return }
+        g.decoding.push(token.clone())
+        g.todo.push(.Thumb { request: a.serial, token, data })
+        return
+    }
+    if kind != "photoResult" { return }
+    match text_at(j, "reason") {
+        "ready" => if a.want == .Recent {
+            g.settled = true
+            g.settle(now)
+        }
+        "sending" => if a.want != .Recent { g.update("Receiving photo from Galaxy…") }
+        "expired" => {
+            if a.want == .Download { g.spend(a.token) }
+            g.fail("Photo access expired. Request the photo again.")
+        }
+        "busy" => g.fail("Your Galaxy is busy. Try again shortly.")
+        "denied" => g.fail("Unlock your Galaxy and check photo access.")
+        "unavailable" => g.fail("Check the photo settings in Galaxy Link on your phone.")
+        "canceled" => g.fail("Photo request canceled on Galaxy.")
+        "empty" => g.fail("No photos available. Check photo access on your Galaxy.")
+        "failed" => g.fail("Your Galaxy couldn’t send the photo. Try again.")
+        _ => {}
+    }
+}
+
+/// A thumbnail came back from the decoder. True when it belongs to the pending request and was
+/// readable, so the caller keeps its picture.
+fn Gallery.decoded(mut g: Gallery, request: u64, token: str, readable: bool, now: u64) -> bool {
+    let current = match g.pending { .Some(a) => a.serial == request && a.want == .Recent, .None => false }
+    if !current || !g.decoding.contains(token) { return false }
+    g.decoding.retain { t => t != token }
+    if readable { g.tokens.push(token.clone()) }
+    g.settle(now)
+    readable
+}
+
+/// Ends a Recent Photos request once every thumbnail has been decoded.
+priv fn Gallery.settle(mut g: Gallery, now: u64) {
+    if !g.settled || !g.decoding.is_empty() { return }
+    g.pending = .None
+    g.settled = false
+    if g.tokens.is_empty() {
+        g.update("No readable previews. Refresh to try again.")
+        return
+    }
+    g.expires = now + PREVIEW_MS
+    g.todo.push(.After { ms: PREVIEW_MS + 1_000 })
+    g.update("Choose a photo to save in Downloads/Galaxy Link.")
+}
+
+/// The user closed the Recent Photos window.
+fn Gallery.dismissed(mut g: Gallery, drop: Drop) {
+    g.forget()
+    g.expires = 0
+    let recent = match g.pending { .Some(a) => a.want == .Recent, .None => false }
+    if recent { g.cancel(false, drop) }
+    if g.pending is .None { g.update("") }
+}
+
+/// The menu row for request `serial` was clicked. An older request's row does nothing.
+fn Gallery.cancel_row(mut g: Gallery, row: u64, drop: Drop) {
+    let current = match g.pending { .Some(a) => cancel_id(a.serial) == row, .None => false }
+    if current { g.cancel(false, drop) }
+}
+
+const TAKE_PHOTO: u64 = 600
+const RECENT_PHOTOS: u64 = 601
+priv const CANCEL_FIRST: u64 = 620
+priv const CANCEL_ROWS: u64 = 40
+priv fn cancel_id(serial: u64) -> u64 { CANCEL_FIRST + serial % CANCEL_ROWS }
+fn is_cancel(id: u64) -> bool { id >= CANCEL_FIRST && id < CANCEL_FIRST + CANCEL_ROWS }
+
+fn Gallery.rows(g: Gallery, browsing: bool, drop: Drop) -> Vec<state.Row> {
+    let out: Vec<state.Row> = []
+    if !g.enabled { return out }
+    let idle = g.pending is .None
+    out.push(state.Row { title: "Take Photo with Galaxy", symbol: "camera", action: TAKE_PHOTO, enabled: idle })
+    out.push(state.Row { title: "Recent Photos…", symbol: "photo.on.rectangle", action: RECENT_PHOTOS, enabled: idle || browsing })
+    if !browsing && !g.feedback.is_empty() { out.push(state.info(g.feedback)) }
+    if g.pending is .Some(a) { if !drop.receiving { out.push(state.item("Cancel Photo Request", cancel_id(a.serial))) } }
+    out
+}
+
+fn Gallery.status(g: Gallery) -> Vec<(str, str)> {
+    [("photosEnabled", "${g.enabled}"), ("photoPending", "${g.pending.is_some()}"),
+        ("photoPreviews", "${g.shown()}"), ("photosSaved", "${g.saved}")]
+}

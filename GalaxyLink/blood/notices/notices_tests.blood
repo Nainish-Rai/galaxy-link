@@ -1,0 +1,307 @@
+/// The Objective-C glue. Nothing is posted, no dialog runs, no browser is asked and nothing opens.
+namespace notices
+
+@export("gl_app_send")
+pub fn test_send(line: [u8]) -> bool needs { ns.Rt } {
+    if ns.Rt.cell_get(13) == 1 { return false }
+    let _ = std.hot.try_with_box_mut<Vec<str>, u64>(ns.Rt.cell_get(14)) { mut v =>
+        v.push(std.text.from_utf8_slice(line) ?? "?")
+        v.len()
+    }
+    true
+}
+@export("gl_app_changed")
+pub fn test_changed() {}
+@export("gl_app_notify")
+pub fn test_notify(id: [u8], title: [u8], body: [u8], category: [u8]) needs { ns.Rt } { let _ = test_send(id) }
+@export("gl_app_unnotify")
+pub fn test_unnotify(id: [u8]) needs { ns.Rt } { let _ = test_send(id) }
+@export("gl_app_event")
+pub fn test_event(kind: u32, text: [u8]) needs { ns.Rt } {
+    let _ = std.hot.try_with_box_mut<Vec<str>, u64>(ns.Rt.cell_get(14)) { mut v =>
+        v.push("$kind ${std.text.from_utf8_slice(text) ?? "?"}")
+        v.len()
+    }
+}
+
+priv fn sent() -> Vec<str> needs { ns.Rt } { std.hot.try_with_box<Vec<str>, Vec<str>>(ns.Rt.cell_get(14)) { v => v.clone() } ?? [] }
+priv fn last() -> str needs { ns.Rt } {
+    let all = sent()
+    if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+}
+priv fn field(line: str, key: str) -> str { (fields(std.bytes.of_str(line)) ?? Fields { kind: "", count: 0, texts: [], flags: [], at: .None }).text(key) ?? "" }
+
+priv extern service Probe {
+    @c_symbol("UNNotificationDismissActionIdentifier") fn closed() -> std.ffi.Ptr<ns.Obj>
+    @objc_class("UNMutableNotificationContent") fn content_cls() -> ns.Cls
+    @objc("setBody:") fn set_body(c: ns.Obj, t: ns.Obj)
+    @objc_class("UNNotificationRequest") fn request_cls() -> ns.Cls
+    @objc("requestWithIdentifier:content:trigger:") fn request(c: ns.Cls, id: ns.Obj, content: ns.Obj, t: Option<ns.Obj>) -> ns.Obj
+    @objc("initWithSuiteName:") fn init_suite(o: ns.Obj, n: ns.Obj) -> Option<ns.Obj>
+    @objc("removePersistentDomainForName:") fn wipe(d: ns.Obj, n: ns.Obj)
+    @objc_class("NSJSONSerialization") fn json_cls() -> ns.Cls
+    @objc("JSONObjectWithData:options:error:") fn json(c: ns.Cls, d: ns.Obj, o: u64, e: Option<ns.Obj>) -> Option<ns.Obj>
+    @objc("absoluteString") fn absolute(u: ns.Obj) -> ns.Obj
+    @objc("allObjects") fn all(s: ns.Obj) -> ns.Obj
+    @objc("actions") fn actions(c: ns.Obj) -> ns.Obj
+    @objc("options") fn options(o: ns.Obj) -> u64
+    @objc("description") fn describe(o: ns.Obj) -> ns.Obj
+    @objc("documentView") fn document(s: ns.Obj) -> ns.Obj
+    @objc("string") fn text_in(t: ns.Obj) -> ns.Obj
+    fn method(c: ns.Cls, s: ns.Sel) -> u64 = "class_getInstanceMethod"
+    fn class_method(c: ns.Cls, s: ns.Sel) -> u64 = "class_getClassMethod"
+    fn encoding(m: u64) -> Option<str> = "method_getTypeEncoding"
+}
+
+/// A type encoding without its frame offsets.
+priv fn shape(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() { if raw.byte(i) < '0' || raw.byte(i) > '9' { out.push_byte(raw.byte(i)) } }
+    out.to_str() ?? ""
+}
+priv fn has(c: ns.Cls, name: str, want: str) -> bool needs { ns.Rt, Probe } {
+    let m = Probe.method(c, ns.sel(name))
+    m != 0 && shape(Probe.encoding(m) ?? "") == want
+}
+priv fn has_class(c: ns.Cls, name: str, want: str) -> bool needs { ns.Rt, Probe } {
+    let m = Probe.class_method(c, ns.sel(name))
+    m != 0 && shape(Probe.encoding(m) ?? "") == want
+}
+
+test "bindings match the frameworks" {
+    provide { std.Unsafe, ns.Rt, Un, Probe } {
+        ns.pooled() {
+            assert ns.str_of(Probe.closed().read()) == CLOSED
+            assert has_class(Un.action_cls(), "actionWithIdentifier:title:options:", "@@:@@Q")
+            assert has_class(Un.input_cls(), "actionWithIdentifier:title:options:textInputButtonTitle:textInputPlaceholder:", "@@:@@Q@@")
+            assert has_class(Un.category_cls(), "categoryWithIdentifier:actions:intentIdentifiers:options:", "@@:@@@Q")
+            assert has(Un.typed_cls(), "userText", "@@:") && has(Un.typed_cls(), "actionIdentifier", "@@:") && has(Un.typed_cls(), "notification", "@@:")
+            assert has(Un.alert_cls(), "runModal", "q@:") && has(Un.panel_cls(), "runModal", "q@:")
+            assert has(Un.alert_cls(), "setAccessoryView:", "v@:@") && has(Un.alert_cls(), "window", "@@:")
+            assert has(Un.scroll_cls(), "contentSize", "{CGSize=dd}@:") && has(Un.scroll_cls(), "setBorderType:", "v@:Q")
+            assert has(Un.text_cls(), "setAutoresizingMask:", "v@:Q") && has(Un.text_cls(), "setRichText:", "v@:B")
+            assert has_class(Un.font_cls(), "monospacedSystemFontOfSize:weight:", "@@:dd")
+            assert has_class(Un.type_cls(), "typeWithIdentifier:", "@@:@") && has(Un.panel_cls(), "setAllowedContentTypes:", "v@:@")
+            assert has(Un.script_cls(), "initWithSource:", "@@:@") && has(Un.script_cls(), "executeAndReturnError:", "@@:^@")
+            assert has_class(Un.running_cls(), "runningApplicationsWithBundleIdentifier:", "@@:@")
+        }
+    }
+}
+
+test "every category reports its close button, and actions need an unlocked Mac" {
+    provide { ns.Rt, Un, Probe } {
+        ns.pooled() {
+            let all = Probe.all(categories())
+            assert Un.count(all) == 3
+            for i in 0..3u64 {
+                let c = Un.at(all, i)
+                assert Probe.options(c) == 1
+                let ids: Vec<str> = []
+                let actions = Probe.actions(c)
+                for k in 0..Un.count(actions) {
+                    let a = Un.at(actions, k)
+                    assert Probe.options(a) == 1
+                    ids.push(ns.str_of(Un.identifier(a)))
+                    assert Un.is_kind(a, Un.input_cls()) == (ids[k] == REPLY)
+                }
+                assert std.text.join(ids, " ") == match ns.str_of(Un.identifier(c)) {
+                    "local.galaxylink.message" => REPLY
+                    "local.galaxylink.synced-notice" => DISMISS
+                    "local.galaxylink.synced-message" => "$REPLY $DISMISS"
+                    _ => "?"
+                }
+            }
+        }
+    }
+}
+
+priv fn json(text: str) -> Option<ns.Obj> needs { ns.Rt, Probe } { Probe.json(Probe.json_cls(), ns.data(std.bytes.of_str(text)), 0, .None) }
+
+test "browsers are not accepted as a Gmail app" {
+    provide { ns.Rt, Un, Probe } {
+        ns.pooled() {
+            assert handles_web_links(json("{\"CFBundleURLTypes\":[{\"CFBundleURLSchemes\":[\"HTTP\",\"x\"]}]}"))
+            assert handles_web_links(json("{\"CFBundleURLTypes\":[{},{\"CFBundleURLSchemes\":[\"mailto\"]},{\"CFBundleURLSchemes\":[\"https\"]}]}"))
+            for other in ["{}", "{\"CFBundleURLTypes\":[{\"CFBundleURLSchemes\":[\"mailto\"]}]}", "{\"CFBundleURLTypes\":\"https\"}",
+                "{\"CFBundleURLTypes\":[\"https\",{\"CFBundleURLSchemes\":\"https\"},{\"CFBundleURLSchemes\":[1]}]}"] {
+                assert !handles_web_links(json(other))
+            }
+            assert !handles_web_links(.None)
+        }
+    }
+}
+
+/// Every accepted address must be exactly what Foundation opens.
+test "addresses agree with NSURL" {
+    provide { ns.Rt, Un, Probe } {
+        ns.pooled() {
+            let tails: Vec<str> = ["", "/", "?", "#", "/a?b#c", "?x=[1]&y={2}|3", "/<a>\"b\"`c^d", "/é/ü?ñ=€#ß", "/a//b/../c", "/%41%c3%a9", "#a#b", "/a?b?c", "/[x]", "/;p=1,2!'()*$&+=:@~-_.", "/🍋?🍋#🍋", "?a#b?c/d#e"]
+            for host in ["https://example.org", "http://[::1]:8080", "https://1.2.3.4:443", "https://a."] {
+                for t in tails {
+                    let .Some(a) = Address.parse("$host$t") else { assert false; continue }
+                    let .Some(u) = Un.url(Un.url_cls(), ns.text("$host$t")) else { assert false; continue }
+                    let theirs = ns.str_of(Probe.absolute(u))
+                    if theirs != a.url { dbg((theirs, a.url.clone())) }
+                    let .Some(again) = Un.url(Un.url_cls(), ns.text(a.url)) else { assert false; continue }
+                    assert ns.str_of(Probe.absolute(again)) == a.url
+                }
+            }
+        }
+    }
+}
+
+priv fn token_of(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+/// An empty token means none.
+priv fn notice(id: str, body: str, reply: str, dismiss: str) -> ns.Obj needs { ns.Rt, Un, Probe, std.sys.Clock, std.sys.Random, std.test.Asserts } {
+    let c = ns.Rt.autorelease(ns.Rt.new(Probe.content_cls()))
+    Probe.set_body(c, ns.text(body))
+    decorate(c, id, token_of(reply), token_of(dismiss))
+    let seen = ns.str_of(Probe.describe(Un.info(c)))
+    assert (reply.is_empty() || !seen.contains(reply)) && (dismiss.is_empty() || !seen.contains(dismiss))
+    Probe.request(Probe.request_cls(), ns.text(id), c, .None)
+}
+priv fn category_of(request: ns.Obj) -> str needs { ns.Rt, Un } { ns.str_of(Un.category(Un.content(request))) }
+priv fn press(action: str, request: ns.Obj, typed: Option<str>) -> bool needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } { submit(action, request, typed) }
+priv fn frame_in(line: str) needs { ns.Rt, Un, std.sys.Clock } { receive(std.bytes.of_str(line)) }
+priv fn figure(key: str) -> str needs { ns.Rt, std.sys.Clock } {
+    for s in status() { if s.0 == key { return s.1.clone() } }
+    "missing"
+}
+
+/// One test, because the package has one state cell.
+test "a whole session through real notification objects" {
+    let t1 = "aaaaaaaa-1111-4111-8111-111111111111"
+    let t2 = "bbbbbbbb-2222-4222-8222-222222222222"
+    let t3 = "cccccccc-3333-4333-8333-333333333333"
+    provide { ns.Rt, Un, Probe, std.sys.Clock.Live, std.sys.Random.Live } {
+        ns.pooled() {
+            let suite = "local.galaxylink.notices-tests"
+            let store = Probe.init_suite(ns.Rt.alloc(Un.defaults_cls()), ns.text(suite)) ?? ns.text("")
+            Probe.wipe(store, ns.text(suite))
+            defer Probe.wipe(store, ns.text(suite))
+            ns.Rt.cell_set(14, std.hot.box_new<Vec<str>>([]))
+            begin(store)
+
+            // Off: nothing is offered.
+            assert category_of(notice("sample", "Generated", t1, t2)).is_empty()
+            replies_enable(true)
+            dismiss_configure(true)
+            assert category_of(notice("sample", "Generated", t1, "")) == MESSAGE
+            assert category_of(notice("sample", "Generated", "", t2)) == SYNCED_NOTICE
+            assert category_of(notice("sample", "New notification", t1, t2)) == SYNCED_NOTICE
+
+            // A reply on a notice with both actions leaves dismissal available, and the other way round.
+            let both = notice("sample", "Generated", t1, t2)
+            assert category_of(both) == SYNCED_MESSAGE
+            assert !press(REPLY, both, .None) && !press("com.apple.UNNotificationDefaultActionIdentifier", both, .None)
+            assert sent().is_empty()
+            assert press(REPLY, both, .Some("Generated reply")) && sent().len() == 1
+            assert field(last(), "kind") == "reply" && field(last(), "token") == t1 && field(last(), "text") == "Generated reply"
+            let first = field(last(), "id")
+            assert is_token(first)
+            assert press(DISMISS, both, .None) && field(last(), "kind") == "dismiss" && field(last(), "token") == t2
+            let gone = field(last(), "id")
+            assert press(CLOSED, both, .None) && sent().len() == 2
+            assert press(REPLY, both, .Some("again")) && last() == "4 Reply expired. Open the latest message on your phone."
+            frame_in("{\"kind\":\"replyResult\",\"id\":\"$first\",\"ok\":true,\"reason\":\"sent\"}")
+            assert last() == "4 Reply handed to the phone app." && figure("repliesConfirmed") == "1"
+            frame_in("{\"kind\":\"dismissResult\",\"id\":\"$gone\",\"ok\":true}")
+            assert figure("dismissConfirmed") == "1" && figure("dismissSent") == "1"
+
+            // A replacement with the same identifier does not inherit the first notice's draft.
+            let stale = notice("sample", "One", t1, "")
+            let current = notice("sample", "Two", t1, "")
+            assert press(REPLY, stale, .Some("draft")) && last().starts_with("4 Reply expired")
+            assert press(REPLY, current, .Some("draft")) && field(last(), "text") == "draft"
+
+            // After a route change the same banner works once the phone refreshes it.
+            let banner = notice("sample", "Three", t1, t2)
+            let before = sent().len()
+            replies_suspend()
+            dismiss_suspend()
+            assert last() == "4 $UNCONFIRMED" && sent().len() == before + 1
+            replies_enable(true)
+            dismiss_configure(true)
+            assert press(DISMISS, banner, .None) && sent().len() == before + 1
+            frame_in("{\"kind\":\"dismissRefresh\",\"id\":\"$t2\",\"token\":\"$t3\"}")
+            assert press(CLOSED, banner, .None) && field(last(), "token") == t3
+            frame_in("{\"kind\":\"replyRefresh\",\"id\":\"$t1\",\"token\":\"$t3\"}")
+            assert press(REPLY, banner, .Some("late")) && field(last(), "kind") == "reply" && field(last(), "token") == t3
+
+            // A lost link is reported, and a removed notice is inert.
+            ns.Rt.cell_set(13, 1)
+            assert press(REPLY, notice("sample", "Four", t1, ""), .Some("x")) && last() == "4 Reply not sent. Reconnect to your phone."
+            ns.Rt.cell_set(13, 0)
+            let removed = notice("sample", "Five", "", t2)
+            remove("sample")
+            let count = sent().len()
+            assert press(CLOSED, removed, .None) && sent().len() == count
+
+            // Adaptive hiding looks only at known families that are on.
+            assert known_family(std.bytes.of_str("{\"kind\":\"notice\",\"family\":\"other\"}")) is .None
+            assert known_family(std.bytes.of_str("{\"kind\":\"notice\",\"title\":\"Slack\"}")) is .None
+            assert known_family(std.bytes.of_str("{\"kind\":\"remove\",\"family\":\"slack\"}")) is .None
+            let mail = std.bytes.of_str("{\"kind\":\"notice\",\"family\":\"gmail\"}")
+            assert known_family(mail) == .Some(.Gmail)
+            assert hide_if_front(.Gmail, "com.google.Gmail") && !hide_if_front(.Gmail, "com.google.Chrome") && !hide_if_front(.Slack, "")
+            act(FAMILY + 2)
+            assert known_family(mail) is .None && !adaptive_rows()[0].children[3].checked
+            assert !use_mail_app("") && use_mail_app("local.testing.gmail")
+            assert known_family(mail) == .Some(.Gmail)
+            assert hide_if_front(.Gmail, "local.testing.gmail") && !hide_if_front(.Gmail, "com.google.Gmail")
+            let rows = adaptive_rows()[0].children.clone()
+            assert titles(rows) == "Hide when the Mac app is active|WhatsApp|Slack|Gmail|-|Choose Gmail App…|Reset Gmail App"
+            assert rows[5].subtitle == "local.testing.gmail"
+            act(RESET_MAIL)
+            assert !hide_if_front(.Gmail, "local.testing.gmail") && figure("adaptiveSuppressed") == "2"
+
+            // Handoff: approved addresses go out, dialogs wait for the run loop.
+            let .Some(address) = Address.parse("https://example.invalid/page?q=one%20two&x=3#section") else { assert false; return }
+            assert !send_page(address)
+            handoff_configure(true)
+            assert send_page(address) && !send_page(address)
+            assert field(last(), "url") == address.url
+            frame_in("{\"kind\":\"handoffResult\",\"id\":\"${field(last(), "id")}\",\"ok\":true}")
+            assert figure("webpagesSent") == "1"
+            handoff_notices(true)
+            frame_in("{\"kind\":\"handoff\",\"id\":\"$t1\",\"at\":${now_ms()},\"url\":\"https://example.invalid/private\"}")
+            assert last() == "{\"kind\":\"handoffResult\",\"id\":\"$t1\",\"ok\":true}" && figure("webpagePending") == "true"
+            assert sent().contains("local.galaxylink.web.$t1")
+            assert handoff_rows()[0].title == "Continue from Galaxy…" && titles(handoff_menu()).ends_with("-|Review Webpage…|Dismiss Webpage")
+            assert !handle_notification("unrelated") && handle_notification("local.galaxylink.web.$t1")
+            offer("https://example.invalid/dropped")
+            act(handoff_rows()[0].action)
+            let asked = read(0) { a => a.asks.len() }
+            assert asked == 3
+            assert page_address(t1).is_some() && page_address(t2).is_none()
+            handoff_configure(false)
+            assert last() == "local.galaxylink.web.$t1" && page_address(t1).is_none() && handoff_rows().is_empty()
+            let record = std.bytes.Bytes.new()
+            for s in status() { record.push_str("${s.0} ${s.1} ") }
+            for private in [t1.clone(), t2.clone(), t3.clone(), first.clone(), "example", "Generated", "sample"] { assert !(record.to_str() ?? "").contains(private) }
+            assert status().len() == 11
+        }
+    }
+}
+
+test "the review dialog shows the whole address" {
+    provide { ns.Rt, Un, Probe, Look } {
+        ns.pooled() {
+            let _ = Un.shared(Un.app_cls())
+            let .Some(a) = Address.parse("https://example.org/a?token=long#end") else { assert false; return }
+            let alert = confirm_alert(a, "Open the webpage from your Galaxy?", "Open")
+            let box = Look.accessory(alert) ?? ns.text("")
+            assert ns.str_of(Probe.text_in(Probe.document(box))) == a.url
+            assert ns.str_of(Look.detail(alert)) == "https://example.org"
+            let buttons = Look.buttons(alert)
+            assert Un.count(buttons) == 2 && ns.str_of(Look.title(Un.at(buttons, 0))) == "Open" && ns.str_of(Look.title(Un.at(buttons, 1))) == "Cancel"
+        }
+    }
+}
+
+priv extern service Look {
+    @objc("accessoryView") fn accessory(a: ns.Obj) -> Option<ns.Obj>
+    @objc("informativeText") fn detail(a: ns.Obj) -> ns.Obj
+    @objc("buttons") fn buttons(a: ns.Obj) -> ns.Obj
+    @objc("title") fn title(b: ns.Obj) -> ns.Obj
+}

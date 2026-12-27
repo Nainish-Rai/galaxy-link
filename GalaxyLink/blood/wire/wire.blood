@@ -69,7 +69,12 @@ pub fn Routes.change(r: Routes, before: Routes) -> Option<str> {
     let nearby = r.get(.Bluetooth) != 0
     if before.active() == r.active() && (before.get(.Bluetooth) != 0) == nearby { return .None }
     match r.selected() {
-        .Some(m) => .Some("{\"kind\":\"connected\",\"medium\":\"${m.name()}\",\"nearby\":$nearby}\n")
+        .Some(m) => {
+            // A new connection invalidates pending transfers and replies even on the same medium.
+            let same = before.selected() == .Some(m) && before.active() != r.active()
+            let replacement = if same { ",\"replacement\":true" } else { "" }
+            .Some("{\"kind\":\"connected\",\"medium\":\"${m.name()}\",\"nearby\":$nearby$replacement}\n")
+        }
         .None => .Some("{\"kind\":\"disconnected\"}\n")
     }
 }

@@ -52,7 +52,7 @@ final class PhoneMedia {
 
     private static void inactive(boolean enabled) {
         byte[] frame = Core.call(Core.MEDIA_OFF, enabled).bytes();
-        if (Link.connected()) Link.send(frame);
+        Link.send(frame, "media");
     }
 
     // Coalesce bursts of callbacks. Do not forward playback position or artwork.
@@ -128,6 +128,7 @@ final class PhoneMedia {
         catch (RuntimeException unavailable) {
             detach();
             inactive(false);
+            Bridge.retrySnapshot(app, "media");
             return null;
         }
         if (player == null) {
@@ -145,7 +146,7 @@ final class PhoneMedia {
             } catch (RuntimeException ignored) { /* A player may omit or invalidate metadata. */ }
         }
         byte[] frame = Core.call(Core.MEDIA_FRAME, force, title, artist).bytes();
-        if (frame.length > 0 && Link.send(frame)) Core.call(Core.MEDIA_SENT, frame);
+        if (frame.length > 0 && Link.send(frame, "media")) Core.call(Core.MEDIA_SENT, frame);
         return player;
     }
 

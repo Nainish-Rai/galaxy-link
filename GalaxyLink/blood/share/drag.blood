@@ -1,0 +1,105 @@
+/// Files and links dragged onto the status item.
+namespace share
+
+priv const COPY: u64 = 1
+priv const LINK: u64 = 2
+priv const FILL: u64 = 18
+priv const FILE_TYPE: str = "public.file-url"
+priv const LINK_TYPE: str = "public.url"
+priv const CLASS: str = "GLShareDropTarget"
+
+/// Covers `button` with a view that only handles drops. Clicks go on to the button, so the status
+/// item keeps its own tracking and keyboard behaviour.
+pub fn attach(button: ns.Obj) needs { Mac } {
+    ns.pooled() {
+        let .Some(c) = target_class() else { return }
+        let views = Kit.subviews(button)
+        for i in 0..Kit.count(views) { if Kit.is_a(Kit.at(views, i), c) { return } }
+        let v = Kit.init_frame(ns.Rt.alloc(c), Kit.bounds(button))
+        Kit.set_autoresizing(v, FILL)
+        Kit.accept_types(v, Kit.list(Kit.array_cls(), [ns.text(FILE_TYPE), ns.text(LINK_TYPE)], 2))
+        Kit.add_subview(button, v)
+        ns.Rt.release(v)
+    }
+}
+
+priv fn target_class() -> Option<ns.Cls> needs { Mac } {
+    if ns.class_named(CLASS) is .Some(c) { return .Some(c) }
+    let .Some(c) = ns.begin_sub("NSView", CLASS) else { return .None }
+    let _ = Kit.add_action(c, ns.sel("mouseDown:"), Kit.cb_mouse(), c"v@:@")
+    let _ = Kit.add_action(c, ns.sel("rightMouseDown:"), Kit.cb_right_mouse(), c"v@:@")
+    let _ = Kit.add_action(c, ns.sel("otherMouseDown:"), Kit.cb_other_mouse(), c"v@:@")
+    let _ = Kit.add_operation(c, ns.sel("draggingEntered:"), Kit.cb_drag_entered(), c"Q@:@")
+    let _ = Kit.add_operation(c, ns.sel("draggingUpdated:"), Kit.cb_drag_updated(), c"Q@:@")
+    let _ = Kit.add_action(c, ns.sel("draggingExited:"), Kit.cb_drag_over(), c"v@:@")
+    let _ = Kit.add_action(c, ns.sel("draggingEnded:"), Kit.cb_drag_over(), c"v@:@")
+    let _ = Kit.add_answer(c, ns.sel("performDragOperation:"), Kit.cb_drag_drop(), c"B@:@")
+    ns.register(c)
+    .Some(c)
+}
+
+@c_fn("gl_share_mouse")
+pub fn on_mouse(this: ns.Obj, cmd: ns.Sel, event: Option<ns.Obj>) {
+    provide { Mac } { if Kit.superview(this) is .Some(b) { if event is .Some(e) { Kit.mouse_down(b, e) } } }
+}
+@c_fn("gl_share_right_mouse")
+pub fn on_right_mouse(this: ns.Obj, cmd: ns.Sel, event: Option<ns.Obj>) {
+    provide { Mac } { if Kit.superview(this) is .Some(b) { if event is .Some(e) { Kit.right_mouse_down(b, e) } } }
+}
+@c_fn("gl_share_other_mouse")
+pub fn on_other_mouse(this: ns.Obj, cmd: ns.Sel, event: Option<ns.Obj>) {
+    provide { Mac } { if Kit.superview(this) is .Some(b) { if event is .Some(e) { Kit.other_mouse_down(b, e) } } }
+}
+
+priv fn offers(board: ns.Obj, kind: str) -> bool needs { Mac } {
+    match Kit.types(board) { .Some(t) => Kit.has(t, ns.text(kind)), .None => false }
+}
+
+/// The operation to offer for a drag, or 0.
+priv fn accept(drag: ns.Obj) -> u64 needs { Mac } {
+    let (files, links) = read((false, false)) { s => (s.drop.available, s.drop.documents) }
+    let board = Kit.drag_board(drag)
+    let mask = Kit.drag_mask(drag)
+    if offers(board, FILE_TYPE) { return if files { mask & COPY } else { 0 } }
+    if !links || !offers(board, LINK_TYPE) { return 0 }
+    if mask & LINK != 0 { LINK } else { mask & COPY }
+}
+
+priv fn light(view: ns.Obj, on: bool) needs { Mac } { if Kit.superview(view) is .Some(b) { Kit.highlight(b, on) } }
+
+@c_fn("gl_share_drag_entered")
+pub fn on_drag_entered(this: ns.Obj, cmd: ns.Sel, drag: ns.Obj) -> u64 {
+    provide { Mac } {
+        ns.pooled() {
+            let how = accept(drag)
+            light(this, how != 0)
+            how
+        }
+    }
+}
+
+@c_fn("gl_share_drag_updated")
+pub fn on_drag_updated(this: ns.Obj, cmd: ns.Sel, drag: ns.Obj) -> u64 { provide { Mac } { ns.pooled() { accept(drag) } } }
+
+@c_fn("gl_share_drag_over")
+pub fn on_drag_over(this: ns.Obj, cmd: ns.Sel, drag: Option<ns.Obj>) { provide { Mac } { light(this, false) } }
+
+@c_fn("gl_share_drag_drop")
+pub fn on_drag_drop(this: ns.Obj, cmd: ns.Sel, drag: ns.Obj) -> bool {
+    provide { Mac } {
+        ns.pooled() {
+            defer light(this, false)
+            if accept(drag) == 0 { return false }
+            let board = Kit.drag_board(drag)
+            let .Some(urls) = Kit.read(board, Kit.one_class(Kit.array_cls(), Kit.url_cls()), .None) else { return false }
+            if Kit.count(urls) == 0 { return false }
+            if offers(board, FILE_TYPE) { return send_files(url_paths(urls)) }
+            if Kit.count(urls) != 1 { return false }
+            let u = Kit.at(urls, 0)
+            let scheme = match Kit.scheme(u) { .Some(s) => ns.str_of(s).lower(), .None => "" }
+            if scheme != "https" && scheme != "http" { return false }
+            Kit.app_event(EVENT_ADDRESS, ns.str_of(Kit.absolute(u)))
+            true
+        }
+    }
+}

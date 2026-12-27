@@ -13,6 +13,45 @@ enum Timer { Restart, Mobile, Fallback, Publish, Probe, Delivered, Controls }
 @derive(Copy, Eq, Show)
 enum Sent { Nothing, Clip }
 
+/// The package that handles a 2.0 frame.
+@derive(Copy, Eq, Show)
+enum Feature { Share, Notices, Photos, Auto }
+
+/// What the notice features may do. `None` leaves a feature as it is.
+@derive(Copy, Eq, Show)
+struct Sharing {
+    /// `Some(.None)` withdraws every offer, `Some(on)` configures.
+    replies: Option<bool>
+    dismiss: Option<bool>
+    clear_replies: bool = false
+    clear_dismiss: bool = false
+    /// Handoff and hotspot may post notifications.
+    announce: bool
+}
+
+/// The phone's 2.0 capabilities for this session.
+@derive(Eq, Show)
+struct Offered {
+    drop: bool = false
+    /// `None` keeps a page that is waiting, because the phone only paused sharing.
+    handoff: Option<bool> = .None
+    photos: bool = false
+    webcam: bool = false
+    hotspot: bool = false
+    medium: str = ""
+}
+
+@derive(Eq, Show)
+struct Notice {
+    id: str
+    title: str
+    body: str
+    /// The phone's frame, for hiding duplicates. Empty when the phone predates 2.0.
+    line: str = ""
+    reply: str = ""
+    dismiss: str = ""
+}
+
 @derive(Eq, Show)
 enum Effect {
     LinkStart,
@@ -30,11 +69,27 @@ enum Effect {
     WorkerStart { id: u64 },
     WorkerStop,
     Notify { id: str, title: str, body: str, call: bool },
+    /// A phone alert, unless the Mac app it belongs to is in front.
+    Mirror { notice: Notice },
+    /// Withdraws a phone alert with its reply and dismiss offers.
+    Withdraw { id: str },
     Unnotify { id: str },
     ClearAlerts,
     CountAlerts,
     CheckAuthorization,
     PutText { text: str },
+    /// Text or a picture from the phone reached the pasteboard.
+    Remember { version: i64 },
+    /// Ends everything tied to the authenticated 2.0 session.
+    EndSharing,
+    Share { how: Sharing },
+    Offer { what: Offered },
+    Frame { to: Feature, line: str },
+    FeatureAct { id: u64 },
+    Announce { id: str, title: str, body: str },
+    ForgetProximity,
+    Sleep,
+    StopFeatures,
     /// Treat whatever is on the pasteboard now as already seen.
     MarkBoard,
     Decode { token: u64, id: str, probe: bool, bytes: Vec<u8> },
@@ -136,11 +191,18 @@ fn Core.launched(mut c: Core) {
     c.dirty = true
 }
 
+priv fn Core.end_sharing(mut c: Core) {
+    c.m.end_sharing()
+    c.push(.EndSharing)
+}
+
 /// Forgets everything tied to the current link.
 priv fn Core.drop_session(mut c: Core) {
     let done = c.controls.clear()
     c.controls_did(move done)
     c.images.cancel()
+    c.push(.ForgetProximity)
+    c.end_sharing()
     c.stop_mobile()
     c.fallback = 0
     c.m.testing_fallback = false
@@ -167,6 +229,7 @@ fn Core.link_failed(mut c: Core) {
 fn Core.will_quit(mut c: Core) {
     if c.quitting { return }
     c.quitting = true
+    c.push(.StopFeatures)
     c.push(.CallsStop)
     c.drop_session()
 }
@@ -190,7 +253,8 @@ fn Core.link_changed(mut c: Core, line: [u8]) {
     let was_nearby = c.m.nearby
     c.m.connected = (j_str(j, "kind") ?? "") == "connected"
     c.m.medium = j_str(j, "medium") ?? ""
-    if !c.m.connected || previous != c.m.medium {
+    if !c.m.connected || previous != c.m.medium || j_flag(j, "replacement") {
+        c.end_sharing()
         c.images.cancel()
         let done = c.controls.clear()
         c.controls_did(move done)
@@ -213,8 +277,30 @@ fn Core.link_changed(mut c: Core, line: [u8]) {
 fn Core.link_frame(mut c: Core, line: [u8], now_ms: u64, board: i64) {
     if !c.m.ready { return }
     let j = std.json.Cursor.new(line)
-    match j_str(j, "kind") ?? "" {
-        "status" => c.phone_status(j)
+    let kind = j_str(j, "kind") ?? ""
+    match kind {
+        "status" => if c.m.connected { c.phone_status(j) }
+        "photoResult" | "photoThumb" | "webcamState" | "webcamFrame" => {
+            let video = kind.starts_with("webcam")
+            if c.m.connected && c.m.version_two && !c.m.sleeping && (!video || c.m.medium == "wifi") { c.frame(.Photos, line) }
+            return
+        }
+        "hotspotResult" => {
+            if c.m.connected && c.m.version_two { c.frame(.Auto, line) }
+            return
+        }
+        "dismissResult" | "dismissRefresh" => {
+            if c.m.connected && c.m.version_two { c.frame(.Notices, line) }
+            return
+        }
+        "dropStart" | "dropChunk" | "dropEnd" | "dropAck" | "dropCancel" => {
+            if c.m.connected && c.m.continuity { c.frame(.Share, line) }
+            return
+        }
+        "handoff" | "handoffResult" | "replyResult" | "replyRefresh" => {
+            if c.m.connected && c.m.continuity { c.frame(.Notices, line) }
+            return
+        }
         "call" | "media" | "finder" | "controlResult" => {
             if c.m.connected {
                 let done = c.controls.receive(line)
@@ -249,11 +335,18 @@ fn Core.link_frame(mut c: Core, line: [u8], now_ms: u64, board: i64) {
             let .Some(title) = j_str(j, "title") else { return }
             let .Some(body) = j_str(j, "body") else { return }
             let shown = if c.m.previews && wire.allowed(body) { prefix(body, 500) } else { "New notification" }
-            c.push(.Notify { id, title: prefix(title, 120), body: shown, call: false })
+            let two = c.m.version_two
+            // A reply needs the whole message in view, so a cut or hidden one offers none.
+            let reply = if shown == body && shown != "New notification" { j_str(j, "replyToken") ?? "" } else { "" }
+            c.push(.Mirror { notice: Notice {
+                id, title: prefix(title, 120), body: shown, reply
+                line: if two { std.text.from_utf8_slice(line) ?? "" } else { "" }
+                dismiss: if two { j_str(j, "dismissToken") ?? "" } else { "" }
+            } })
         }
         "remove" => {
             let .Some(id) = j_str(j, "id") else { return }
-            c.push(.Unnotify { id })
+            c.push(.Withdraw { id })
             c.push(.CountAlerts)
         }
         "test" => {
@@ -274,6 +367,21 @@ priv fn Core.phone_status(mut c: Core, j: std.json.Cursor) {
     if !alerts || (!show && (c.m.previews || !c.m.phone_alerts)) { c.clear_alerts() }
     c.m.phone_alerts = alerts
     c.m.previews = show
+    let legacy = try { let _ = j.field("continuity")?; false } catch { std.json.Bad { .. } => true }
+    c.m.legacy = legacy
+    c.m.continuity = j_flag(j, "continuity")
+    c.m.version_two = c.m.continuity && j_flag(j, "v2")
+    c.m.phone_dismiss = c.m.version_two && j_flag(j, "dismiss")
+    c.m.phone_replies = c.m.continuity && j_flag(j, "replies")
+    c.refresh_sharing()
+    let web = c.m.continuity && j_flag(j, "handoff")
+    let camera = !c.m.sleeping && c.m.version_two
+    c.push(.Offer { what: Offered {
+        drop: c.m.continuity && j_flag(j, "drop")
+        handoff: if c.m.continuity || legacy { .Some(web) } else { .None }
+        photos: camera && j_flag(j, "photos"), webcam: camera && j_flag(j, "webcam")
+        hotspot: c.m.version_two && j_flag(j, "hotspot"), medium: c.m.medium.clone()
+    } })
     c.share_preferences()
     c.m.phone_auto = j_flag(j, "auto")
     let enabled = j_flag(j, "clipboard")
@@ -281,6 +389,56 @@ priv fn Core.phone_status(mut c: Core, j: std.json.Cursor) {
     if enabled != c.m.phone_clipboard { c.push(.MarkBoard) }
     c.m.phone_clipboard = enabled
     c.settle_poll()
+}
+
+/// Applies both devices' alert switches to replies, dismissal and announcements.
+priv fn Core.refresh_sharing(mut c: Core) {
+    let alerts = c.m.sync_alerts && c.m.phone_alerts
+    let no_replies = !alerts || !c.m.previews || c.m.legacy
+    let no_dismiss = !alerts || c.m.legacy
+    c.push(.Share { how: Sharing {
+        clear_replies: no_replies, clear_dismiss: no_dismiss, announce: alerts
+        replies: if !no_replies && c.m.continuity { .Some(c.m.connected && c.m.phone_replies) } else { .None }
+        dismiss: if !no_dismiss && c.m.continuity { .Some(c.m.phone_dismiss) } else { .None }
+    } })
+}
+
+priv fn Core.frame(mut c: Core, to: Feature, line: [u8]) {
+    c.push(.Frame { to, line: std.text.from_utf8_slice(line) ?? "" })
+}
+
+/// Posts a notice of our own while both devices allow alerts.
+fn Core.announce(mut c: Core, id: str, title: str, body: str) {
+    if !c.quitting && c.m.sync_alerts && c.m.phone_alerts { c.push(.Announce { id: id.clone(), title: title.clone(), body: body.clone() }) }
+}
+
+/// A file or document from the phone was saved.
+fn Core.saved(mut c: Core, id: str, document: bool) {
+    c.announce(id, if document { "Document from Galaxy" } else { "File received from Galaxy" }, "Saved on your Mac. Click to show in Finder.")
+}
+
+fn Core.replied(mut c: Core, message: str) {
+    c.m.probe = message.clone()
+    c.announce("local.galaxylink.reply", "Galaxy Link", message)
+    c.dirty = true
+}
+
+/// A clip chosen from the history is on the pasteboard and must not be sent as a new copy.
+fn Core.restored(mut c: Core, version: i64) {
+    c.images.cancel()
+    c.board = version
+}
+
+fn Core.slept(mut c: Core) {
+    c.m.sleeping = true
+    c.push(.Sleep)
+    c.dirty = true
+}
+
+fn Core.woke(mut c: Core) {
+    c.m.sleeping = false
+    if c.m.connected { c.send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true}") }
+    c.dirty = true
 }
 
 priv fn Core.share_preferences(mut c: Core) {
@@ -334,6 +492,15 @@ fn Core.worker_said(mut c: Core, id: u64, word: str) {
         }
         _ => {}
     }
+}
+
+/// Completed lines of `held` plus `more`. An unfinished line stays in `held`, up to 32 bytes.
+fn words_of(mut held: str, more: str) -> Vec<str> {
+    held.push(more)
+    let parts = held.split("\n")
+    let last = parts.pop() ?? ""
+    held = if last.len() > 32 { "" } else { last }
+    parts
 }
 
 fn Core.worker_ended(mut c: Core, id: u64) {
@@ -393,7 +560,7 @@ fn Core.test_fallback(mut c: Core) {
 fn Core.test_link(mut c: Core) {
     if !c.m.connected { return }
     c.m.probe = "Checking…"
-    c.send("{\"kind\":\"probe\",\"imageTest\":true}")
+    c.send("{\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true}")
     c.push(.After { ms: 5_000, timer: .Probe, token: 0 })
     c.dirty = true
 }
@@ -446,6 +613,7 @@ fn Core.notified(mut c: Core, ok: bool, call: bool) {
 /// The phone's text reached the pasteboard, which is now at `version`.
 fn Core.text_applied(mut c: Core, version: i64) {
     c.board = version
+    c.push(.Remember { version })
     c.m.clips_applied += 1
     c.send("{\"kind\":\"ack\"}")
     c.dirty = true
@@ -456,6 +624,7 @@ fn Core.image_applied(mut c: Core, id: str, version: Option<i64>) {
     match version {
         .Some(v) => {
             c.board = v
+            c.push(.Remember { version: v })
             c.m.images_applied += 1
             c.send("{\"kind\":\"ack\",\"image\":${quoted(id)}}")
         }
@@ -468,13 +637,14 @@ fn Core.image_applied(mut c: Core, id: str, version: Option<i64>) {
     c.dirty = true
 }
 
-/// Whether the pasteboard moved on to `version` and its text should be read.
+/// Whether the pasteboard moved on to `version` and its text should be read. Call `handled` once
+/// it has contents: another app may have cleared it and not yet written, which keeps `version`.
 fn Core.poll(mut c: Core, now_ms: u64, version: i64) -> bool {
     c.images.expire(now_ms, version)
-    if !c.m.polls() || c.board == version { return false }
-    c.board = version
-    true
+    c.m.polls() && c.board != version
 }
+
+fn Core.handled(mut c: Core, version: i64) { c.board = version }
 
 fn Core.copied(mut c: Core, text: str) { c.push(.Send { line: "{\"kind\":\"clip\",\"text\":${quoted(text)}}\n", then: .Clip }) }
 
@@ -488,6 +658,10 @@ fn Core.accepted(mut c: Core, what: Sent) {
 // Clicks
 
 fn Core.click(mut c: Core, id: u64) {
+    if id >= FEATURES_FIRST && id < FEATURES_END {
+        c.push(.FeatureAct { id })
+        return
+    }
     if id >= state.CALLS_FIRST {
         c.push(.CallsAct { id })
         return
@@ -524,6 +698,7 @@ fn Core.click(mut c: Core, id: u64) {
         if c.m.sync_alerts { c.clear_alerts() }
         c.m.sync_alerts = !c.m.sync_alerts
         c.push(.Pref { key: "SyncAlerts", on: c.m.sync_alerts })
+        c.refresh_sharing()
         c.share_preferences()
     } else if id == OPEN_SETTINGS {
         c.push(.OpenSettings)
@@ -536,8 +711,9 @@ fn Core.click(mut c: Core, id: u64) {
 }
 
 /// `status.json`, with sorted keys. Never add text, IDs or addresses.
-fn status_json(m: Model, s: state.Status, h: calls.Status) -> str {
-    let b = std.bytes.Bytes.with_capacity(900)
+/// `extra` holds the feature packages' pairs, whose values are already JSON.
+fn status_json(m: Model, s: state.Status, h: calls.Status, extra: Vec<(str, str)>) -> str {
+    let b = std.bytes.Bytes.with_capacity(2_400)
     let flags: Vec<(str, str)> = [
         ("medium", quoted(m.medium)), ("nearby", "${m.nearby}"), ("radio", quoted(m.radio)), ("handoffs", "${m.handoffs}"),
         ("mobileEnabled", "${m.mobile_on}"), ("mobileState", quoted(m.mobile_state)), ("mobileTests", "${m.mobile_tests}"),
@@ -553,7 +729,14 @@ fn status_json(m: Model, s: state.Status, h: calls.Status) -> str {
         ("controlsSent", "${s.controls_sent}"), ("controlsConfirmed", "${s.controls_confirmed}"),
         ("handsFreeConnected", "${h.connected}"), ("handsFreeConnecting", "${h.connecting}"),
         ("handsFreeCall", quoted(h.call)), ("handsFreeAudioLink", "${h.audio_link}"),
+        ("continuity", "${m.continuity}"), ("v2", "${m.version_two}"),
     ]
+    // Like Swift's merge, a key that is already present wins.
+    for e in extra {
+        let known = false
+        for f in flags { if f.0 == e.0 { known = true } }
+        if !known { flags.push(e.clone()) }
+    }
     flags.sort_by { (a: (str, str), z: (str, str)) -> Ordering => a.0.cmp(z.0) }
     b.push_byte('{')
     for i in 0..flags.len() {

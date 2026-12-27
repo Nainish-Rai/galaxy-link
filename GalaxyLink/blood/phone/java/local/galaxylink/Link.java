@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicLong;
 @SuppressWarnings("deprecation")
 final class Link implements Runnable {
     private static final int PORT = 49387, LIMIT = 128 * 1024;
+    // Only enable longer heartbeat deadlines if both ends speak this version.
+    private static final String IDLE_PROTOCOL = "galaxylink-idle/1";
     private static final String ALIAS = "galaxylink.phone.tls";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Link active;
@@ -109,30 +111,61 @@ final class Link implements Runnable {
         }
     }
 
-    static boolean connected() {
+    static boolean connected() { return session() != 0; }
+    static boolean nearby() {
         Link link = active;
-        return link != null && link.selected != null;
+        return link != null && link.nearby;
+    }
+    static String transportName() {
+        switch (medium(active)) {
+            case Core.WIFI: return "Wi-Fi";
+            case Core.BLUETOOTH: return "Bluetooth";
+            case Core.MOBILE: return "Mobile data";
+            default: return "";
+        }
+    }
+
+    private static Channel channel() {
+        Link link = active;
+        return link == null ? null : link.selected;
+    }
+    // Identity only. Even a reconnect on the same medium gets a new channel.
+    static Object sessionKey() { return channel(); }
+    /** The same identity as a number for Blood, 0 without a session. */
+    static long session() {
+        Channel route = channel();
+        return route == null ? 0 : route.id;
+    }
+    static boolean supportsContinuity() {
+        Channel route = channel();
+        return route != null && route.continuity;
+    }
+    static boolean supportsV2() {
+        Channel route = channel();
+        return route != null && route.continuity && route.v2;
+    }
+    static String pairingAddress() {
+        Channel route = channel();
+        return route == null ? "" : route.pairingAddress;
     }
 
     static String status() {
         Link link = active;
         return Core.call(Core.LINK_STATUS, link != null, medium(link), link == null ? "" : link.state).text();
     }
+    static String radioStatus() {
+        Link link = active;
+        return Core.call(Core.RADIO_STATUS, link != null, link != null && Bridge.enabled(link.app, "bluetooth"), nearby(),
+                link != null && bluetoothAllowed(link.app), link == null ? "" : link.radioState).text();
+    }
+    static String mobileStatus() {
+        Link link = active;
+        return Core.call(Core.MOBILE_STATUS, link != null, link != null && Bridge.enabled(link.app, "mobile"),
+                medium(link), link == null ? "" : link.mobile.status()).text();
+    }
     private static int medium(Link link) {
         Channel route = link == null ? null : link.selected;
         return route == null ? 0 : route.medium.ordinal() + 1;
-    }
-
-    /** What the settings screen needs, in the order `read_facts` in `ops.blood` reads it. */
-    static void facts(Context c, java.util.List<Object> out) {
-        Link link = active;
-        out.add(link != null);
-        out.add(medium(link));
-        out.add(link != null && link.nearby);
-        out.add(bluetoothAllowed(c));
-        out.add(link == null ? "" : link.state);
-        out.add(link == null ? "" : link.radioState);
-        out.add(link == null ? "" : link.mobile.status());
     }
 
     static boolean bluetoothAllowed(Context c) {
@@ -187,10 +220,18 @@ final class Link implements Runnable {
         pipe.start();
     }
 
+    /** Queues one frame. An empty frame, which is how Blood refuses, is never sent. */
     static boolean send(byte[] frame) {
-        Link link = active;
-        Channel route = link == null ? null : link.selected;
+        Channel route = channel();
         return route != null && frame.length > 0 && route.queue.offer(frame);
+    }
+    /** For a snapshot that `Bridge` can rebuild when the queue is full. */
+    static boolean send(byte[] frame, String snapshot) {
+        Link link = active;
+        if (link == null || link.selected == null || frame.length == 0) return false;
+        if (send(frame)) return true;
+        Bridge.retrySnapshot(link.app, snapshot);
+        return false;
     }
 
     // Pin the entire image to one authenticated session. Reserve room for regular
@@ -200,6 +241,7 @@ final class Link implements Runnable {
         private final Channel channel = owner == null ? null : owner.selected;
         boolean current() { return channel != null && owner == active && owner.selected == channel; }
         boolean bluetooth() { return channel != null && channel.medium == Medium.BLE; }
+        boolean wifi() { return channel != null && channel.medium == Medium.WIFI; }
         boolean sendChunk(byte[] bytes, java.util.function.BooleanSupplier activeCopy) throws InterruptedException {
             if (bytes.length == 0) return false;
             for (int n = 0; n < 500 && activeCopy.getAsBoolean(); n++) {
@@ -210,11 +252,7 @@ final class Link implements Runnable {
         }
     }
 
-    private void setState(String next) {
-        if (next.equals(state)) return;
-        state = next;
-        MAIN.post(() -> { if (this == active) Bridge.stateChanged(app); });
-    }
+    private void setState(String next) { state = next; }
 
     private static void close(Socket s) {
         try { s.close(); } catch (IOException ignored) {}
@@ -350,17 +388,21 @@ final class Link implements Runnable {
     @Override public void run() {
         int delay = Core.backoff(Core.WIFI, 0);
         mobile.start();
+        boolean watching = false;
         try {
             networks.registerNetworkCallback(new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), watch);
+            watching = true;
         } catch (RuntimeException ignored) { /* Timed retries still work. */ }
         try {
             while (active == this) {
+                boolean noNetwork = false;
                 try {
                     if (tls == null) { prepare(); mobile.refresh(); }
                     refreshRadio();
                     Network network = wifi();
                     if (network == null) {
+                        noNetwork = true;
                         stopDiscovery();
                         setState("Waiting for your Mac");
                     } else {
@@ -396,7 +438,10 @@ final class Link implements Runnable {
                     setState(tls == null ? "Could not prepare device identity" : "Waiting for local network access");
                 }
                 if (active != this) break;
-                delay = Core.backoff(Core.WIFI, wake.poll(delay, TimeUnit.SECONDS) != null ? 0 : delay);
+                // Network callbacks, Retry and stop all wake this wait. Keep a
+                // safety check in case the OS loses a callback after sleep.
+                int wait = watching && noNetwork ? 300 : delay;
+                delay = Core.backoff(Core.WIFI, wake.poll(wait, TimeUnit.SECONDS) != null ? 0 : delay);
             }
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         finally {
@@ -415,7 +460,18 @@ final class Link implements Runnable {
         final long id = last.incrementAndGet();
         final Medium medium;
         final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(32);
+        boolean continuity, v2;
+        String pairingAddress = "";
         Channel(Medium medium) { this.medium = medium; }
+
+        // Main thread only. Promotion can arrive before the old channel's
+        // demotion. Record the handshake on its own authenticated channel even
+        // if that channel cannot carry user messages yet. 0 means not mentioned.
+        void probe(long supported, long version, String address) {
+            if (supported != 0) continuity = supported == 1;
+            if (version != 0) v2 = version == 1;
+            if (address != null) pairingAddress = address;
+        }
     }
 
     // The sockets preserve order independently. Blood picks the route, so a delayed demotion or
@@ -430,7 +486,11 @@ final class Link implements Runnable {
         else if (primary[index] == source) primary[index] = null;
         Channel next = null;
         for (Channel channel : primary) if (channel != null && channel.id == chosen) next = channel;
+        Channel previous = selected;
         selected = next;
+        BlePipe pipe = radio;
+        if (pipe != null && nearby) pipe.setStandby(bluetooth, next != null && next.medium == Medium.WIFI);
+        if (previous == next) return;
         MAIN.post(() -> { if (active == this) Bridge.stateChanged(app); });
     }
 
@@ -439,9 +499,15 @@ final class Link implements Runnable {
         raw.setSoTimeout(ble || cellular ? 16000 : 6000);
         try (SSLSocket stream = (SSLSocket)tls.createSocket(raw, raw.getInetAddress().getHostAddress(), raw.getPort(), true)) {
             stream.setEnabledProtocols(new String[]{"TLSv1.3"});
+            if (!cellular) {
+                SSLParameters params = stream.getSSLParameters();
+                params.setApplicationProtocols(new String[]{IDLE_PROTOCOL});
+                stream.setSSLParameters(params);
+            }
             stream.startHandshake();
             if (active != this) return;
-            stream.setSoTimeout(cellular ? 35000 : ble ? 23000 : 18000);
+            boolean idle = !cellular && IDLE_PROTOCOL.equals(stream.getApplicationProtocol());
+            stream.setSoTimeout(cellular ? 35000 : idle ? 34000 : ble ? 23000 : 18000);
             Channel channel = new Channel(medium);
             OutputStream output = stream.getOutputStream();
             Thread writer = new Thread(() -> {
@@ -455,9 +521,9 @@ final class Link implements Runnable {
             }, "GalaxyLink-" + medium + "-Write");
             writer.start();
             try {
-                Lines input = new Lines(stream.getInputStream());
+                BoundedFrameReader input = new BoundedFrameReader(stream.getInputStream(), LIMIT);
                 while (active == this && (!ble || bluetooth == raw)) {
-                    byte[] line = input.next();
+                    byte[] line = input.read();
                     Core.Reply message = Core.call(Core.INBOUND, line);
                     int kind = (int)message.number();
                     switch (kind) {
@@ -482,6 +548,17 @@ final class Link implements Runnable {
                             else if (raw.isClosed() || nearby || hadWiFi || !Bridge.enabled(app, "mobile")) return;
                             route(channel, message.flag());
                             break;
+                        case 5: {
+                            boolean image = message.flag();
+                            long continuity = message.number(), v2 = message.number();
+                            String address = message.flag() ? message.text() : null;
+                            MAIN.post(() -> {
+                                if (active != this) return;
+                                channel.probe(continuity, v2, address);
+                                if (selected == channel) Bridge.probed(app, image);
+                            });
+                            break;
+                        }
                         default:
                             MAIN.post(() -> { if (active == this && selected == channel) Bridge.receive(app, kind, message, line); });
                     }
@@ -490,37 +567,6 @@ final class Link implements Runnable {
             finally {
                 writer.interrupt();
                 route(channel, false);
-            }
-        }
-    }
-
-    /** Splits here, not in Blood, so reads need no JNI call and no second copy of the buffer. */
-    private static final class Lines {
-        private final InputStream in;
-        private byte[] buffer = new byte[4096];
-        private int start, end;
-        Lines(InputStream in) { this.in = in; }
-        byte[] next() throws IOException {
-            for (int at = start;; at++) {
-                if (at == end) {
-                    if (at - start > LIMIT) throw new IOException("Frame too large");
-                    if (start > 0) {
-                        System.arraycopy(buffer, start, buffer, 0, end - start);
-                        end -= start;
-                        at -= start;
-                        start = 0;
-                    }
-                    if (end == buffer.length) buffer = Arrays.copyOf(buffer, Math.min(LIMIT + 1, end * 2));
-                    int count = in.read(buffer, end, buffer.length - end);
-                    if (count < 0) throw new EOFException();
-                    end += count;
-                    if (count == 0) { at--; continue; }
-                }
-                if (buffer[at] == '\n') {
-                    byte[] line = Arrays.copyOfRange(buffer, start, at);
-                    start = at + 1;
-                    return line;
-                }
             }
         }
     }
