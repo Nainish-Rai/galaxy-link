@@ -1,0 +1,77 @@
+/// Validating a received picture and turning it into PNG and TIFF for the pasteboard.
+namespace app
+
+extern service Img {
+    fn source(d: ns.Obj, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCreateWithData"
+    fn kind(s: ns.Obj) -> Option<ns.Obj> = "CGImageSourceGetType"
+    fn frames(s: ns.Obj) -> u64 = "CGImageSourceGetCount"
+    fn status(s: ns.Obj) -> i32 = "CGImageSourceGetStatus"
+    fn status_at(s: ns.Obj, i: u64) -> i32 = "CGImageSourceGetStatusAtIndex"
+    fn props(s: ns.Obj, i: u64, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCopyPropertiesAtIndex"
+    fn image(s: ns.Obj, i: u64, opts: ns.Obj) -> Option<ns.Obj> = "CGImageSourceCreateImageAtIndex"
+    fn width(i: ns.Obj) -> u64 = "CGImageGetWidth"
+    fn height(i: ns.Obj) -> u64 = "CGImageGetHeight"
+    fn cf_release(o: ns.Obj) = "CFRelease"
+    @objc_class("NSBitmapImageRep") fn rep_cls() -> ns.Cls
+    @objc("initWithCGImage:") fn rep(r: ns.Obj, i: ns.Obj) -> Option<ns.Obj>
+    @objc("representationUsingType:properties:") fn encode(r: ns.Obj, t: u64, p: ns.Obj) -> Option<ns.Obj>
+    @objc("TIFFRepresentation") fn tiff(r: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSDictionary") fn dict_cls() -> ns.Cls
+    @objc("dictionary") fn dict(c: ns.Cls) -> ns.Obj
+    @objc("dictionaryWithObject:forKey:") fn dict_one(c: ns.Cls, v: ns.Obj, k: ns.Obj) -> ns.Obj
+    @objc("objectForKey:") fn at_key(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSNumber") fn num_cls() -> ns.Cls
+    @objc("numberWithBool:") fn yes(c: ns.Cls, b: bool) -> ns.Obj
+    @objc("longLongValue") fn int(n: ns.Obj) -> i64
+}
+
+priv const COMPLETE: i32 = 0
+priv const PNG_TYPE: u64 = 4
+priv const MAX_SIDE: i64 = 4096
+priv const MAX_PIXELS: i64 = 12_582_912
+
+/// Both pasteboard representations, retained. Release each once.
+@derive(Copy)
+struct Formats { png: ns.Obj, tiff: ns.Obj }
+
+/// Whether the bytes start like a PNG or JPEG file.
+fn image_magic(b: [u8]) -> bool {
+    let png: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]
+    let jpeg: [u8; 3] = [0xff, 0xd8, 0xff]
+    (b.len() >= 8 && b[0..8] == png[0..8]) || (b.len() >= 3 && b[0..3] == jpeg[0..3])
+}
+
+/// Decodes one complete PNG or JPEG of at most 4096 a side and 12 megapixels. Safe off the main
+/// thread. `d` is the `NSData` of bytes that already passed `image_magic`.
+fn decode(d: ns.Obj) -> Option<Formats> needs { Img, ns.Rt } {
+    ns.pooled() {
+        let .Some(src) = Img.source(d, .None) else { return .None }
+        defer Img.cf_release(src)
+        decode_source(src)
+    }
+}
+
+priv fn side(props: ns.Obj, key: str) -> i64 needs { Img, ns.Rt } {
+    match Img.at_key(props, ns.text(key)) { .Some(n) => Img.int(n), .None => 0 }
+}
+
+priv fn decode_source(src: ns.Obj) -> Option<Formats> needs { Img, ns.Rt } {
+    let .Some(kind) = Img.kind(src) else { return .None }
+    let name = ns.str_of(kind)
+    if name != "public.png" && name != "public.jpeg" { return .None }
+    if Img.frames(src) != 1 || Img.status(src) != COMPLETE { return .None }
+    let .Some(props) = Img.props(src, 0, .None) else { return .None }
+    defer Img.cf_release(props)
+    let w = side(props, "PixelWidth")
+    let h = side(props, "PixelHeight")
+    if w < 1 || w > MAX_SIDE || h < 1 || h > MAX_SIDE || w * h > MAX_PIXELS { return .None }
+    let opts = Img.dict_one(Img.dict_cls(), Img.yes(Img.num_cls(), true), ns.text("kCGImageSourceShouldCacheImmediately"))
+    let .Some(img) = Img.image(src, 0, opts) else { return .None }
+    defer Img.cf_release(img)
+    if Img.width(img) != w.to_u64() || Img.height(img) != h.to_u64() || Img.status_at(src, 0) != COMPLETE { return .None }
+    let .Some(rep) = Img.rep(ns.Rt.alloc(Img.rep_cls()), img) else { return .None }
+    defer ns.Rt.release(rep)
+    let .Some(png) = Img.encode(rep, PNG_TYPE, Img.dict(Img.dict_cls())) else { return .None }
+    let .Some(tiff) = Img.tiff(rep) else { return .None }
+    .Some(Formats { png: ns.Rt.retain(png), tiff: ns.Rt.retain(tiff) })
+}

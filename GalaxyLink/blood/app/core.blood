@@ -1,0 +1,565 @@
+/// The app's decisions. Every event changes `Core` and queues `Effect`s; `run.blood` carries them
+/// out after the state borrow ends, so nothing here calls AppKit or another package's I/O.
+namespace app
+
+pub const MOBILE_LOCAL_HEAD_START: u64 = 3_000
+pub const MOBILE_RETRY: u64 = 8_000
+priv const CALL_BANNER: str = "local.galaxylink.incoming-call"
+
+@derive(Copy, Eq, Show)
+enum Timer { Restart, Mobile, Fallback, Publish, Probe, Delivered, Controls }
+
+/// What to do once the link accepted a frame.
+@derive(Copy, Eq, Show)
+enum Sent { Nothing, Clip }
+
+@derive(Eq, Show)
+enum Effect {
+    LinkStart,
+    LinkStop,
+    LinkEnable { mobile: bool, on: bool },
+    Send { line: str, then: Sent },
+    /// A probe carrying this Mac's Bluetooth address, for call pairing.
+    SendAddress,
+    After { ms: u64, timer: Timer, token: u64 },
+    Publish,
+    Unpublish,
+    Ble { on: bool },
+    CallsNearby,
+    CallsStop,
+    WorkerStart { id: u64 },
+    WorkerStop,
+    Notify { id: str, title: str, body: str, call: bool },
+    Unnotify { id: str },
+    ClearAlerts,
+    CountAlerts,
+    CheckAuthorization,
+    PutText { text: str },
+    /// Treat whatever is on the pasteboard now as already seen.
+    MarkBoard,
+    Decode { token: u64, id: str, probe: bool, bytes: Vec<u8> },
+    Poll { on: bool },
+    Pref { key: str, on: bool },
+    Ask { choice: state.Choice, confirm: state.Confirm },
+    Perform { choice: state.Choice },
+    CallsAct { id: u64 },
+    OpenSettings,
+    Quit,
+}
+
+struct Core {
+    m: Model
+    controls: state.Controls
+    images: state.ImageCopy
+    todo: std.VecDeque<Effect>
+    /// Something shown or saved changed since the last refresh.
+    dirty: bool = true
+    quitting: bool = false
+    /// The pasteboard version already handled.
+    board: i64 = 0
+    polling: bool = false
+    /// Name the current worker, pending launch and fallback test. 0 is none.
+    worker: u64 = 0
+    launch: u64 = 0
+    fallback: u64 = 0
+    next: u64 = 1
+}
+
+fn Core.new(m: Model) -> Core {
+    let c = Core { m: m.clone(), controls: state.Controls.new(), images: state.ImageCopy.new(), todo: std.VecDeque.new() }
+    if !c.m.mobile_on { c.m.mobile_state = "disabled" }
+    c
+}
+
+priv fn j_str(c: std.json.Cursor, key: str) -> Option<str> {
+    try { .Some(c.field(key)?.as_str()?) } catch { std.json.Bad { .. } => .None }
+}
+priv fn j_flag(c: std.json.Cursor, key: str) -> bool {
+    try { c.field(key)?.as_bool()? } catch { std.json.Bad { .. } => false }
+}
+priv fn j_int(c: std.json.Cursor, key: str) -> Option<i64> {
+    try { .Some(c.field(key)?.as_i64()?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn prefix(s: str, chars: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..chars {
+        if end >= s.len() { break }
+        end = std.text.next_grapheme(s, end)
+    }
+    s[0..end].clone()
+}
+
+priv fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+fn Core.push(mut c: Core, move e: Effect) { c.todo.push_back(move e) }
+priv fn Core.id(mut c: Core) -> u64 {
+    c.next += 1
+    c.next - 1
+}
+priv fn Core.send(mut c: Core, line: str) { c.push(.Send { line: "$line\n", then: .Nothing }) }
+
+/// Carries out what `state.Controls` asked for.
+fn Core.controls_did(mut c: Core, move effects: Vec<state.Effect>) {
+    for e in move effects {
+        match e {
+            .Changed => c.dirty = true
+            .After { ms, token } => c.push(.After { ms, timer: .Controls, token })
+            .Banner { show } => c.banner(show)
+        }
+    }
+}
+
+priv fn Core.banner(mut c: Core, show: bool) {
+    if !show {
+        c.push(.Unnotify { id: CALL_BANNER })
+    } else if c.m.connected && c.m.sync_alerts && c.m.phone_alerts {
+        c.push(.Notify { id: CALL_BANNER, title: "Incoming call on your Galaxy", body: "Open Galaxy Link in the menu bar for available controls.", call: true })
+    }
+}
+
+priv fn Core.settle_poll(mut c: Core) {
+    let on = !c.quitting && c.m.polls()
+    if on != c.polling {
+        c.polling = on
+        c.push(.Poll { on })
+    }
+}
+
+fn Core.launched(mut c: Core) {
+    c.push(.Unnotify { id: CALL_BANNER })
+    c.push(.LinkStart)
+    c.dirty = true
+}
+
+/// Forgets everything tied to the current link.
+priv fn Core.drop_session(mut c: Core) {
+    let done = c.controls.clear()
+    c.controls_did(move done)
+    c.images.cancel()
+    c.stop_mobile()
+    c.fallback = 0
+    c.m.testing_fallback = false
+    c.m.nearby = false
+    c.m.medium = ""
+    c.m.ready = false
+    c.m.connected = false
+    c.m.bonjour = false
+    c.push(.Ble { on: false })
+    c.push(.Unpublish)
+    c.push(.LinkStop)
+    c.settle_poll()
+    c.dirty = true
+}
+
+/// The transport stopped. Starts over after a pause.
+fn Core.link_failed(mut c: Core) {
+    if c.quitting { return }
+    c.drop_session()
+    c.m.last_error = "Connection service restarting"
+    c.push(.After { ms: 4_000, timer: .Restart, token: 0 })
+}
+
+fn Core.will_quit(mut c: Core) {
+    if c.quitting { return }
+    c.quitting = true
+    c.push(.CallsStop)
+    c.drop_session()
+}
+
+fn Core.link_ready(mut c: Core) {
+    c.m.ready = true
+    c.m.last_error = ""
+    c.configure_mobile()
+    c.push(.Publish)
+    c.push(.Ble { on: c.m.bluetooth_on })
+    if !c.m.bluetooth_on { c.m.radio = "Bluetooth fallback is off" }
+    c.dirty = true
+}
+
+/// A `connected` or `disconnected` line from the router.
+fn Core.link_changed(mut c: Core, line: [u8]) {
+    if !c.m.ready { return }
+    let j = std.json.Cursor.new(line)
+    let was_connected = c.m.connected
+    let previous = c.m.medium.clone()
+    let was_nearby = c.m.nearby
+    c.m.connected = (j_str(j, "kind") ?? "") == "connected"
+    c.m.medium = j_str(j, "medium") ?? ""
+    if !c.m.connected || previous != c.m.medium {
+        c.images.cancel()
+        let done = c.controls.clear()
+        c.controls_did(move done)
+    }
+    c.m.nearby = c.m.connected && c.m.medium != "mobile" && j_flag(j, "nearby")
+    if c.m.nearby && !was_nearby { c.push(.CallsNearby) }
+    c.reconcile_mobile(false)
+    if was_connected && c.m.connected && previous != c.m.medium { c.m.handoffs += 1 }
+    if !was_connected || !c.m.connected {
+        c.push(.MarkBoard)
+        c.m.reset_phone()
+    }
+    if c.m.connected { c.push(.SendAddress) }
+    if !c.m.nearby { c.resume_wifi() }
+    c.settle_poll()
+    c.dirty = true
+}
+
+/// A validated frame from the phone. `board` is the current pasteboard version.
+fn Core.link_frame(mut c: Core, line: [u8], now_ms: u64, board: i64) {
+    if !c.m.ready { return }
+    let j = std.json.Cursor.new(line)
+    match j_str(j, "kind") ?? "" {
+        "status" => c.phone_status(j)
+        "call" | "media" | "finder" | "controlResult" => {
+            if c.m.connected {
+                let done = c.controls.receive(line)
+                c.controls_did(move done)
+            }
+            return
+        }
+        "image" | "imageTest" => {
+            if !c.m.polls() {
+                c.images.cancel()
+                return
+            }
+            match c.images.receive(line, now_ms, board) {
+                .Progress { id, offset } => if c.m.medium == "bluetooth" {
+                    c.send("{\"kind\":\"ack\",\"imageProgress\":${quoted(id)},\"offset\":$offset}")
+                }
+                .Complete { token, id, probe, bytes } => c.push(.Decode { token, id, probe, bytes })
+                .None => {}
+            }
+            return
+        }
+        "clip" => {
+            c.images.cancel()
+            let .Some(text) = j_str(j, "text") else { return }
+            if !c.m.connected || !c.m.sync_text || !wire.allowed(text) { return }
+            c.push(.PutText { text })
+        }
+        "ack" => c.m.clip_acks += 1
+        "notice" => {
+            if !c.m.connected || !c.m.sync_alerts || !c.m.phone_alerts { return }
+            let .Some(id) = j_str(j, "id") else { return }
+            let .Some(title) = j_str(j, "title") else { return }
+            let .Some(body) = j_str(j, "body") else { return }
+            let shown = if c.m.previews && wire.allowed(body) { prefix(body, 500) } else { "New notification" }
+            c.push(.Notify { id, title: prefix(title, 120), body: shown, call: false })
+        }
+        "remove" => {
+            let .Some(id) = j_str(j, "id") else { return }
+            c.push(.Unnotify { id })
+            c.push(.CountAlerts)
+        }
+        "test" => {
+            c.m.tests += 1
+            if c.m.medium == "bluetooth" { c.m.bluetooth_tests += 1 }
+            if c.m.connected && c.m.medium == "mobile" { c.m.mobile_tests += 1 }
+            if !c.m.probe.is_empty() { c.m.probe = "Phone responded" }
+        }
+        _ => return
+    }
+    c.dirty = true
+}
+
+priv fn Core.phone_status(mut c: Core, j: std.json.Cursor) {
+    c.m.battery = j_int(j, "battery") ?? -1
+    let alerts = j_flag(j, "alerts")
+    let show = j_flag(j, "previews")
+    if !alerts || (!show && (c.m.previews || !c.m.phone_alerts)) { c.clear_alerts() }
+    c.m.phone_alerts = alerts
+    c.m.previews = show
+    c.share_preferences()
+    c.m.phone_auto = j_flag(j, "auto")
+    let enabled = j_flag(j, "clipboard")
+    if !enabled { c.images.cancel() }
+    if enabled != c.m.phone_clipboard { c.push(.MarkBoard) }
+    c.m.phone_clipboard = enabled
+    c.settle_poll()
+}
+
+priv fn Core.share_preferences(mut c: Core) {
+    let done = c.controls.preferences(c.m.sync_alerts && c.m.phone_alerts, c.m.previews)
+    c.controls_did(move done)
+}
+
+priv fn Core.clear_alerts(mut c: Core) {
+    c.push(.ClearAlerts)
+    c.push(.CountAlerts)
+}
+
+// Mobile data
+
+priv fn Core.stop_mobile(mut c: Core) {
+    c.launch = 0
+    if c.worker != 0 {
+        c.worker = 0
+        c.push(.WorkerStop)
+    }
+    c.m.mobile_state = if c.m.mobile_on { "standby" } else { "disabled" }
+}
+
+priv fn Core.configure_mobile(mut c: Core) {
+    if !c.m.ready {
+        c.stop_mobile()
+        return
+    }
+    c.push(.LinkEnable { mobile: true, on: c.m.mobile_on })
+    c.reconcile_mobile(false)
+}
+
+priv fn Core.reconcile_mobile(mut c: Core, retrying: bool) {
+    if c.quitting || !c.m.needs_mobile() {
+        c.stop_mobile()
+        return
+    }
+    if c.worker != 0 || c.launch != 0 { return }
+    c.m.mobile_state = if retrying { "failed" } else { "starting" }
+    // Give local connections a head start before contacting discovery.
+    c.launch = c.id()
+    c.push(.After { ms: if retrying { MOBILE_RETRY } else { MOBILE_LOCAL_HEAD_START }, timer: .Mobile, token: c.launch })
+}
+
+fn Core.worker_said(mut c: Core, id: u64, word: str) {
+    if id == 0 || id != c.worker { return }
+    match word {
+        "looking" | "connecting" | "direct" | "failed" | "offline" => {
+            c.m.mobile_state = word.clone()
+            c.dirty = true
+        }
+        _ => {}
+    }
+}
+
+fn Core.worker_ended(mut c: Core, id: u64) {
+    if id == 0 || id != c.worker { return }
+    c.worker = 0
+    c.push(.WorkerStop)
+    c.reconcile_mobile(true)
+    c.dirty = true
+}
+
+// Timers
+
+fn Core.fire(mut c: Core, timer: Timer, token: u64) {
+    match timer {
+        .Restart => if !c.quitting {
+            c.push(.LinkStart)
+            c.dirty = true
+        }
+        .Mobile => {
+            if token != c.launch { return }
+            c.launch = 0
+            if c.quitting || !c.m.needs_mobile() || c.worker != 0 { return }
+            c.worker = c.id()
+            c.push(.WorkerStart { id: c.worker })
+        }
+        .Fallback => if token == c.fallback { c.resume_wifi() }
+        .Publish => if c.m.ready && !c.m.bonjour { c.push(.Publish) }
+        .Probe => if c.m.probe == "Checking…" {
+            c.m.probe = "No response yet"
+            c.dirty = true
+        }
+        .Delivered => c.push(.CountAlerts)
+        .Controls => {
+            let done = c.controls.fire(token)
+            c.controls_did(move done)
+        }
+    }
+}
+
+priv fn Core.resume_wifi(mut c: Core) {
+    if c.fallback == 0 { return }
+    c.fallback = 0
+    c.m.testing_fallback = false
+    c.push(.LinkEnable { mobile: false, on: true })
+    c.dirty = true
+}
+
+fn Core.test_fallback(mut c: Core) {
+    if !c.m.nearby || c.m.medium != "wifi" || c.fallback != 0 { return }
+    c.fallback = c.id()
+    c.m.testing_fallback = true
+    c.push(.LinkEnable { mobile: false, on: false })
+    c.push(.After { ms: 20_000, timer: .Fallback, token: c.fallback })
+    c.dirty = true
+}
+
+fn Core.test_link(mut c: Core) {
+    if !c.m.connected { return }
+    c.m.probe = "Checking…"
+    c.send("{\"kind\":\"probe\",\"imageTest\":true}")
+    c.push(.After { ms: 5_000, timer: .Probe, token: 0 })
+    c.dirty = true
+}
+
+// Reports from the outside
+
+fn Core.published(mut c: Core, ok: bool) {
+    c.m.bonjour = ok
+    c.m.last_error = if ok { "" } else { "Check Local Network permission" }
+    if !ok {
+        c.push(.Unpublish)
+        c.push(.After { ms: 10_000, timer: .Publish, token: 0 })
+    }
+    c.dirty = true
+}
+
+fn Core.radio(mut c: Core, text: str) {
+    c.m.radio = if c.m.bluetooth_on { text.clone() } else { "Bluetooth fallback is off" }
+    c.dirty = true
+}
+
+fn Core.calls_changed(mut c: Core, in_call: bool) {
+    if c.quitting { return }
+    let done = c.controls.set_hands_free(in_call)
+    c.controls_did(move done)
+    c.dirty = true
+}
+
+fn Core.authorized(mut c: Core, status: i64) {
+    let next = if status == 2 { "authorized" } else if status == 1 { "denied" } else if status == 0 { "pending" } else { "limited" }
+    if next != c.m.authorization {
+        c.m.authorization = next
+        c.dirty = true
+    }
+}
+
+fn Core.delivered(mut c: Core, count: u64) {
+    if count != c.m.delivered {
+        c.m.delivered = count
+        c.dirty = true
+    }
+}
+
+fn Core.notified(mut c: Core, ok: bool, call: bool) {
+    if ok { c.m.accepted += 1 } else { c.m.last_error = if call { "Call notification delivery failed" } else { "Notification delivery failed" } }
+    if !call { c.push(.After { ms: 1_000, timer: .Delivered, token: 0 }) }
+    c.dirty = true
+}
+
+/// The phone's text reached the pasteboard, which is now at `version`.
+fn Core.text_applied(mut c: Core, version: i64) {
+    c.board = version
+    c.m.clips_applied += 1
+    c.send("{\"kind\":\"ack\"}")
+    c.dirty = true
+}
+
+/// A picture was written at `version`, or a test picture was read back when it is `.None`.
+fn Core.image_applied(mut c: Core, id: str, version: Option<i64>) {
+    match version {
+        .Some(v) => {
+            c.board = v
+            c.m.images_applied += 1
+            c.send("{\"kind\":\"ack\",\"image\":${quoted(id)}}")
+        }
+        .None => {
+            c.m.image_tests += 1
+            c.m.probe = "Test image received"
+            c.send("{\"kind\":\"ack\",\"imageTest\":${quoted(id)}}")
+        }
+    }
+    c.dirty = true
+}
+
+/// Whether the pasteboard moved on to `version` and its text should be read.
+fn Core.poll(mut c: Core, now_ms: u64, version: i64) -> bool {
+    c.images.expire(now_ms, version)
+    if !c.m.polls() || c.board == version { return false }
+    c.board = version
+    true
+}
+
+fn Core.copied(mut c: Core, text: str) { c.push(.Send { line: "{\"kind\":\"clip\",\"text\":${quoted(text)}}\n", then: .Clip }) }
+
+fn Core.accepted(mut c: Core, what: Sent) {
+    if what == .Clip {
+        c.m.clips_sent += 1
+        c.dirty = true
+    }
+}
+
+// Clicks
+
+fn Core.click(mut c: Core, id: u64) {
+    if id >= state.CALLS_FIRST {
+        c.push(.CallsAct { id })
+        return
+    }
+    if id >= state.CONTROLS_FIRST {
+        let .Some(choice) = c.controls.resolve(id) else { return }
+        match state.confirmation(choice) {
+            .Some(confirm) => c.push(.Ask { choice, confirm })
+            .None => c.push(.Perform { choice })
+        }
+        return
+    }
+    if id == TOGGLE_BLUETOOTH {
+        c.resume_wifi()
+        c.m.bluetooth_on = !c.m.bluetooth_on
+        c.push(.Pref { key: "UseBluetooth", on: c.m.bluetooth_on })
+        c.push(.Ble { on: c.m.ready && c.m.bluetooth_on })
+        if !c.m.bluetooth_on { c.m.radio = "Bluetooth fallback is off" }
+    } else if id == RESUME_WIFI {
+        c.resume_wifi()
+    } else if id == TEST_FALLBACK {
+        c.test_fallback()
+    } else if id == TOGGLE_MOBILE {
+        c.m.mobile_on = !c.m.mobile_on
+        c.push(.Pref { key: "MobileFallback", on: c.m.mobile_on })
+        c.configure_mobile()
+    } else if id == TOGGLE_TEXT {
+        c.images.cancel()
+        c.push(.MarkBoard)
+        c.m.sync_text = !c.m.sync_text
+        c.push(.Pref { key: "SyncText", on: c.m.sync_text })
+        c.settle_poll()
+    } else if id == TOGGLE_ALERTS {
+        if c.m.sync_alerts { c.clear_alerts() }
+        c.m.sync_alerts = !c.m.sync_alerts
+        c.push(.Pref { key: "SyncAlerts", on: c.m.sync_alerts })
+        c.share_preferences()
+    } else if id == OPEN_SETTINGS {
+        c.push(.OpenSettings)
+    } else if id == TEST_LINK {
+        c.test_link()
+    } else if id == QUIT {
+        c.push(.Quit)
+    }
+    c.dirty = true
+}
+
+/// `status.json`, with sorted keys. Never add text, IDs or addresses.
+fn status_json(m: Model, s: state.Status, h: calls.Status) -> str {
+    let b = std.bytes.Bytes.with_capacity(900)
+    let flags: Vec<(str, str)> = [
+        ("medium", quoted(m.medium)), ("nearby", "${m.nearby}"), ("radio", quoted(m.radio)), ("handoffs", "${m.handoffs}"),
+        ("mobileEnabled", "${m.mobile_on}"), ("mobileState", quoted(m.mobile_state)), ("mobileTests", "${m.mobile_tests}"),
+        ("testingFallback", "${m.testing_fallback}"), ("bluetoothTests", "${m.bluetooth_tests}"),
+        ("ready", "${m.ready}"), ("connected", "${m.connected}"), ("bonjour", "${m.bonjour}"), ("battery", "${m.battery}"),
+        ("alerts", "${m.phone_alerts}"), ("auto", "${m.phone_auto}"), ("clipboard", "${m.phone_clipboard}"), ("previews", "${m.previews}"),
+        ("authorization", quoted(m.authorization)), ("clipsSent", "${m.clips_sent}"), ("clipsApplied", "${m.clips_applied}"),
+        ("clipAcks", "${m.clip_acks}"), ("notificationsAccepted", "${m.accepted}"), ("delivered", "${m.delivered}"),
+        ("imagesApplied", "${m.images_applied}"), ("imageTests", "${m.image_tests}"),
+        ("tests", "${m.tests}"), ("lastError", quoted(m.last_error)), ("syncText", "${m.sync_text}"), ("syncAlerts", "${m.sync_alerts}"),
+        ("mediaEnabled", "${s.media_enabled}"), ("mediaActive", "${s.media_active}"), ("finderEnabled", "${s.finder_enabled}"),
+        ("ringing", "${s.ringing}"), ("callsEnabled", "${s.calls_enabled}"), ("callState", quoted(s.call_state)),
+        ("controlsSent", "${s.controls_sent}"), ("controlsConfirmed", "${s.controls_confirmed}"),
+        ("handsFreeConnected", "${h.connected}"), ("handsFreeConnecting", "${h.connecting}"),
+        ("handsFreeCall", quoted(h.call)), ("handsFreeAudioLink", "${h.audio_link}"),
+    ]
+    flags.sort_by { (a: (str, str), z: (str, str)) -> Ordering => a.0.cmp(z.0) }
+    b.push_byte('{')
+    for i in 0..flags.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_str("\"${flags[i].0}\":${flags[i].1}")
+    }
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}

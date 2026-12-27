@@ -1,0 +1,334 @@
+/// One connection attempt: signalling, ICE and DTLS, then a byte pump to the loopback proxy.
+/// Device authentication happens inside the pumped bytes, over the same pinned TLS as Wi-Fi.
+namespace direct
+
+/// stdin closed, so the parent no longer wants this process.
+@derive(Copy) struct Quit {}
+/// This attempt is over. Nothing about the reason is reported.
+@derive(Copy) struct Failed {}
+
+struct Config { mac: bool, port: u16, stun: str, keys: state.Discovery }
+
+/// `ws` is the live signalling socket, or 0.
+struct Loop { events: i32, sink: i32, ws: i32 = 0, beat_at: u64 = 0 }
+
+/// Everything an attempt must release, on every way out.
+struct Held { ws: i32 = 0, pc: i32 = 0, dc: i32 = 0, sock: i32 = -1 }
+
+const FOREVER: u64 = 0x3FFF_FFFF_FFFF
+const CHUNK: u64 = 8192
+const MESSAGE: u64 = 262_145
+const HIGH_WATER: i32 = 262_144
+const LOW_WATER: i32 = 65_536
+
+priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
+priv fn unix_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+fn say(line: str) needs { Os } fails { Quit } {
+    let out = line.clone()
+    out.push("\n")
+    if Os.write(1, std.bytes.of_str(out)) < 0 { fail Quit {} }
+}
+
+/// Discards parent input. End of file asks the process to stop.
+priv fn drain_stdin() needs { Os } fails { Quit } {
+    let b: [u8; 512] = [0u8; 512]
+    if Os.read(0, mut b) <= 0 { fail Quit {} }
+}
+
+priv fn read_event(l: Loop) -> Option<Event> needs { Os } {
+    let b: [u8; 5] = [0u8; 5]
+    if Os.read(l.events, mut b) != 5 { return .None }
+    let id = b[1].to_u32() | (b[2].to_u32() << 8) | (b[3].to_u32() << 16) | (b[4].to_u32() << 24)
+    .Some(Event { kind: b[0], id: id.to_i32() })
+}
+
+/// The next library event, or `None` at `until`. Keeps the signalling heartbeat going.
+fn next(mut l: Loop, until: u64) -> Option<Event> needs { Os, Rtc } fails { Quit } {
+    while true {
+        let now = now_ms()
+        if now >= until { return .None }
+        if l.ws > 0 && now >= l.beat_at {
+            let _ = send_text(l.ws, "{\"type\":\"HEARTBEAT\"}")
+            l.beat_at = now + 5000
+        }
+        let wake = if l.ws > 0 { std.num.min(until, l.beat_at) } else { until }
+        let fds: [PollFd; 2] = [PollFd { fd: 0, events: POLLIN }, PollFd { fd: l.events, events: POLLIN }]
+        let _ = Os.poll(mut fds, std.num.min(wake - now, 60_000).to_i32())
+        if fds[0].revents != 0 { drain_stdin()? }
+        if fds[1].revents != 0 && read_event(l) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+/// Text with an embedded NUL becomes empty, which every caller refuses.
+fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) ?? c"" }
+
+/// WebSocket text frames are NUL-terminated and flagged by a negative length.
+priv fn send_text(id: i32, text: str) -> bool needs { Rtc } {
+    let b = std.bytes.Bytes.with_capacity(text.len() + 1)
+    b.push_str(text)
+    b.push_byte(0)
+    Rtc.send(id, b.view_of(), -1) >= 0
+}
+
+/// One queued message, or `None`. The slice length excludes a text frame's NUL.
+priv fn take(id: i32, mut buf: Vec<u8>) -> Option<u64> needs { Rtc } {
+    let size = Size { n: buf.len().to_i32() }
+    if Rtc.receive(id, mut buf.items.slice_mut(0, buf.len()), mut size) < 0 { return .None }
+    .Some(if size.n < 0 { (-size.n).to_u64() - 1 } else { size.n.to_u64() })
+}
+
+/// Waits for one signalling message.
+fn read_ws(mut l: Loop, mut buf: Vec<u8>, until: u64) -> str needs { Os, Rtc } fails { Quit, Failed } {
+    while true {
+        if take(l.ws, mut buf) is .Some(n) {
+            return std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+        }
+        match next(mut l, until)? {
+            .None => fail Failed {}
+            .Some(e) => if e.id == l.ws && e.kind == EV_CLOSED { fail Failed {} }
+        }
+    }
+    fail Failed {}
+}
+
+fn random_text(n: u64) -> str needs { Os } {
+    let raw: Vec<u8> = Vec.filled(n, 0u8)
+    Os.random(mut raw.items.slice_mut(0, n))
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let out = ""
+    for b in raw { out.push_byte(alphabet.byte((b & 31).to_u64()) & 127) }
+    out
+}
+
+/// Waits for the server to register this ID.
+fn signaling(c: Config, mut l: Loop, mut h: Held, mut buf: Vec<u8>) needs { Os, Rtc } fails { Quit, Failed } {
+    let until = now_ms() + 15_000
+    let url = "wss://0.peerjs.com/peerjs?id=${c.keys.id()}&key=peerjs&token=${random_text(26)}&version=1.5.5"
+    let id = provide { std.mem.Arena } {
+        Rtc.ws_create(c_text(url))
+    }
+    if id < 0 { fail Failed {} }
+    h.ws = id
+    listen(id, l.sink)
+    // The socket may have opened before the callbacks were set.
+    while !Rtc.is_open(id) {
+        match next(mut l, until)? {
+            .None => fail Failed {}
+            .Some(e) => if e.id == id && e.kind == EV_CLOSED { fail Failed {} }
+        }
+    }
+    l.ws = id
+    l.beat_at = now_ms() + 5000
+    let opening = std.json.Cursor.new(read_ws(mut l, mut buf, until)?)
+    let kind = try { opening.field("type")?.as_str()? } catch { std.json.Bad { .. } => "" }
+    if kind != "OPEN" { fail Failed {} }
+}
+
+priv fn listen(id: i32, sink: i32) needs { Rtc } {
+    Rtc.user(id, sink.to_u64())
+    let _ = Rtc.on_open(id, Rtc.cb_open())
+    let _ = Rtc.on_closed(id, Rtc.cb_closed())
+    let _ = Rtc.on_available(id, Rtc.cb_available())
+}
+
+/// Waits for a signed packet of the wanted kind.
+fn packet(c: Config, mut l: Loop, mut buf: Vec<u8>, want: state.SdpKind, id: str, until: u64) -> (str, str)
+    needs { Os, Rtc, std.sys.Clock } fails { Quit, Failed } {
+    while true {
+        let text = read_ws(mut l, mut buf, until)?
+        match c.keys.decode(text, want, id, unix_s()) {
+            .Ignore => {}
+            .Closed => fail Failed {}
+            .Accept { id: got, sdp } => return (got, sdp)
+        }
+    }
+    fail Failed {}
+}
+
+/// The remote side is filtered here as well as inside ICE, so names never reach the resolver.
+priv fn set_remote(pc: i32, sdp: str, kind: std.ffi.CStr) needs { Rtc } fails { Failed } {
+    let ok = provide { std.mem.Arena } {
+        Rtc.set_remote(pc, c_text(state.public_sdp(sdp)), kind) >= 0
+    }
+    if !ok { fail Failed {} }
+}
+
+priv fn local_sdp(pc: i32) -> str needs { Rtc } fails { Failed } {
+    let b: Vec<u8> = Vec.filled(65_536, 0u8)
+    let n = Rtc.local(pc, mut b.items.slice_mut(0, 65_536), 65_536)
+    if n <= 1 { fail Failed {} }
+    std.text.from_utf8_slice(b.view_of()[0..n.to_u64() - 1]) ?? ""
+}
+
+/// A selected pair with a relay on either side is refused.
+fn is_direct(pc: i32) -> bool needs { Rtc } {
+    let a: [u8; 512] = [0u8; 512]
+    let b: [u8; 512] = [0u8; 512]
+    if Rtc.pair(pc, mut a, 512, mut b, 512) < 0 { return false }
+    no_relay(a) && no_relay(b)
+}
+
+priv fn no_relay(raw: [u8]) -> bool {
+    let end: u64 = 0
+    while end < raw.len() && raw[end] != 0 { end += 1 }
+    let text = std.text.from_utf8_slice(raw[0..end]) ?? ""
+    text.contains(" typ ") && !text.contains(" typ relay")
+}
+
+fn connect(c: Config, mut l: Loop, mut h: Held) needs { Os, Rtc, std.sys.Clock } fails { Quit, Failed } {
+    let buf: Vec<u8> = Vec.filled(65_537, 0u8)
+    signaling(c, mut l, mut h, mut buf)?
+    say("looking")?
+    let request = ""
+    let offer = ""
+    if c.mac {
+        let (id, sdp) = packet(c, mut l, mut buf, .Offer, "", FOREVER)?
+        request = id
+        offer = sdp
+    } else {
+        request = "dc_${random_text(26)}"
+    }
+    say("connecting")?
+    let until = now_ms() + 35_000
+    h.pc = provide { std.mem.Arena } {
+        Rtc.pc_create(c_text(c.stun))
+    }
+    if h.pc < 0 { fail Failed {} }
+    Rtc.user(h.pc, l.sink.to_u64())
+    let _ = Rtc.on_state(h.pc, Rtc.cb_state())
+    let _ = Rtc.on_gathering(h.pc, Rtc.cb_gathering())
+    let _ = Rtc.on_channel(h.pc, Rtc.cb_channel())
+    if c.mac {
+        set_remote(h.pc, offer, c"offer")?
+    } else {
+        h.dc = Rtc.dc_create(h.pc, c"galaxylink")
+        if h.dc < 0 { fail Failed {} }
+        listen(h.dc, l.sink)
+    }
+    if Rtc.set_local(h.pc, if c.mac { c"answer" } else { c"offer" }) < 0 { fail Failed {} }
+
+    // STUN gets three seconds. After that, offer the addresses already known.
+    let gather = now_ms() + 3000
+    while true {
+        match next(mut l, gather)? {
+            .None => break
+            .Some(e) => {
+                if e.id == h.pc && e.kind == EV_GATHERED { break }
+                if e.id == h.pc && e.kind == EV_CLOSED { fail Failed {} }
+            }
+        }
+    }
+    let mine = c.keys.encode(if c.mac { .Answer } else { .Offer }, request, local_sdp(h.pc)?, unix_s())
+    if !send_text(h.ws, mine) { fail Failed {} }
+    if !c.mac {
+        let (_, sdp) = packet(c, mut l, mut buf, .Answer, request, until)?
+        set_remote(h.pc, sdp, c"answer")?
+    }
+    while h.dc == 0 || !Rtc.is_open(h.dc) {
+        match next(mut l, until)? {
+            .None => fail Failed {}
+            .Some(e) => {
+                if e.kind == EV_CHANNEL && h.dc == 0 {
+                    h.dc = e.id
+                    listen(h.dc, l.sink)
+                }
+                if e.kind == EV_CLOSED && (e.id == h.pc || e.id == h.dc) { fail Failed {} }
+            }
+        }
+    }
+    l.ws = 0
+    let _ = Rtc.ws_delete(h.ws)
+    h.ws = 0
+    if !is_direct(h.pc) { fail Failed {} }
+    h.sock = loopback(c.port)?
+    say("direct")?
+}
+
+priv fn loopback(port: u16) -> i32 needs { Os } fails { Failed } {
+    let darwin = std.os.target_os() == 1
+    let fd = Os.socket(2, 1, 0)
+    if fd < 0 { fail Failed {} }
+    // struct sockaddr_in: Darwin has a length byte before an 8-bit family.
+    let addr: [u8; 16] = [0u8; 16]
+    if darwin { addr[0] = 16; addr[1] = 2 } else { addr[0] = 2 }
+    addr[2] = (port >> 8).to_u8()
+    addr[3] = (port & 255).to_u8()
+    addr[4] = 127
+    addr[7] = 1
+    if Os.connect(fd, addr, 16) != 0 {
+        let _ = Os.close(fd)
+        fail Failed {}
+    }
+    let _ = Os.setsockopt(fd, 6, 1, [1i32], 4)
+    fd
+}
+
+/// Copies both ways until either side ends. A slow reader pauses its own direction only.
+fn pump(l: Loop, h: Held) needs { Os, Rtc } fails { Quit } {
+    let dontwait: i32 = if std.os.target_os() == 1 { 0x80 } else { 0x40 }
+    let out: Vec<u8> = Vec.filled(CHUNK, 0u8)
+    let inbound: Vec<u8> = Vec.filled(MESSAGE, 0u8)
+    let from: u64 = 0
+    let end: u64 = 0
+    let _ = Rtc.low_mark(h.dc, LOW_WATER)
+    let _ = Rtc.on_low(h.dc, Rtc.cb_low())
+    while true {
+        // Deliver everything already received before sleeping.
+        let blocked = false
+        while !blocked {
+            if from == end {
+                match take(h.dc, mut inbound) {
+                    .None => break
+                    .Some(n) => { from = 0; end = n }
+                }
+                continue
+            }
+            match (try Os.send(h.sock, inbound.view_of()[from..end], dontwait)) {
+                .Ok(n) => from += n.to_u64()
+                .Err(e) => if would_block(e) { blocked = true } else { return }
+            }
+        }
+        let room = Rtc.buffered(h.dc) < HIGH_WATER
+        let want: i16 = (if room { POLLIN } else { 0 }) | (if blocked { POLLOUT } else { 0 })
+        // A socket nobody wants anything from is left out, or a hangup would spin the loop.
+        let fds: [PollFd; 3] = [
+            PollFd { fd: 0, events: POLLIN }, PollFd { fd: l.events, events: POLLIN },
+            PollFd { fd: if want == 0 { -1 } else { h.sock }, events: want },
+        ]
+        let _ = Os.poll(mut fds, -1)
+        if fds[0].revents != 0 { drain_stdin()? }
+        if fds[1].revents != 0 && read_event(l) is .Some(e) {
+            if e.kind == EV_CLOSED && (e.id == h.dc || e.id == h.pc) { return }
+        }
+        if room && (fds[2].revents & (POLLOUT ^ -1)) != 0 {
+            match (try Os.recv(h.sock, mut out.items.slice_mut(0, CHUNK), dontwait)) {
+                .Ok(n) => if n <= 0 || Rtc.send(h.dc, out.view_of()[0..n.to_u64()], n.to_i32()) < 0 { return }
+                .Err(e) => if !would_block(e) { return }
+            }
+        }
+    }
+}
+
+priv fn would_block(e: std.os.Errno) -> bool { e.code == std.os.EAGAIN || e.code == std.os.EINTR }
+
+/// Runs one attempt. True when a direct connection was made and later ended.
+fn attempt(c: Config, mut l: Loop) -> bool needs { Os, Rtc, std.sys.Clock } fails { Quit } {
+    let h = Held {}
+    let r = try {
+        connect(c, mut l, mut h)?
+        pump(l, h)?
+        0u8
+    } catch {
+        Failed {} => 1u8
+        Quit {} => 2u8
+    }
+    l.ws = 0
+    if h.sock >= 0 { let _ = Os.close(h.sock) }
+    if h.dc > 0 { let _ = Rtc.dc_delete(h.dc) }
+    if h.pc > 0 { let _ = Rtc.pc_delete(h.pc) }
+    if h.ws > 0 { let _ = Rtc.ws_delete(h.ws) }
+    if r == 2 { fail Quit {} }
+    r == 0
+}

@@ -1,1 +1,11 @@
-Package { name: "phone" }
+/// `phone`: the Android app's decisions as a JNI library. Java keeps the manifest components,
+/// framework callbacks, Keystore and TLS.
+Package {
+    name: "phone"
+    caps: []
+    deps: [Dep { name: "wire" }]
+    ffi: Ffi {
+        symbols: ["JNI_OnLoad", "Java_local_galaxylink_Core_*", "gl_jni_*"]
+        common: Link { c_sources: ["jni.c"] }
+    }
+}

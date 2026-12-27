@@ -1,0 +1,315 @@
+/// No test opens a Bluetooth connection, asks for the microphone or touches the app's preferences.
+namespace calls
+
+@export("gl_app_calls")
+pub fn test_app_hook() needs { ns.Rt } { ns.Rt.cell_set(14, ns.Rt.cell_get(14) + 1) }
+
+priv extern service Probe {
+    @objc("initWithSuiteName:") fn init_suite(o: ns.Obj, n: ns.Obj) -> Option<ns.Obj>
+    @objc("removePersistentDomainForName:") fn wipe(d: ns.Obj, n: ns.Obj)
+    @objc("handsFree:connected:") fn deliver_connected(d: ns.Obj, hf: ns.Obj, v: ns.Obj)
+    @objc_class("NSNumber") fn number_cls() -> ns.Cls
+    @objc("numberWithInt:") fn number(c: ns.Cls, v: i32) -> ns.Obj
+    @c_symbol("IOBluetoothHandsFreeIndicatorCall") fn call_name() -> std.ffi.Ptr<ns.Obj>
+    @c_symbol("IOBluetoothHandsFreeIndicatorCallSetup") fn setup_name() -> std.ffi.Ptr<ns.Obj>
+    @c_symbol("IOBluetoothHandsFreeIndicatorCallHeld") fn held_name() -> std.ffi.Ptr<ns.Obj>
+}
+
+priv fn hooks() -> u64 needs { ns.Rt } { ns.Rt.cell_get(14) }
+
+/// Throwaway preferences. Tests run in parallel, so each one uses its own name.
+priv fn suite(name: str) -> ns.Obj needs { ns.Rt, Hf, Probe } {
+    let d = Probe.init_suite(Hf.alloc(Hf.defaults_cls()), ns.text(name)) ?? ns.text("")
+    Probe.wipe(d, ns.text(name))
+    d
+}
+
+priv fn titles(rows: Vec<state.Row>) -> str {
+    let out: Vec<str> = []
+    for r in rows { out.push(if r.kind == .Separator { "-" } else { r.title.clone() }) }
+    std.text.join(out, "|")
+}
+
+priv fn click(items: Vec<state.Row>, title: str) -> u64 {
+    for r in items { if r.title == title { return r.action } }
+    0
+}
+
+test "the saved phone digest and pairing address match v1.6" {
+    // The digest comes from the Swift expression in HandsFree.swift.
+    assert address_key("a1-b2-c3-d4-e5-f6") == "wCe85RzB3Wqkuqyn+ZmF7xsj8mpgs+UQeyhvQn2WnCc="
+    assert format_address("a1-b2-c3-d4-e5-f6") == "A1:B2:C3:D4:E5:F6"
+    assert format_address("") == ""
+}
+
+test "choices survive packing" {
+    let all: Vec<state.CallAction> = [.AnswerMac, .Answer, .Decline, .End, .Mac, .Phone]
+    for a in all {
+        let c = state.CallChoice { action: a, revision: 123_456 }
+        assert unpack(pack(c)) == c
+        assert unpack((pack(c) * 2 + 1) / 2) == c
+    }
+}
+
+test "picker rows name their list and never collide with other actions" {
+    let labels: Vec<str> = [phone_label("Galaxy", "a1-b2-c3-d4-e5-f6"), phone_label("X", "é1")]
+    let rows = picker_items(labels, 3)
+    assert titles(rows) == "Galaxy · e5-f6|X · é1|Reconnects at launch and when nearby"
+    assert rows[0].action == 3000 && rows[1].action == 3001
+    assert titles(picker_items([], 1)) == "Pair your Galaxy in Bluetooth Settings"
+}
+
+test "every IOBluetooth selector exists" {
+    provide { ns.Rt, Hf } {
+        ns.pooled() {
+            let names: Vec<str> = [
+                "initWithDevice:delegate:", "setDelegate:", "supportedFeatures", "setSupportedFeatures:", "device",
+                "connect", "disconnect", "isConnected", "isSCOConnected", "indicator:", "acceptCall",
+                "acceptCallOnPhone", "endCall", "transferAudioToComputer", "transferAudioToPhone",
+            ]
+            for n in names { assert Hf.instances_respond(Hf.hands_free(), ns.sel(n)) }
+            let phone: Vec<str> = ["addressString", "isPaired", "deviceClassMajor", "isHandsFreeAudioGateway", "name"]
+            for n in phone { assert Hf.instances_respond(Hf.device_cls(), ns.sel(n)) }
+            assert Hf.instances_respond(Hf.host_cls(), ns.sel("addressAsString"))
+        }
+    }
+}
+
+test "indicator names match the framework constants" {
+    provide { std.Unsafe, ns.Rt, Probe } {
+        assert ns.str_of(Probe.call_name().read()) == "call"
+        assert ns.str_of(Probe.setup_name().read()) == "callsetup"
+        assert ns.str_of(Probe.held_name().read()) == "callheld"
+    }
+}
+
+test "the whole menu and call flow without a device" {
+    provide { ns.Rt, Hf, Probe } {
+        ns.pooled() {
+            let d = suite("local.galaxylink.calls-tests.menu")
+            defer Probe.wipe(d, ns.text("local.galaxylink.calls-tests.menu"))
+
+            // Nothing works before `start`, and nothing traps.
+            assert call_state() == "idle" && !connected()
+            act(DISCONNECT)
+
+            begin(d)
+            let mine: Option<ns.Obj> = read(.None) { a => .Some(a.delegate) }
+            let .Some(delegate) = mine else {
+                assert false
+                return
+            }
+            let wanted: Vec<str> = [
+                "handsFree:connected:", "handsFree:disconnected:", "handsFree:isCallActive:",
+                "handsFree:callSetupMode:", "handsFree:callHoldState:", "handsFree:scoConnectionOpened:",
+                "handsFree:scoConnectionClosed:",
+            ]
+            for n in wanted { assert Hf.responds(delegate, ns.sel(n)) }
+
+            let empty = row()
+            assert empty.title == "Bluetooth Calls" && empty.symbol == "phone" && empty.kind == .Submenu
+            assert titles(empty.children) == "Choose Paired Phone|-|Bluetooth Settings…"
+            assert empty.children[0].action == PICKER
+
+            Hf.set_text(d, ns.text("not a real phone"), ns.text(SELECTION))
+            Hf.set_flag(d, true, ns.text(AUTO_CONNECT))
+            assert titles(row().children) == "Reconnect to Saved Phone|Choose Paired Phone|-|Forget Phone for Calls|Bluetooth Settings…"
+
+            // Forget clears both preferences and tells the app.
+            let before = hooks()
+            act(FORGET)
+            assert hooks() == before + 1
+            assert selected() is .None && !Hf.get_flag(d, ns.text(AUTO_CONNECT))
+
+            // Draw an incoming call without a device. Sending must stop before any selector.
+            edit(()) { mut a =>
+                a.connected = true
+                let _ = a.call.observe(state.Indicators { setup: 1 })
+            }
+            assert call_state() == "ringing" && row().title == "Incoming Call"
+            assert !status().connecting && status().connected && status().call == "ringing"
+            let rows = edit(move Vec.new<state.Row>()) { mut a => a.call.action_rows() }
+            assert titles(rows) == "Answer on Mac|Answer on Phone|Decline Call…"
+            let answer = click(rows, "Answer on Phone")
+            act(answer)
+            let sent = read(true) { a => a.call.pending().is_some() }
+            assert !sent
+
+            // A stale click, a stale timer and a late microphone answer do nothing.
+            let old: Option<state.CallChoice> = read(.None) { a => a.call.resolve(answer) }
+            stop()
+            assert !connected() && call_state() == "idle"
+            let quiet = hooks()
+            act(answer)
+            act(click(rows, "Decline Call…"))
+            if old is .Some(c) { access_answered(pack(c) * 2) } else { assert false }
+            action_timed_out(0)
+            connect_timed_out(1)
+            assert hooks() == quiet
+
+            // An event from an object that is not the current device is dropped and released.
+            let stranger = ns.text("a stand-in for a device released long ago")
+            let e = Event { hf: ns.Rt.retain(stranger), what: .Connected, value: .Some(0) }
+            deliver(std.hot.box_new_shared<Event>(e))
+            Probe.deliver_connected(delegate, stranger, Probe.number(Probe.number_cls(), 0))
+            assert !connected() && hooks() == quiet
+        }
+    }
+}
+
+// A stand-in for IOBluetoothHandsFreeDevice. Cells 10 to 13 hold its indicators and a log of the
+// commands it received, one hexadecimal digit each.
+priv const LOG: u32 = 13
+priv fn heard(op: u64) needs { ns.Rt } { ns.Rt.cell_set(LOG, ns.Rt.cell_get(LOG) * 16 + op) }
+priv fn take_log() -> u64 needs { ns.Rt } {
+    let l = ns.Rt.cell_get(LOG)
+    ns.Rt.cell_set(LOG, 0)
+    l
+}
+@c_fn("gl_calls_test_yes") pub fn fake_yes(o: ns.Obj, c: ns.Sel) -> bool { true }
+@c_fn("gl_calls_test_sco") pub fn fake_sco(o: ns.Obj, c: ns.Sel) -> bool { provide { ns.Rt } { ns.Rt.cell_get(12) == 1 } }
+@c_fn("gl_calls_test_indicator")
+pub fn fake_indicator(o: ns.Obj, c: ns.Sel, name: ns.Obj) -> i32 {
+    provide { ns.Rt } {
+        let n = ns.str_of(name)
+        if n == "call" { ns.Rt.cell_get(10).to_i32() } else if n == "callsetup" { ns.Rt.cell_get(11).to_i32() } else { 0 }
+    }
+}
+@c_fn("gl_calls_test_accept") pub fn fake_accept(o: ns.Obj, c: ns.Sel) { provide { ns.Rt } { heard(1) } }
+@c_fn("gl_calls_test_phone") pub fn fake_phone(o: ns.Obj, c: ns.Sel) { provide { ns.Rt } { heard(2) } }
+@c_fn("gl_calls_test_to_mac") pub fn fake_to_mac(o: ns.Obj, c: ns.Sel) { provide { ns.Rt } { heard(3) } }
+@c_fn("gl_calls_test_to_phone") pub fn fake_to_phone(o: ns.Obj, c: ns.Sel) { provide { ns.Rt } { heard(4) } }
+@c_fn("gl_calls_test_disconnect") pub fn fake_disconnect(o: ns.Obj, c: ns.Sel) { provide { ns.Rt } { heard(5) } }
+@c_fn("gl_calls_test_set") pub fn fake_set(o: ns.Obj, c: ns.Sel, d: Option<ns.Obj>) { provide { ns.Rt } { heard(6) } }
+
+priv extern service Fake {
+    fn void(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn flag(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> bool>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn number(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> i32>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn set(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_calls_test_yes") fn yes() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> bool>
+    @c_symbol("gl_calls_test_sco") fn sco() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> bool>
+    @c_symbol("gl_calls_test_indicator") fn indicator() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> i32>
+    @c_symbol("gl_calls_test_accept") fn accept() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_calls_test_phone") fn phone() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_calls_test_to_mac") fn to_mac() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_calls_test_to_phone") fn to_phone() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_calls_test_disconnect") fn disconnect() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_calls_test_set") fn setter() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+}
+
+priv fn fake_device() -> Option<ns.Obj> needs { ns.Rt, Fake } {
+    let .Some(c) = ns.begin("GLFakeHandsFree") else { return .None }
+    let _ = Fake.flag(c, ns.sel("isConnected"), Fake.yes(), c"B@:")
+    let _ = Fake.flag(c, ns.sel("isSCOConnected"), Fake.sco(), c"B@:")
+    let _ = Fake.number(c, ns.sel("indicator:"), Fake.indicator(), c"i@:@")
+    let _ = Fake.void(c, ns.sel("acceptCall"), Fake.accept(), c"v@:")
+    let _ = Fake.void(c, ns.sel("acceptCallOnPhone"), Fake.phone(), c"v@:")
+    let _ = Fake.void(c, ns.sel("transferAudioToComputer"), Fake.to_mac(), c"v@:")
+    let _ = Fake.void(c, ns.sel("transferAudioToPhone"), Fake.to_phone(), c"v@:")
+    let _ = Fake.void(c, ns.sel("disconnect"), Fake.disconnect(), c"v@:")
+    let _ = Fake.set(c, ns.sel("setDelegate:"), Fake.setter(), c"v@:@")
+    .Some(ns.finish(c))
+}
+
+priv fn event(hf: ns.Obj, what: What, value: i32) needs { ns.Rt, Hf } {
+    deliver(std.hot.box_new_shared<Event>(Event { hf: ns.Rt.retain(hf), what, value: .Some(value) }))
+}
+
+/// The choice the menu would send for `title`.
+priv fn pick(title: str) -> state.CallChoice needs { ns.Rt } {
+    let id = click(edit(move Vec.new<state.Row>()) { mut a => a.call.action_rows() }, title)
+    let c: Option<state.CallChoice> = read(.None) { a => a.call.resolve(id) }
+    c ?? state.CallChoice { action: .End, revision: 0 }
+}
+
+test "a call from ring to hang-up on a stand-in device" {
+    provide { ns.Rt, Hf, Probe, Fake } {
+        ns.pooled() {
+            let d = suite("local.galaxylink.calls-tests.flow")
+            defer Probe.wipe(d, ns.text("local.galaxylink.calls-tests.flow"))
+            let .Some(delegate) = make_delegate() else {
+                assert false
+                return
+            }
+            let .Some(hf) = fake_device() else {
+                assert false
+                return
+            }
+            let a = Agent { prefs: d, delegate, device: .Some(ns.Rt.retain(hf)), call: state.HandsFreeCall.new() }
+            ns.Rt.cell_set(ns.CELL_CALLS, std.hot.box_new<Agent>(move a))
+            assert status().connecting
+
+            // Connecting always hands audio to the phone first.
+            event(hf, .Connected, 0)
+            assert connected() && take_log() == 0x4
+
+            // Ring, then answer on the Mac: accept, then move the audio.
+            ns.Rt.cell_set(11, 1)
+            event(hf, .Setup, 1)
+            assert call_state() == "ringing"
+            let answer = pick("Answer on Mac")
+            access_answered(pack(answer) * 2 + 1)
+            assert take_log() == 0x13
+            access_answered(pack(answer) * 2 + 1)
+            assert take_log() == 0
+
+            // The call becomes active and the audio link opens.
+            ns.Rt.cell_set(10, 1)
+            event(hf, .Active, 1)
+            ns.Rt.cell_set(11, 0)
+            event(hf, .Setup, 0)
+            ns.Rt.cell_set(12, 1)
+            event(hf, .Audio, 0)
+            assert call_state() == "active" && status().audio_link && take_log() == 0
+            assert titles(edit(move Vec.new<state.Row>()) { mut x => x.call.action_rows() }) == "Return Audio to Phone|End Call…"
+
+            // Hanging up returns future audio to the phone.
+            ns.Rt.cell_set(12, 0)
+            ns.Rt.cell_set(10, 0)
+            event(hf, .Active, 0)
+            assert call_state() == "idle" && take_log() == 0x4
+            event(hf, .Audio, 0)
+            assert !status().audio_link && take_log() == 0
+
+            // An answer nobody confirms expires, and audio goes back.
+            ns.Rt.cell_set(11, 1)
+            event(hf, .Setup, 1)
+            access_answered(pack(pick("Answer on Mac")) * 2 + 1)
+            assert take_log() == 0x13
+            let timer = read(0) { x => x.timer }
+            action_timed_out(pack(state.CallChoice { action: .AnswerMac, revision: timer }))
+            assert take_log() == 0x4 && read("") { x => x.message.clone() } == "No confirmation. Check the phone."
+
+            // Denied microphone access never reaches the phone.
+            access_answered(pack(pick("Answer on Mac")) * 2)
+            assert take_log() == 0
+            assert read("") { x => x.message.clone() } == "Allow microphone access in Privacy & Security."
+
+            // Losing the connection clears the delegate and disconnects.
+            event(hf, .Disconnected, 0)
+            assert !connected() && take_log() == 0x65
+            event(hf, .Connected, 0)
+            assert !connected() && take_log() == 0
+        }
+    }
+}
+
+test "a refused connection reports why" {
+    provide { ns.Rt, Hf, Probe } {
+        ns.pooled() {
+            let d = suite("local.galaxylink.calls-tests.refused")
+            defer Probe.wipe(d, ns.text("local.galaxylink.calls-tests.refused"))
+            let a = Agent { prefs: d, delegate: d, call: state.HandsFreeCall.new() }
+            ns.Rt.cell_set(ns.CELL_CALLS, std.hot.box_new<Agent>(move a))
+            Hf.set_flag(d, true, ns.text(AUTO_CONNECT))
+            Hf.set_text(d, ns.text("saved"), ns.text(SELECTION))
+            reset("Couldn’t connect. Allow calls in Bluetooth settings.")
+            assert titles(row().children).contains("|Couldn’t connect. Allow calls in Bluetooth settings.|-|")
+            // Only Disconnect turns off automatic reconnection.
+            assert Hf.get_flag(d, ns.text(AUTO_CONNECT))
+            act(DISCONNECT)
+            assert !Hf.get_flag(d, ns.text(AUTO_CONNECT)) && selected() is .Some
+        }
+    }
+}

@@ -1,0 +1,50 @@
+/// Run with `blood bench wire`. The Go and Swift counterparts use the same inputs.
+namespace wire
+
+priv fn repeated(s: str, n: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() * n)
+    for _ in 0..n { out.push_str(s) }
+    out.to_str() ?? ""
+}
+
+priv const PANGRAM: str = "The quick brown fox jumps over a lazy dog, twice.\n"
+
+priv fn run_frame(mut b: std.perf.Bencher, line: str, from_phone: bool) -> u64 {
+    let n: u64 = 0
+    let bytes: [u8] = line
+    while b.step() {
+        if frame(bytes[0..bytes.len().black_box()], from_phone) is .Some(f) { n = n.wrapping_add(f.data.len()) }
+    }
+    n
+}
+
+priv fn run_filter(mut b: std.perf.Bencher, text: str) -> u64 {
+    let n: u64 = 0
+    while b.step() { if allowed(text[0..text.len().black_box()]) { n = n.wrapping_add(1) } }
+    n
+}
+
+pub fn bench_frame_control(mut b: std.perf.Bencher) -> u64 {
+    run_frame(mut b, r#"{"action":"mediaPlay","at":1797624828812,"id":"C5900019-1DBF-40A3-B862-8BB288A1C1DC","kind":"control","target":"7c6c3f8e-1f64-48fc-b72e-9c5c5825a771"}"#, false)
+}
+
+/// Unsorted keys, so the line has to be rebuilt.
+pub fn bench_frame_control_rebuilt(mut b: std.perf.Bencher) -> u64 {
+    run_frame(mut b, r#"{"kind":"control","id":"C5900019-1DBF-40A3-B862-8BB288A1C1DC","action":"mediaPlay","target":"7c6c3f8e-1f64-48fc-b72e-9c5c5825a771","at":1797624828812}"#, false)
+}
+
+pub fn bench_frame_clip_16k(mut b: std.perf.Bencher) -> u64 {
+    let text = repeated(PANGRAM.replace("\n", "\\n"), 320)
+    run_frame(mut b, "{\"kind\":\"clip\",\"text\":\"$text\"}", true)
+}
+
+pub fn bench_frame_image_44k(mut b: std.perf.Bencher) -> u64 {
+    let data = repeated("aB3+", 10923)
+    run_frame(mut b, "{\"kind\":\"image\",\"id\":\"7c6c3f8e-1f64-48fc-b72e-9c5c5825a771\",\"offset\":32768,\"size\":1048576,\"data\":\"$data\"}", true)
+}
+
+pub fn bench_filter_short(mut b: std.perf.Bencher) -> u64 { run_filter(mut b, "Meet at the usual place, 7pm?") }
+
+pub fn bench_filter_16k(mut b: std.perf.Bencher) -> u64 { run_filter(mut b, repeated(PANGRAM, 320)) }
+
+pub fn bench_filter_16k_wide(mut b: std.perf.Bencher) -> u64 { run_filter(mut b, repeated("Größe über 東京 naïve café, déjà vu 🌎. ", 320)) }

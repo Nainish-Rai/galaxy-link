@@ -1,0 +1,266 @@
+/// Ported from transport/main_test.go, tests/filter.sh and tests/route.sh, plus edge cases.
+namespace wire
+
+struct Case { line: str, phone: bool, want: str }
+
+priv fn kind_of(line: [u8], phone: bool) -> str {
+    match frame(line, phone) { .Some(f) => f.kind.clone(), .None => "" }
+}
+
+priv fn normal(line: str, phone: bool) -> str {
+    match frame(line, phone) { .Some(f) => f.data.to_str() ?? "?", .None => "" }
+}
+
+priv fn repeat(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+const FRAMES: [Case; 29] = [
+    Case { line: r#"{"kind":"connected"}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"route","active":true}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"route","active":true}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"wifi","enabled":false}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"wifi","enabled":false}"#, phone: false, want: "wifi" },
+    Case { line: r#"{"kind":"wifi","enabled":"false"}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"wifi"}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"mobile","enabled":true}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"mobile","enabled":false}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"mobile","enabled":true}"#, phone: false, want: "mobile" },
+    Case { line: r#"{"kind":"mobile","enabled":false}"#, phone: false, want: "mobile" },
+    Case { line: r#"{"kind":"mobile","enabled":null}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"mobile","enabled":1}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"mobile","enabled":"true"}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"mobile"}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"connected","medium":"mobile","nearby":true}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"disconnected"}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"ready"}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"notice","k\u0069nd":"ready"}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"ready","kind":"clip"}"#, phone: true, want: "clip" },
+    Case { line: r#"{"kind":"notice"}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"image"}"#, phone: true, want: "image" },
+    Case { line: r#"{"kind":"imageTest"}"#, phone: true, want: "imageTest" },
+    Case { line: r#"{"kind":"image"}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"imageTest"}"#, phone: false, want: "" },
+    Case { line: r#"{"kind":"probe"}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"probe"}"#, phone: false, want: "probe" },
+    Case { line: r#"{"kind":"clip"}{"kind":"connected"}"#, phone: true, want: "" },
+    Case { line: r#"{"kind":"clip","text":"🚀\n<hi>"}"#, phone: true, want: "clip" },
+]
+
+test "frames" {
+    for c in FRAMES {
+        std.test.assert_eq(c.line, kind_of(c.line, c.phone), c.want)
+        if c.want != "" {
+            let out = normal(c.line, c.phone)
+            assert out.split("\"kind\"").len() == 2 && out.ends_with("\n")
+        }
+    }
+    let long = repeat("a", MAX_LINE)
+    assert kind_of("{\"kind\":\"image\",\"data\":\"$long\"}", true) == ""
+    assert kind_of("{\"kind\":\"clip\",\"text\":\"$long\"}", false) == ""
+}
+
+const CONTROL: str = r#"{"action":"mediaPlay","at":1797624828812,"id":"C5900019-1DBF-40A3-B862-8BB288A1C1DC","kind":"control","target":"7c6c3f8e-1f64-48fc-b72e-9c5c5825a771"}"#
+
+const BROKEN: [(str, str); 23] = [
+    (r#""action":"mediaPlay","#, r#""#),
+    (r#""mediaPlay""#, r#""MediaPlay""#),
+    (r#""mediaPlay""#, r#""call""#),
+    (r#""mediaPlay""#, r#""launch""#),
+    (r#""mediaPlay""#, r#"["ring"]"#),
+    (r#""mediaPlay""#, r#""ring","act\u0069on":"answer""#),
+    (r#""action""#, r#""Action""#),
+    (r#""at""#, r#""other":true,"at""#),
+    (r#""id""#, r#""Id""#),
+    (r#""id""#, r#""invalid""#),
+    (r#""target""#, r#""session""#),
+    (r#"C5900019-"#, r#"C5900019"#),
+    (r#"7c6c3f8e-"#, r#"zzzzzzzz-"#),
+    (r#"9c5c5825a771"#, r#"9c5c5825a7710"#),
+    (r#""7c6c3f8e-1f64-48fc-b72e-9c5c5825a771""#, r#"null"#),
+    (r#""7c6c3f8e-1f64-48fc-b72e-9c5c5825a771""#, r#""""#),
+    (r#""at":1797624828812,"#, r#""#),
+    (r#"1797624828812"#, r#"0"#),
+    (r#"1797624828812"#, r#"-1"#),
+    (r#"1797624828812"#, r#""1797624828812""#),
+    (r#"1797624828812"#, r#"12.5"#),
+    (r#"1797624828812"#, r#"null"#),
+    (r#"1797624828812"#, r#"9223372036854775808"#),
+]
+
+test "control frames" {
+    for action in ACTIONS {
+        let packet = CONTROL.replace("mediaPlay", action)
+        assert normal(packet, false) == "$packet\n"
+        assert valid_control(packet)
+        assert kind_of(packet, true) == ""
+    }
+    for name in ["media", "finder", "call", "controlResult"] {
+        let packet = "{\"kind\":\"$name\"}"
+        assert normal(packet, true) == "$packet\n"
+        assert kind_of(packet, false) == ""
+    }
+    for (from, to) in BROKEN {
+        assert CONTROL.contains(from)
+        let packet = CONTROL.replace(from, to)
+        std.test.assert_eq(packet, kind_of(packet, false), "")
+        assert !valid_control(packet)
+    }
+}
+
+test "same LAN" {
+    let nets: [Net; 1] = [Net { addr: 0xc0a80002, prefix: 24 }]
+    assert same_lan(0xc0a80002, 0xc0a80003, nets)
+    assert !same_lan(0xc0a80002, 0xc0a80103, nets)
+    assert !same_lan(0xc0a80002, 0xcb007102, nets)
+    assert !same_lan(0xc0a80002, 0x7f000001, nets)
+    assert !same_lan(0xc0a80003, 0xc0a80004, nets)
+    assert is_private(0x0a000001) && is_private(0xac100001) && is_private(0xac1fffff)
+    assert !is_private(0xac200001) && !is_private(0xa9fe0001) && !is_private(0xac0fffff)
+    assert same_lan(0x0a000001, 0xc0a80001, [Net { addr: 0x0a000001, prefix: 0 }])
+    assert !same_lan(0x0a000001, 0x0a000002, [Net { addr: 0x0a000001, prefix: 32 }])
+}
+
+test "normal form sorts, deduplicates and compacts" {
+    assert normal(r#" { "z" : [ 1 , { "b" : "x y" } ] , "kind" : "clip" , "a" : null } "#, true)
+        == "{\"a\":null,\"kind\":\"clip\",\"z\":[1,{\"b\":\"x y\"}]}\n"
+    assert normal(r#"{"kind":"ack","\ud800\u0001<":1,"\u2028":2}"#, true)
+        == "{\"kind\":\"ack\",\"\\u2028\":2,\"\u{fffd}\\u0001<\":1}\n"
+    let deep = "{\"kind\":\"clip\",\"x\":${repeat("[", 9999)}${repeat("]", 9999)}}"
+    assert kind_of(deep, true) == "clip"
+    let deeper = "{\"kind\":\"clip\",\"x\":${repeat("[", 10000)}${repeat("]", 10000)}}"
+    assert kind_of(deeper, true) == ""
+}
+
+test "text filter" {
+    for text in ["Galaxy link check", "hello 🌎", "line one\nline two", "a well-known question", "price 12345678901"] {
+        std.test.assert_eq(text, allowed(text), true)
+    }
+    for text in [
+        "", "   ", "verification code 123456", "password: sample", "Authorization: sample",
+        "https://sample:sample@example.invalid", repeat("★", 6000),
+        "-----BEGIN EC PRIVATE KEY-----", "Bearer abcdefgh", "pin is 4821 ok", "555 123",
+        "my api_key = x", "one-time code", "one\u{a0}time password", "ONE.TIME PASSCODE", "x eyJhbGciOiJ",
+        "ghp_abcdefgh", "sk-abcdefgh", "xoxb-12345678", "see AKIAABCDEFGH", repeat("a", 32), "٤٥٦٧ is it",
+        "paßword\u{2003}: x", "-----begin \u{17f} private \u{212a}ey", "\u{1} 1234 5678 \u{a0}",
+        "x basic abcdefg\u{1}", "x basic abcdefg\u{200b}", "1234\u{200b}", "3٢٠ \u{85}",
+    ] {
+        std.test.assert_eq(text, allowed(text), false)
+    }
+}
+
+test "hostile text stays linear" {
+    let started = std.perf.now_ns()
+    for text in [
+        repeat("-----BEGIN ", 1400), repeat("::", 8000), repeat("= ", 8000), repeat("://a:b", 2700),
+        repeat("bearer ", 2300), repeat("1٤", 5000), repeat("a\u{301}", 5000), repeat("\u{301}", 8000),
+        repeat("basic \u{301}", 2000), repeat("12345678\u{301}", 1600),
+    ] { let _ = allowed(text).black_box() }
+    assert std.perf.now_ns() - started < 2_000_000_000
+}
+
+test "Mac route choice" {
+    let r = Routes.new()
+    assert r.selected() is .None && r.active() == 0
+    let before = r
+    assert r.open(.Mobile, 7) == 0
+    assert r.change(before) == .Some("{\"kind\":\"connected\",\"medium\":\"mobile\",\"nearby\":false}\n")
+    before = r
+    let _ = r.open(.Bluetooth, 8)
+    assert r.change(before) == .Some("{\"kind\":\"connected\",\"medium\":\"bluetooth\",\"nearby\":true}\n")
+    let _ = r.open(.Wifi, 9)
+    before = r
+    assert r.close(.Mobile, 7)
+    assert r.change(before) is .None
+    assert r.role(9) == "{\"kind\":\"route\",\"active\":true}\n" && r.role(8) == "{\"kind\":\"route\",\"active\":false}\n"
+    // A standby link that drops still changes what the menu shows.
+    assert r.close(.Bluetooth, 8)
+    assert r.change(before) == .Some("{\"kind\":\"connected\",\"medium\":\"wifi\",\"nearby\":false}\n")
+    assert r.open(.Wifi, 10) == 9
+    assert !r.close(.Wifi, 9) && r.active() == 10
+    before = r
+    assert r.close(.Wifi, 10)
+    assert r.change(before) == .Some("{\"kind\":\"disconnected\"}\n")
+}
+
+test "phone route choice survives reordered messages" {
+    let wifi: u64 = 1
+    let ble: u64 = 2
+    let replacement: u64 = 3
+    let cellular: u64 = 4
+    let cellular2: u64 = 5
+    let r = Routes.new()
+    r.route(.Wifi, wifi, true)
+    r.route(.Bluetooth, ble, true)
+    r.route(.Bluetooth, ble, false)
+    assert r.active() == wifi
+    r.route(.Bluetooth, ble, true)
+    r.route(.Wifi, wifi, false)
+    assert r.active() == ble
+    r.route(.Bluetooth, replacement, true)
+    r.route(.Bluetooth, ble, false)
+    assert r.active() == replacement
+    r.route(.Wifi, wifi, true)
+    assert r.active() == wifi
+    r.route(.Bluetooth, replacement, false)
+    r.route(.Wifi, wifi, false)
+    assert r.active() == 0
+    r.route(.Mobile, cellular, true)
+    assert r.active() == cellular
+    r.route(.Bluetooth, ble, true)
+    r.route(.Mobile, cellular, true)
+    assert r.active() == ble
+    r.route(.Wifi, wifi, true)
+    r.route(.Bluetooth, ble, false)
+    r.route(.Mobile, cellular, false)
+    assert r.active() == wifi
+    r.route(.Mobile, cellular, true)
+    r.route(.Wifi, wifi, false)
+    assert r.active() == cellular
+    r.route(.Mobile, cellular2, true)
+    r.route(.Mobile, cellular, false)
+    assert r.active() == cellular2
+    r.route(.Mobile, cellular2, false)
+    assert r.active() == 0
+}
+
+test "lines" {
+    let l = Lines.new()
+    l.push("one\ntw")
+    assert std.bytes.eq(l.next() ?? b"?", "one")
+    assert l.next() is .None
+    l.push("o\n\nx")
+    assert std.bytes.eq(l.next() ?? b"?", "two")
+    assert std.bytes.eq(l.next() ?? b"?", "")
+    assert l.next() is .None && !l.overflowed()
+    let long = repeat("a", MAX_LINE - 1)
+    l.push(long)
+    assert l.next() is .None && !l.overflowed()
+    l.push("\nafter\n")
+    match l.next() { .Some(line) => assert line.len() == MAX_LINE, .None => assert false }
+    assert std.bytes.eq(l.next() ?? b"?", "after")
+    l.push(long)
+    l.push("ab")
+    assert l.next() is .None && l.overflowed()
+    l.push("\nx\n")
+    assert l.next() is .None && l.overflowed()
+}
+
+priv fn allocations(line: str, phone: bool) -> u64 {
+    let before = std.perf.heap_allocs()
+    let _ = frame(line, phone)
+    std.perf.heap_allocs() - before
+}
+
+test "hot paths barely allocate" {
+    let text = repeat("The quick brown fox jumps over a lazy dog, twice.\n", 320)
+    let before = std.perf.heap_allocs()
+    assert allowed(text)
+    assert std.perf.heap_allocs() == before
+    let control = allocations(CONTROL, false)
+    let image = allocations("{\"data\":\"${repeat("aB3+", 10923)}\",\"kind\":\"image\"}", true)
+    std.test.assert_eq("control", control <= 6, true)
+    std.test.assert_eq("image", image <= 4, true)
+}

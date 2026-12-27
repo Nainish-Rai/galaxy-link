@@ -1,0 +1,100 @@
+/// CoreBluetooth and Network.framework bindings. Names, encodings and constants follow the macOS SDK
+/// headers `CBPeripheralManager.h`, `CBCharacteristic.h`, `CBError.h` and `Network/connection.h`.
+namespace ble
+
+/// A pointer-sized global, such as an `NSString *const`.
+@derive(Copy)
+@repr(C) pub struct Word { pub raw: ns.Obj }
+
+/// CBCharacteristicPropertyWrite, CBCharacteristicPropertyNotify, CBAttributePermissionsWriteable.
+priv const PROPERTY_WRITE: u64 = 0x08
+priv const PROPERTY_NOTIFY: u64 = 0x10
+priv const PERMIT_WRITE: u64 = 0x02
+/// CBATTErrorReadNotPermitted.
+priv const READ_NOT_PERMITTED: i64 = 0x02
+
+/// The app's hook for user-visible state text.
+pub extern service Hook {
+    fn report(state: [u8]) = "gl_app_ble"
+}
+
+pub extern service Cb {
+    @objc_class("CBUUID") fn uuid_cls() -> ns.Cls
+    @objc("UUIDWithString:") fn uuid(c: ns.Cls, s: ns.Obj) -> ns.Obj
+    @objc("isEqual:") fn equal(a: ns.Obj, b: ns.Obj) -> bool
+    @objc("UUID") fn uuid_of(o: ns.Obj) -> ns.Obj
+    @objc("identifier") fn identifier(o: ns.Obj) -> ns.Obj
+    @objc("UUIDString") fn uuid_text(o: ns.Obj) -> ns.Obj
+
+    @objc_class("CBMutableCharacteristic") fn char_cls() -> ns.Cls
+    @objc("initWithType:properties:value:permissions:")
+    fn char_init(o: ns.Obj, id: ns.Obj, properties: u64, value: Option<ns.Obj>, permissions: u64) -> ns.Obj
+    @objc_class("CBMutableService") fn service_cls() -> ns.Cls
+    @objc("initWithType:primary:") fn service_init(o: ns.Obj, id: ns.Obj, primary: bool) -> ns.Obj
+    @objc("setCharacteristics:") fn set_chars(s: ns.Obj, list: ns.Obj)
+
+    @objc_class("CBPeripheralManager") fn manager_cls() -> ns.Cls
+    @objc("initWithDelegate:queue:") fn manager_init(o: ns.Obj, delegate: ns.Obj, q: std.ffi.Ptr<ns.Queue>) -> ns.Obj
+    @objc("setDelegate:") fn set_delegate(m: ns.Obj, d: Option<ns.Obj>)
+    @objc("state") fn state(m: ns.Obj) -> i64
+    @objc("addService:") fn add_service(m: ns.Obj, s: ns.Obj)
+    @objc("startAdvertising:") fn advertise(m: ns.Obj, d: ns.Obj)
+    @objc("stopAdvertising") fn stop_advertising(m: ns.Obj)
+    @objc("removeAllServices") fn remove_services(m: ns.Obj)
+    @objc("respondToRequest:withResult:") fn respond(m: ns.Obj, r: ns.Obj, code: i64)
+    @objc("updateValue:forCharacteristic:onSubscribedCentrals:")
+    fn update(m: ns.Obj, value: ns.Obj, c: ns.Obj, centrals: ns.Obj) -> bool
+    @objc("subscribedCentrals") fn subscribers(c: ns.Obj) -> Option<ns.Obj>
+
+    @objc("central") fn central(r: ns.Obj) -> ns.Obj
+    @objc("characteristic") fn characteristic(r: ns.Obj) -> ns.Obj
+    @objc("offset") fn offset(r: ns.Obj) -> u64
+    @objc("value") fn value(r: ns.Obj) -> Option<ns.Obj>
+    @objc("maximumUpdateValueLength") fn limit(c: ns.Obj) -> u64
+
+    @objc_class("NSArray") fn array_cls() -> ns.Cls
+    @objc("arrayWithObjects:count:") fn array(c: ns.Cls, items: [ns.Obj]) -> ns.Obj
+    @objc("count") fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") fn at(a: ns.Obj, i: u64) -> ns.Obj
+    @objc_class("NSDictionary") fn dict_cls() -> ns.Cls
+    @objc("dictionaryWithObject:forKey:") fn dict(c: ns.Cls, v: ns.Obj, k: ns.Obj) -> ns.Obj
+    @objc("length") fn length(d: ns.Obj) -> u64
+    @objc("getBytes:length:") fn copy_bytes(d: ns.Obj, mut into: [u8])
+    @c_symbol("CBAdvertisementDataServiceUUIDsKey") fn uuids_key() -> std.ffi.Ptr<Word>
+
+    fn add1(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add2(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add3(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_ble_power") fn on_power() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_ble_can_notify") fn on_can_notify() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_ble_advertising") fn on_advertising() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_ble_read") fn on_read() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_ble_writes") fn on_writes() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_ble_added") fn on_added() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_ble_subscribed") fn on_subscribed() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_ble_unsubscribed") fn on_unsubscribed() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, Option<ns.Obj>) -> ()>
+    fn global(which: u32) -> ns.Obj = "gl_ble_global"
+    @c_symbol("gl_ble_timer") fn on_timer() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+pub extern service Nw {
+    fn endpoint(host: std.ffi.CStr, port: std.ffi.CStr) -> ns.Obj = "nw_endpoint_create_host"
+    @c_symbol("_nw_parameters_configure_protocol_disable") fn disable_tls() -> std.ffi.Ptr<Word>
+    fn tcp(tls: ns.Obj, options: objc.ObjcBlock<fn(ns.Obj) -> ()>) -> ns.Obj = "nw_parameters_create_secure_tcp"
+    fn no_delay(o: ns.Obj, on: bool) = "nw_tcp_options_set_no_delay"
+    fn timeout(o: ns.Obj, seconds: u32) = "nw_tcp_options_set_connection_timeout"
+    fn create(e: ns.Obj, p: ns.Obj) -> ns.Obj = "nw_connection_create"
+    fn set_queue(c: ns.Obj, q: std.ffi.Ptr<ns.Queue>) = "nw_connection_set_queue"
+    fn on_state(c: ns.Obj, f: objc.ObjcBlock<fn(i32, Option<ns.Obj>) -> ()>) = "nw_connection_set_state_changed_handler"
+    fn start(c: ns.Obj) = "nw_connection_start"
+    fn cancel(c: ns.Obj) = "nw_connection_cancel"
+    @c_symbol("_nw_content_context_default_message") fn default_message() -> std.ffi.Ptr<Word>
+    fn send(c: ns.Obj, data: ns.Obj, context: ns.Obj, complete: bool, done: objc.ObjcBlock<fn(Option<ns.Obj>) -> ()>) = "nw_connection_send"
+    fn receive(c: ns.Obj, min: u32, max: u32, done: objc.ObjcBlock<fn(Option<ns.Obj>, Option<ns.Obj>, bool, Option<ns.Obj>) -> ()>) = "nw_connection_receive"
+    /// A copy of `b`. A null destructor means DISPATCH_DATA_DESTRUCTOR_DEFAULT, which copies.
+    fn data(b: [u8], q: Option<ns.Obj>, destructor: Option<ns.Obj>) -> ns.Obj = "dispatch_data_create"
+    @objc_block("repeatable") fn options_block(f: ns.Obj -> ()) -> objc.ObjcBlock<fn(ns.Obj) -> ()>
+    @objc_block("repeatable") fn state_block(f: (i32, Option<ns.Obj>) -> ()) -> objc.ObjcBlock<fn(i32, Option<ns.Obj>) -> ()>
+    @objc_block("repeatable") fn sent_block(f: Option<ns.Obj> -> ()) -> objc.ObjcBlock<fn(Option<ns.Obj>) -> ()>
+    @objc_block("repeatable") fn read_block(f: (Option<ns.Obj>, Option<ns.Obj>, bool, Option<ns.Obj>) -> ()) -> objc.ObjcBlock<fn(Option<ns.Obj>, Option<ns.Obj>, bool, Option<ns.Obj>) -> ()>
+}

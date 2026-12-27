@@ -1,0 +1,163 @@
+/// `tests/ClipboardImageTests.swift`, on a private pasteboard. The general one is never opened.
+namespace app
+
+priv extern service Draw {
+    fn provider(d: ns.Obj) -> ns.Obj = "CGDataProviderCreateWithCFData"
+    fn rgb() -> ns.Obj = "CGColorSpaceCreateDeviceRGB"
+    fn create(w: u64, h: u64, bits: u64, pixel: u64, row: u64, space: ns.Obj, info: u32, p: ns.Obj, decode: Option<ns.Obj>, smooth: bool, intent: i32) -> ns.Obj = "CGImageCreate"
+    @objc("initWithData:") fn rep_of(r: ns.Obj, d: ns.Obj) -> Option<ns.Obj>
+    @objc("pixelsWide") fn wide(r: ns.Obj) -> i64
+    @objc("pixelsHigh") fn high(r: ns.Obj) -> i64
+    @objc("hasAlpha") fn alpha(r: ns.Obj) -> bool
+    @objc("dataForType:") fn board_data(b: ns.Obj, t: ns.Obj) -> Option<ns.Obj>
+}
+
+priv const PNG: u64 = 4
+priv const JPEG: u64 = 3
+
+/// Noise with alpha, so it stays large when compressed.
+@overflow(wrap)
+priv fn noise(w: u64, h: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    let seed: u32 = 42
+    for _ in 0..w * h * 4 {
+        seed = seed * 1664525 + 1013904223
+        out.push((seed >> 24).to_u8())
+    }
+    out
+}
+
+priv fn sample(kind: u64, w: u64, h: u64) -> Vec<u8> needs { ns.Rt, Img, Draw, Bin } {
+    ns.pooled() {
+        let p = Draw.provider(ns.data(noise(w, h)))
+        let space = Draw.rgb()
+        let image = Draw.create(w, h, 8, 32, w * 4, space, 3, p, .None, false, 0)
+        let out: Vec<u8> = match Img.rep(ns.Rt.alloc(Img.rep_cls()), image) {
+            .Some(r) => match Img.encode(r, kind, Img.dict(Img.dict_cls())) { .Some(d) => Bin.copy(d), .None => [] }
+            .None => []
+        }
+        Img.cf_release(image)
+        Img.cf_release(space)
+        Img.cf_release(p)
+        out
+    }
+}
+
+priv fn decodes(b: [u8]) -> Option<Formats> needs { ns.Rt, Img } {
+    if !image_magic(b) { return .None }
+    ns.pooled() { decode(ns.data(b)) }
+}
+priv fn refused(b: [u8]) -> bool needs { ns.Rt, Img } { decodes(b) is .None }
+
+priv const ID: str = "0b0c8e6a-1f1e-4d7a-9a52-3d3e1f6a7b8c"
+priv fn live() -> Core {
+    let c = Core.new(Model { ready: true, connected: true, medium: "bluetooth", phone_clipboard: true })
+    c
+}
+
+/// Feeds a whole picture, then decodes and applies it the way `run` does.
+priv fn copy_over(mut c: Core, b: ns.Obj, kind: str, bytes: [u8], chunk: u64, during: str) -> Option<i64> needs { ns.Rt, Img, Pb } {
+    c.link_frame(std.bytes.of_str("{\"kind\":\"$kind\",\"id\":\"$ID\",\"start\":true}"), 1, Pb.version(b))
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + chunk, bytes.len())
+        let data = std.enc.base64_str(bytes[at..end], .Standard)
+        if during == "transfer" && at > 0 && at <= chunk { let _ = put_text(b, "More recent local copy") }
+        c.link_frame(std.bytes.of_str("{\"kind\":\"$kind\",\"id\":\"$ID\",\"size\":${bytes.len()},\"offset\":$at,\"data\":\"$data\"}"), 2, Pb.version(b))
+        at = end
+    }
+    let result: Option<i64> = .None
+    while c.todo.pop_front() is .Some(e) {
+        if e is .Decode { token, id, probe, bytes } {
+            let f = decodes(bytes)
+            if during == "decoding" { let _ = put_text(b, "More recent local copy") }
+            if during == "cancel" { c.images.cancel() }
+            let version = Pb.version(b)
+            let wanted = c.images.finish(token, version)
+            let .Some(formats) = f else { continue }
+            if wanted {
+                if probe {
+                    if image_reads_back(formats) { result = .Some(-1) }
+                } else {
+                    result = put_image(b, formats, version)
+                }
+            }
+            ns.Rt.release(formats.png)
+            ns.Rt.release(formats.tiff)
+        }
+    }
+    result
+}
+
+test "decoding accepts one bounded PNG or JPEG and nothing else" {
+    provide { ns.Rt, Img, Draw, Bin } {
+        let png = sample(PNG, 384, 256)
+        assert png.len() > 32768
+        match decodes(png) {
+            .Some(f) => {
+                ns.Rt.release(f.png)
+                ns.Rt.release(f.tiff)
+            }
+            .None => assert false
+        }
+        assert refused(std.bytes.of_str("Not an image"))
+        assert refused(png[0..8])
+        assert refused([])
+        assert refused(sample(PNG, 4097, 4))
+        assert refused(sample(PNG, 4, 4097))
+        assert refused(sample(PNG, 4096, 3073))
+        // A valid GIF header must not reach ImageIO.
+        assert refused(std.bytes.of_str("GIF89a"))
+    }
+}
+
+test "PNG and JPEG arrive as PNG and TIFF of the same size" {
+    provide { ns.Rt, Img, Pb, Draw, Bin } {
+        let b = Pb.unique(Pb.cls())
+        for kind in [PNG, JPEG] {
+            let bytes = sample(kind, 384, 256)
+            let c = live()
+            assert copy_over(mut c, b, "image", bytes, if kind == PNG { 32768 } else { 4096 }, "") == .Some(Pb.version(b))
+            ns.pooled() {
+                for t in ["public.png", "public.tiff"] {
+                    let .Some(d) = Draw.board_data(b, ns.text(t)) else { assert false; return }
+                    let .Some(r) = Draw.rep_of(ns.Rt.alloc(Img.rep_cls()), d) else { assert false; return }
+                    assert Draw.wide(r) == 384 && Draw.high(r) == 256
+                    if kind == PNG { assert Draw.alpha(r) }
+                    ns.Rt.release(r)
+                }
+            }
+        }
+        Pb.forget(b)
+    }
+}
+
+test "a newer Mac copy or a cancellation wins over an incoming picture" {
+    provide { ns.Rt, Img, Pb, Draw, Bin } {
+        let b = Pb.unique(Pb.cls())
+        let png = sample(PNG, 384, 256)
+        for when in ["transfer", "decoding", "cancel"] {
+            let c = live()
+            assert copy_over(mut c, b, "image", png, 32768, when) is .None
+        }
+        ns.pooled() { assert outgoing(b, Pb.version(b)) == .Some("More recent local copy") }
+        let c = live()
+        assert copy_over(mut c, b, "image", std.bytes.of_str("Not an image"), 32768, "") is .None
+        assert copy_over(mut c, b, "image", sample(PNG, 4097, 4), 32768, "") is .None
+        ns.pooled() { assert outgoing(b, Pb.version(b)) == .Some("More recent local copy") }
+        Pb.forget(b)
+    }
+}
+
+test "the connection test picture never touches the destination pasteboard" {
+    provide { ns.Rt, Img, Pb, Draw, Bin } {
+        let b = Pb.unique(Pb.cls())
+        let _ = put_text(b, "mine")
+        let before = Pb.version(b)
+        let c = live()
+        assert copy_over(mut c, b, "imageTest", sample(PNG, 100, 256), 32768, "") is .None
+        assert copy_over(mut c, b, "imageTest", sample(PNG, 384, 256), 32768, "") == .Some(-1)
+        assert Pb.version(b) == before
+        Pb.forget(b)
+    }
+}

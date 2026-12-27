@@ -1,0 +1,84 @@
+/// `galaxyp2p PAIRING_DIR` serves the Mac until stdin closes, retrying with backoff. With no
+/// argument it is the phone: one JSON configuration line on stdin, then a single attempt.
+/// stdout carries only: looking, connecting, direct, offline, failed.
+namespace direct
+
+@derive(std.Json)
+struct PhoneConfig { port: u64, ips: Vec<str>, signal: Vec<str>, stun: Vec<str>, key: str }
+
+priv fn mac_config(dir: str) -> Option<Config> needs { Rtc, std.sys.Fs } {
+    let peer = try { std.sys.Fs.read(std.path.join(dir, "discovery.der"))? } catch { std.sys.IoError { .. } => return .None }
+    let key: [u8; 32] = [0u8; 32]
+    let ok = provide { std.mem.Arena } {
+        Rtc.ecdh(c_text(std.path.join(dir, "mac.pem")), c_text(std.path.join(dir, "mac.key")), peer, mut key) == 1
+    }
+    if !ok { return .None }
+    let .Some(keys) = state.Discovery.new(key, true) else { return .None }
+    .Some(Config { mac: true, port: 49389, stun: "stun:stun.l.google.com:19302", keys })
+}
+
+/// Reads up to the newline and no further, leaving stdin open for the parent's lifetime.
+priv fn stdin_line() -> str needs { Os } {
+    let line = std.bytes.Bytes.new()
+    let b: [u8; 1] = [0u8]
+    while line.len() < 65_536 {
+        if Os.read(0, mut b) != 1 { return "" }
+        if b[0] == 10 { return line.to_str() ?? "" }
+        line.push_byte(b[0])
+    }
+    ""
+}
+
+/// Only addresses and DNS answers that Android reported are ever used.
+priv fn phone_config(line: str) -> Option<Config> needs { Rtc } {
+    let p = try { std.json.decode<PhoneConfig>(line)? } catch { std.json.Bad { .. } => return .None }
+    if p.port == 0 || p.port > 65_535 { return .None }
+    let key = std.enc.base64_decode_vec(std.bytes.of_str(p.key), .Standard) ?? []
+    let .Some(keys) = state.Discovery.new(key, false) else { return .None }
+    Rtc.supplied_only()
+    let stun = ""
+    provide { std.mem.Arena } {
+        for ip in p.ips { let _ = Rtc.supply_ip(c_text(ip)) }
+        for ip in p.signal { let _ = Rtc.pin_signal(c_text(ip)) }
+    }
+    for ip in p.stun { if stun.is_empty() && is_v4(ip) { stun = "stun:$ip:19302" } }
+    .Some(Config { mac: false, port: p.port.to_u16(), stun, keys })
+}
+
+priv fn is_v4(text: str) -> bool {
+    match (try { std.sys.IpAddr.parse(text)? } catch { std.Malformed { .. } => return false }) { .V4(_) => true, .V6(_) => false }
+}
+
+priv fn serve(c: Config) needs { Os, Rtc, std.sys.Clock } fails { Quit } {
+    let p = Pipe { read: -1, write: -1 }
+    if Os.pipe(mut p) != 0 { return }
+    let l = Loop { events: p.read, sink: p.write }
+    let pause: u64 = 3000
+    while true {
+        let start = now_ms()
+        let ok = attempt(c, mut l)?
+        if !c.mac { return }
+        if !ok { say("offline")? }
+        if ok || now_ms() - start > 60_000 { pause = 2000 }
+        let until = now_ms() + pause
+        while next(mut l, until)? is .Some(_) {}
+        pause = std.num.min(45_000, pause * 2)
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, Os, Rtc } {
+        Rtc.init()
+        let args = std.os.args()
+        let c = if args.len() == 1 { mac_config(args[0]) } else { phone_config(stdin_line()) }
+        try {
+            match c {
+                .None => say("failed")?
+                .Some(c) => serve(c)?
+            }
+        } catch { Quit {} => {} }
+        // Lets the closing packets out, so the other side need not wait for its ICE timeout.
+        Rtc.cleanup()
+        Os.exit(0)
+    }
+}

@@ -1,0 +1,236 @@
+namespace state
+
+priv const PLAYER: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+priv const OTHER: str = "7C9E6679-7425-40DE-944B-E07FC1F90AE7"
+priv const CALL_A: str = "aaaaaaaa-0000-4000-8000-000000000001"
+priv const CALL_B: str = "aaaaaaaa-0000-4000-8000-000000000002"
+priv const CALL_C: str = "aaaaaaaa-0000-4000-8000-000000000003"
+priv const SIREN: str = "bbbbbbbb-0000-4000-8000-000000000001"
+
+/// Collects what `app` would do, and hands out request IDs.
+priv struct Rig { c: Controls, frames: Vec<str>, banners: Vec<bool>, after: Vec<(u64, u64)>, changes: u64, ids: u64, online: bool }
+
+priv fn rig() -> Rig { Rig { c: Controls.new(), frames: [], banners: [], after: [], changes: 0, ids: 0, online: true } }
+
+priv fn Rig.run(mut r: Rig, move effects: Vec<Effect>) {
+    for e in effects {
+        match e {
+            .Changed => r.changes += 1
+            .Banner { show } => r.banners.push(show)
+            .After { ms, token } => r.after.push((ms, token))
+        }
+    }
+}
+priv fn Rig.feed(mut r: Rig, line: str) { r.run(r.c.receive(line)) }
+priv fn request_id(n: u64) -> str { "cccccccc-0000-4000-8000-${100000000000 + n}" }
+
+/// Performs `choice` and returns the request ID, or "" when it was refused or offline.
+priv fn Rig.press(mut r: Rig, choice: Choice) -> str {
+    r.ids += 1
+    let id = request_id(r.ids)
+    let .Some(o) = r.c.perform(choice, 1_798_403_996_123, id, SIREN) else { return "" }
+    if r.online { r.frames.push(o.frame.clone()) }
+    r.run(r.c.sent(move o, r.online))
+    if r.online { id } else { "" }
+}
+priv fn Rig.tap(mut r: Rig, action: Action) -> str {
+    let .Some(choice) = r.c.choice(action) else { return "" }
+    r.press(choice)
+}
+priv fn Rig.ack(mut r: Rig, id: str, ok: bool) {
+    r.feed("{\"kind\":\"controlResult\",\"id\":\"$id\",\"ok\":$ok,\"message\":\"Rejected by phone\"}")
+}
+priv fn Rig.call(mut r: Rig, state: str, target: str) {
+    r.feed("{\"kind\":\"call\",\"enabled\":true,\"target\":\"$target\",\"state\":\"$state\",\"canAnswer\":true,\"canDecline\":true,\"canHangup\":true}")
+}
+priv fn Rig.last_frame_is(r: Rig, id: str, action: str, target: str) -> bool {
+    r.frames[r.frames.len() - 1] == "{\"kind\":\"control\",\"id\":\"$id\",\"action\":\"$action\",\"target\":\"$target\",\"at\":1798403996123}\n"
+}
+priv fn media(target: str, playing: bool, previous: bool) -> str {
+    "{\"kind\":\"media\",\"enabled\":true,\"target\":\"$target\",\"active\":true,\"playing\":$playing,\"canPause\":true,\"canPrevious\":$previous,\"canPlay\":true,\"canNext\":true,\"title\":\"Private song\",\"artist\":\"Private artist\"}"
+}
+priv fn find_row(rows: Vec<Row>, title: str) -> Option<Row> {
+    for row in rows { if row.title == title { return .Some(row.clone()) } }
+    .None
+}
+
+test "every simulated control, guard, stale click and privacy rule of v1.6" {
+    let r = rig()
+    r.run(r.c.preferences(true, true))
+    r.feed(media(PLAYER, true, false))
+    r.feed("{\"kind\":\"control\",\"action\":\"ring\"}")
+    assert r.frames.is_empty()
+    assert r.c.choice(.MediaPlay) is .None && r.c.choice(.MediaPrevious) is .None
+
+    let rows = r.c.rows()
+    assert rows[0].kind == .Separator
+    let .Some(song) = find_row(rows, "Private song") else { assert false; return }
+    assert song.subtitle == "Private artist"
+    let .Some(buttons) = find_row(rows, "Media controls") else { assert false; return }
+    assert buttons.kind == .Segments && buttons.children.len() == 2 && buttons.children[0].title == "Pause"
+    let .Some(clicked) = r.c.resolve(buttons.children[0].action) else { assert false; return }
+    let pause = r.press(clicked)
+    assert r.last_frame_is(pause, "mediaPause", PLAYER)
+    assert r.c.choice(.MediaNext) is .None
+    r.ack(request_id(999), true)
+    assert r.c.choice(.MediaNext) is .None
+    r.ack(pause, true)
+    r.ack(pause, true)
+    assert r.c.status().controls_confirmed == 1
+
+    let .Some(old) = r.c.choice(.MediaNext) else { assert false; return }
+    r.feed(media(OTHER, false, true))
+    assert r.press(old) == "" && r.frames.len() == 1
+    let play = r.tap(.MediaPlay)
+    assert r.last_frame_is(play, "mediaPlay", OTHER)
+    let (ms, token) = r.after[r.after.len() - 1]
+    assert ms == 6000
+    r.run(r.c.fire(token))
+    assert find_row(r.c.rows(), "No confirmation from your phone").is_some()
+    r.ack(play, true)
+    assert r.frames.len() == 2 && r.c.status().controls_confirmed == 1
+    let previous = r.tap(.MediaPrevious)
+    assert r.last_frame_is(previous, "mediaPrevious", OTHER)
+    r.ack(previous, false)
+    assert find_row(r.c.rows(), "Rejected by phone").is_some()
+    let diagnostic = std.text.show(r.c.status())
+    for secret in ["Rejected", "Private", PLAYER, OTHER, pause, play] { assert !diagnostic.contains(secret) }
+
+    r.run(r.c.preferences(true, false))
+    r.feed(media(OTHER, false, true))
+    let .Some(paused) = find_row(r.c.rows(), "Paused on Galaxy") else { assert false; return }
+    assert paused.subtitle == ""
+    let next = r.tap(.MediaNext)
+    assert r.last_frame_is(next, "mediaNext", OTHER)
+    r.feed("{\"kind\":\"media\",\"enabled\":false}")
+    r.ack(next, true)
+    assert r.c.status().controls_confirmed == 1 && r.c.choice(.MediaNext) is .None
+    r.feed(media("invalid", false, true))
+    assert r.c.choice(.MediaPlay) is .None
+
+    // A number is not a flag.
+    r.feed("{\"kind\":\"finder\",\"enabled\":1,\"ringing\":false}")
+    assert r.c.choice(.Ring) is .None
+    r.feed("{\"kind\":\"finder\",\"enabled\":true,\"ringing\":false}")
+    let .Some(find) = find_row(r.c.rows(), "Find My Phone") else { assert false; return }
+    let .Some(ringer) = r.c.resolve(find.action) else { assert false; return }
+    let ring = r.press(ringer)
+    assert r.last_frame_is(ring, "ring", SIREN)
+    let ringing = "{\"kind\":\"finder\",\"enabled\":true,\"ringing\":true,\"target\":\"$SIREN\"}"
+    assert r.c.choice(.Ring) is .None
+    r.feed(ringing)
+    assert expire_ring(mut r.c, PLAYER, 0).is_empty()
+    let stop = r.tap(.StopRing)
+    assert r.last_frame_is(stop, "stopRing", SIREN)
+    r.ack(stop, true)
+    r.ack(ring, true)
+    assert expire_ring(mut r.c, SIREN, 0) == [Effect.Changed]
+    assert r.c.choice(.StopRing) is .None && r.c.choice(.Ring).is_some()
+
+    r.call("ringing", CALL_A)
+    let .Some(old_call) = r.c.choice(.Answer) else { assert false; return }
+    assert r.c.choice(.Hangup) is .None && r.c.choice(.Ring) is .None
+    r.call("ringing", CALL_B)
+    assert r.press(old_call) == ""
+    assert r.banners == [true] && r.frames.len() == 6
+    r.run(r.c.set_hands_free(true))
+    assert r.c.choice(.Answer) is .None && r.c.choice(.Decline) is .None
+    r.run(r.c.set_hands_free(false))
+    let answer = r.tap(.Answer)
+    assert r.last_frame_is(answer, "answer", CALL_B)
+    r.ack(answer, true)
+    r.call("active", CALL_C)
+    assert r.banners == [true, false] && r.c.choice(.Decline) is .None
+    let hangup = r.tap(.Hangup)
+    assert r.last_frame_is(hangup, "hangup", CALL_C)
+    r.ack(hangup, true)
+    r.call("idle", "")
+    r.run(r.c.preferences(false, false))
+    r.call("ringing", CALL_A)
+    assert r.banners == [true, false]
+    let decline = r.tap(.Decline)
+    assert r.last_frame_is(decline, "decline", CALL_A)
+    r.ack(decline, true)
+    r.feed("{\"kind\":\"call\",\"enabled\":false}")
+    assert r.c.choice(.Answer) is .None
+
+    r.feed(ringing)
+    let .Some(old_stop) = r.c.choice(.StopRing) else { assert false; return }
+    r.run(r.c.clear())
+    assert r.c.rows().is_empty()
+    r.feed(ringing)
+    assert r.press(old_stop) == "" && r.frames.len() == 9
+    r.online = false
+    let _ = r.tap(.StopRing)
+    assert find_row(r.c.rows(), "Phone unavailable").is_some()
+    assert r.c.status().controls_sent == 9
+}
+
+test "a siren clears after 31 seconds unless the session changed" {
+    let r = rig()
+    let ringing = "{\"kind\":\"finder\",\"enabled\":true,\"ringing\":true,\"target\":\"$SIREN\"}"
+    r.feed(ringing)
+    let (ms, first) = r.after[0]
+    assert ms == 31000
+    r.run(r.c.clear())
+    r.feed(ringing)
+    assert r.c.fire(first).is_empty() && r.c.status().ringing
+    let (_, second) = r.after[1]
+    assert r.c.fire(second) == [Effect.Changed] && !r.c.status().ringing
+    assert r.c.fire(second).is_empty()
+}
+
+test "only the newest failure message is cleared by its timer" {
+    let r = rig()
+    r.feed("{\"kind\":\"finder\",\"enabled\":true}")
+    r.online = false
+    let _ = r.tap(.Ring)
+    let _ = r.tap(.Ring)
+    assert r.after.len() == 2 && r.after[0].0 == 15000
+    assert r.c.fire(r.after[0].1).is_empty()
+    assert find_row(r.c.rows(), "Phone unavailable").is_some()
+    assert r.c.fire(r.after[1].1) == [Effect.Changed]
+    assert find_row(r.c.rows(), "Phone unavailable") is .None
+}
+
+test "row IDs stay in range and an old row never resolves to another action" {
+    let r = rig()
+    r.feed("{\"kind\":\"finder\",\"enabled\":true}")
+    let .Some(first) = find_row(r.c.rows(), "Find My Phone") else { assert false; return }
+    r.feed(media(PLAYER, true, true))
+    for _ in 0..200u64 {
+        for row in r.c.rows() {
+            if row.action != 0 { assert row.action >= 100 && row.action < 200 }
+            for s in row.children { assert s.action >= 100 && s.action < 200 }
+        }
+        if r.c.next_row > 20 { break }
+        let .Some(c) = r.c.resolve(first.action) else { assert false; return }
+        assert c.action == .Ring
+    }
+    for _ in 0..200u64 { let _ = r.c.rows() }
+    assert r.c.bound.len() == 100
+    assert r.c.resolve(0) is .None && r.c.resolve(99) is .None && r.c.resolve(200) is .None
+}
+
+test "remote text is one short line" {
+    assert clean_text("  a\nb\t ", 10) == "a b"
+    assert clean_text("abcdef", 5) == "abcd…"
+    assert clean_text("abcde", 5) == "abcde"
+    assert clean_text("e\u{301}🇮🇳x🙂z", 4) == "e\u{301}🇮🇳x…"
+    assert clean_text("a\u{202E}b", 5) == "a b"
+    assert clean_text("", 5) == ""
+}
+
+test "destructive choices need confirmation" {
+    let r = rig()
+    r.call("ringing", CALL_A)
+    let .Some(d) = r.c.choice(.Decline) else { assert false; return }
+    assert confirmation(d) == .Some(Confirm { message: "Decline the incoming call?", button: "Decline" })
+    let .Some(a) = r.c.choice(.Answer) else { assert false; return }
+    assert confirmation(a) is .None
+}
+
+test "uuids" {
+    assert is_uuid(PLAYER) && is_uuid(OTHER)
+    for bad in ["", "invalid", "0f8fad5bd9cb-469f-a165-70867728950e0", "0f8fad5b-d9cb-469f-a165-70867728950g", "0f8fad5b-d9cb-469f-a165-70867728950"] { assert !is_uuid(bad) }
+}

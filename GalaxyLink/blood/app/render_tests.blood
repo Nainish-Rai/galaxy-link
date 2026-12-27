@@ -1,0 +1,109 @@
+/// Builds real `NSMenu`s without a status item, a window or a running application.
+namespace app
+
+priv extern service Look {
+    // The registered delegate's own methods, reached the way AppKit reaches them.
+    @objc("menuWillOpen:") fn will_open(t: ns.Obj, m: ns.Obj)
+    @objc("menuDidClose:") fn did_close(t: ns.Obj, m: ns.Obj)
+    @objc("row:") fn click_row(t: ns.Obj, item: ns.Obj)
+    @objc("removePersistentDomainForName:") fn forget_prefs(d: ns.Obj, name: ns.Obj)
+    @objc("numberOfItems") fn count(m: ns.Obj) -> i64
+    @objc("itemAtIndex:") fn at(m: ns.Obj, i: i64) -> ns.Obj
+    @objc("title") fn title(o: ns.Obj) -> ns.Obj
+    @objc("subtitle") fn subtitle(o: ns.Obj) -> Option<ns.Obj>
+    @objc("isEnabled") fn enabled(o: ns.Obj) -> bool
+    @objc("state") fn state_of(o: ns.Obj) -> i64
+    @objc("isSeparatorItem") fn is_separator(o: ns.Obj) -> bool
+    @objc("isSectionHeader") fn is_header(o: ns.Obj) -> bool
+    @objc("image") fn image(o: ns.Obj) -> Option<ns.Obj>
+    @objc("accessibilityDescription") fn described(i: ns.Obj) -> Option<ns.Obj>
+    @objc("submenu") fn submenu(o: ns.Obj) -> Option<ns.Obj>
+    @objc("delegate") fn delegate(o: ns.Obj) -> Option<ns.Obj>
+    @objc("view") fn view_of(o: ns.Obj) -> Option<ns.Obj>
+    @objc("subviews") fn subviews(v: ns.Obj) -> ns.Obj
+    @objc("segmentCount") fn segments(s: ns.Obj) -> i64
+    @objc("toolTipForSegment:") fn tip(s: ns.Obj, i: i64) -> Option<ns.Obj>
+    @objc("imageForSegment:") fn segment_image(s: ns.Obj, i: i64) -> Option<ns.Obj>
+    @objc("isEnabledForSegment:") fn segment_on(s: ns.Obj, i: i64) -> bool
+}
+
+test "rows become menu items" {
+    provide { ns.Rt, Kit, Pb, Look } {
+        ns.pooled() {
+            let target = Kit.autorelease(ns.Rt.new(ns.Rt.object()))
+            let menu = Kit.autorelease(ns.Rt.new(Kit.menu_cls()))
+            Kit.set_autoenables(menu, false)
+            let segment = state.Row { title: "Pause", symbol: "pause.fill", action: 101, enabled: true }
+            let list: Vec<state.Row> = [
+                state.header("Galaxy Link"),
+                state.toggle("Sync Clipboard", TOGGLE_TEXT, true),
+                state.separator(),
+                state.Row { title: "Song", subtitle: "Artist", symbol: "music.note" },
+                state.Row { title: "Media controls", enabled: true, kind: .Segments, children: [segment, state.Row { title: "Next track", symbol: "forward.end.fill" }] },
+                state.Row { title: "Bluetooth Calls", symbol: "phone", enabled: true, kind: .Submenu, children: [
+                    state.item("Disconnect", 1210), state.Row { title: "Choose Paired Phone", action: calls.PICKER, enabled: true, kind: .Submenu },
+                ] },
+            ]
+            fill(menu, list, target)
+            fill(menu, list, target)
+            assert Look.count(menu) == 6
+            assert Look.is_header(Look.at(menu, 0)) && Look.is_separator(Look.at(menu, 2))
+            let sync = Look.at(menu, 1)
+            assert ns.str_of(Look.title(sync)) == "Sync Clipboard" && Look.enabled(sync) && Look.state_of(sync) == 1
+            assert Kit.tag(sync) == TOGGLE_TEXT.to_i64()
+            let song = Look.at(menu, 3)
+            assert !Look.enabled(song) && Look.image(song).is_some()
+            assert ns.str_of(Look.subtitle(song) ?? ns.text("")) == "Artist"
+            let .Some(box) = Look.view_of(Look.at(menu, 4)) else { assert false; return }
+            let bar = Pb.at(Look.subviews(box), 0)
+            assert Look.segments(bar) == 2 && Kit.tag_at(bar, 0) == 101 && Look.segment_on(bar, 0) && !Look.segment_on(bar, 1)
+            assert ns.str_of(Look.tip(bar, 0) ?? ns.text("")) == "Pause"
+            let .Some(icon) = Look.segment_image(bar, 0) else { assert false; return }
+            assert ns.str_of(Look.described(icon) ?? ns.text("")) == "Pause"
+            let .Some(sub) = Look.submenu(Look.at(menu, 5)) else { assert false; return }
+            assert Look.count(sub) == 2 && Kit.tag(Look.at(sub, 0)) == 1210 && Look.delegate(sub) is .None
+            let .Some(picker) = Look.submenu(Look.at(sub, 1)) else { assert false; return }
+            assert Look.count(picker) == 0 && Look.delegate(picker) == .Some(target)
+        }
+    }
+}
+
+priv fn find(m: ns.Obj, title: str) -> Option<ns.Obj> needs { ns.Rt, Look } {
+    for i in 0..Look.count(m).to_u64() {
+        let item = Look.at(m, i.to_i64())
+        if ns.str_of(Look.title(item)) == title { return .Some(item) }
+    }
+    .None
+}
+
+test "opening, clicking and closing the installed menu" {
+    provide { Mac, Look, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("gl-app")?
+        defer t.close()?
+        assert install(Config { dir: t.path().clone(), suite: "local.galaxylink.tests", board: "local.galaxylink.tests", helper: "/usr/bin/false", system: false })
+        let .Some(target) = peek() { a => .Some(a.target) } else { assert false; return }
+        let menu = ns.Rt.new(Kit.menu_cls())
+        Kit.set_autoenables(menu, false)
+        edit(()) { mut a => a.menu = .Some(menu) }
+        event() { mut c => c.m.battery = -1 }
+        assert Look.count(menu) == 0
+        Look.will_open(target, menu)
+        let .Some(on) = find(menu, "Sync Clipboard") else { assert false; return }
+        let was = Look.state_of(on)
+        Look.click_row(target, on)
+        // Still open, so the click redraws it.
+        let .Some(off) = find(menu, "Sync Clipboard") else { assert false; return }
+        assert Look.state_of(off) == 1 - was
+        let saved = std.sys.Fs.read_text(t.join("status.json")?)?
+        assert saved.contains("\"syncText\":${was == 0}")
+        Look.click_row(target, off)
+        Look.did_close(target, menu)
+        Kit.remove_all(menu)
+        event() { mut c => c.link_ready() }
+        assert Look.count(menu) == 0
+        assert std.sys.Fs.read_text(t.join("status.json")?)?.contains("\"ready\":true")
+        event() { mut c => c.will_quit() }
+        Look.forget_prefs(Kit.standard(Kit.defaults_cls()), ns.text("local.galaxylink.tests"))
+        assert std.sys.Fs.read_text(t.join("status.json")?)?.contains("\"ready\":false")
+    }
+}

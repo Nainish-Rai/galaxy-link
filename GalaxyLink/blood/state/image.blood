@@ -1,0 +1,135 @@
+/// One incoming picture at a time, assembled from base64 chunks. Nothing here decodes pixels.
+///
+/// Usage from `app`, where `board` is the general pasteboard's change count and `now_ms` a
+/// monotonic clock:
+///
+///     ImageCopy.new() -> ImageCopy
+///     i.expire(now_ms, board)                         // on every clipboard poll
+///     i.receive(line: [u8], now_ms, board) -> ImageStep
+///     i.cancel()
+///     i.finish(token, board) -> bool                  // decoding is done; true: write the picture
+///
+/// After `ImageStep.Complete`, decode `bytes` off the main thread, then call `finish` on the main
+/// thread even if decoding failed. Write only when it returns true: to the general pasteboard for a
+/// real copy, or to a private one when `probe` is set. The size, format and 384×256 test dimension
+/// checks belong to the decoder.
+namespace state
+
+pub const IMAGE_MAX: u64 = 8 * 1024 * 1024
+priv const CHUNK_MAX: u64 = 32768
+priv const ENCODED_MAX: u64 = 43692
+priv const STALL_MS: u64 = 30_000
+
+pub enum ImageStep {
+    /// Ignored, started or canceled.
+    None,
+    /// Acknowledge over Bluetooth only.
+    Progress { id: str, offset: u64 },
+    Complete { token: u64, id: str, probe: bool, bytes: Vec<u8> },
+}
+
+priv struct Transfer {
+    token: u64
+    id: str
+    probe: bool
+    size: u64
+    /// The pasteboard version a real copy may replace.
+    board: i64
+    bytes: std.bytes.Bytes
+    last_ms: u64
+    complete: bool
+}
+
+pub struct ImageCopy { priv current: Option<Transfer>, priv next_token: u64, priv scratch: Vec<u8> }
+
+pub fn ImageCopy.new() -> ImageCopy { ImageCopy { current: .None, next_token: 1, scratch: [] } }
+
+pub fn ImageCopy.cancel(mut i: ImageCopy) { i.current = .None }
+
+pub fn ImageCopy.expire(mut i: ImageCopy, now_ms: u64, board: i64) {
+    let stale = match i.current {
+        .Some(t) => (now_ms > t.last_ms && now_ms - t.last_ms >= STALL_MS) || (!t.probe && t.board != board)
+        .None => false
+    }
+    if stale { i.cancel() }
+}
+
+/// Decodes the chunk into `scratch` and returns its length.
+priv fn ImageCopy.chunk(mut i: ImageCopy, m: std.json.Cursor) -> Option<u64> {
+    let .Some(text) = json_str(m, "data") else { return .None }
+    if text.is_empty() || text.len() > ENCODED_MAX { return .None }
+    if i.scratch.is_empty() { i.scratch = Vec.filled<u8>(ENCODED_MAX, 0) }
+    let n = try { std.enc.base64_decode_into(text, .Standard, mut i.scratch.items.slice_mut(0, ENCODED_MAX))? } catch { std.Malformed { .. } => return .None }
+    if n == 0 || n > CHUNK_MAX { .None } else { .Some(n) }
+}
+
+pub fn ImageCopy.receive(mut i: ImageCopy, line: [u8], now_ms: u64, board: i64) -> ImageStep {
+    i.expire(now_ms, board)
+    let m = std.json.Cursor.new(line)
+    let kind = json_str(m, "kind") ?? ""
+    if kind != "image" && kind != "imageTest" { return .None }
+    let probe = kind == "imageTest"
+    let id = json_str(m, "id") ?? ""
+    if !is_uuid(id) { return .None }
+    // Record the board version before Android opens and encodes a large photo.
+    // Once canceled, subsequent chunks must never re-arm a real copy.
+    if json_flag(m, "start") {
+        let token = i.next_token
+        i.next_token += 1
+        i.current = .Some(Transfer { token, id, probe, size: 0, board, bytes: std.bytes.Bytes.new(), last_ms: now_ms, complete: false })
+        return .None
+    }
+    let offset = json_int(m, "offset") ?? -1
+    let size = json_int(m, "size") ?? 0
+    if offset < 0 || size < 1 || size > IMAGE_MAX.to_i64() {
+        i.cancel()
+        return .None
+    }
+    let at = offset.to_u64()
+    let total = size.to_u64()
+    let .Some(n) = i.chunk(m) else {
+        i.cancel()
+        return .None
+    }
+    if n > total || at > total - n {
+        i.cancel()
+        return .None
+    }
+    let .Some(t) = std.mem.replace<Option<Transfer>>(mut i.current, .None) else { return .None }
+    if t.id != id {
+        i.current = .Some(t)
+        return .None
+    }
+    if t.size == 0 && at == 0 {
+        t.size = total
+        t.bytes = std.bytes.Bytes.with_capacity(total)
+    }
+    // A mismatch leaves the transfer canceled.
+    if t.probe != probe || t.size != total || at != t.bytes.len() || t.complete { return .None }
+    t.bytes.push_bytes(i.scratch.view_of()[0..n])
+    t.last_ms = now_ms
+    let have = t.bytes.len()
+    if have < total {
+        i.current = .Some(t)
+        return .Progress { id, offset: have }
+    }
+    t.complete = true
+    let bytes = std.bytes.Bytes.into_vec(std.mem.replace(mut t.bytes, std.bytes.Bytes.new()))
+    let token = t.token
+    i.current = .Some(t)
+    .Complete { token, id, probe, bytes }
+}
+
+/// Ends transfer `token`. False when it was canceled, stalled or superseded, or when a real copy
+/// lost to a newer Mac clipboard change.
+pub fn ImageCopy.finish(mut i: ImageCopy, token: u64, board: i64) -> bool {
+    let ok = match i.current {
+        .Some(t) => {
+            if t.token != token { return false }
+            t.complete && (t.probe || t.board == board)
+        }
+        .None => return false
+    }
+    i.cancel()
+    ok
+}

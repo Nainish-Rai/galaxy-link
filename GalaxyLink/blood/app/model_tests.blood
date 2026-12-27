@@ -1,0 +1,73 @@
+namespace app
+
+priv fn titles(m: Model) -> str {
+    let out = ""
+    for r in rows(m, [state.info("CONTROLS")], state.info("CALLS")) {
+        if r.kind == .Separator { out.push("-") } else { out.push(r.title) }
+        if r.checked { out.push("*") }
+        if r.action != 0 && r.enabled { out.push("!") }
+        out.push("|")
+    }
+    out
+}
+
+test "menu before the transport is ready" {
+    assert titles(Model {}) == "Galaxy Link|Starting connection…|Starting Bluetooth|CALLS|-|Bluetooth Fallback*!|Mobile Data Fallback*!|-|Sync Clipboard*!|Text both ways · Images from phone|Show Phone Notifications*!|Open Notification Settings…!|-|Quit Galaxy Link!|"
+}
+
+test "menu on Wi-Fi with everything available" {
+    let m = Model { ready: true, connected: true, nearby: true, medium: "wifi", battery: 80, phone_alerts: true, phone_auto: true, phone_clipboard: true, authorization: "authorized", probe: "Phone responded" }
+    assert titles(m) == "Galaxy Link|Connected over Wi-Fi  ·  80% battery|Galaxy nearby|CONTROLS|CALLS|-|Bluetooth Fallback*!|Test Bluetooth for 20 Seconds!|Mobile Data Fallback*!|-|Sync Clipboard*!|Text both ways · Images from phone|Show Phone Notifications*!|-|Test Connection!|Phone responded|Quit Galaxy Link!|"
+    m.testing_fallback = true
+    m.medium = "bluetooth"
+    assert titles(m).contains("Connected over Bluetooth  ·  80% battery|") && titles(m).contains("|Resume Wi-Fi!|") && !titles(m).contains("Test Bluetooth")
+}
+
+test "menu hints follow the phone's permissions" {
+    let m = Model { ready: true, connected: true, medium: "mobile", battery: 101 }
+    assert titles(m).contains("|Connected over Mobile data · Direct|")
+    assert titles(m).contains("|Enable clipboard on your phone|") && titles(m).contains("|Allow notification access on your phone|")
+    assert !titles(m).contains("Test Bluetooth")
+    m.phone_clipboard = true
+    assert titles(m).contains("|Use the phone shortcut to send a copy|") && !titles(m).contains("Enable clipboard")
+    m.sync_text = false
+    m.sync_alerts = false
+    assert titles(m).contains("|Sync Clipboard!|Show Phone Notifications!|-|")
+}
+
+test "menu while waiting names the discovery state and error" {
+    let m = Model { ready: true, radio: "Bluetooth ready", last_error: "Check Local Network permission" }
+    assert titles(m).starts_with("Galaxy Link|Waiting for phone|Check Local Network permission|Looking for Galaxy nearby|CALLS|")
+    let cases: [(str, str); 5] = [("looking", "Looking for phone online"), ("connecting", "Connecting directly to phone…"), ("direct", "Connecting directly to phone…"), ("offline", "Mobile discovery offline"), ("failed", "Retrying direct connection…")]
+    for c in cases {
+        m.mobile_state = c.0.clone()
+        assert titles(m).contains("Mobile Data Fallback*!|${c.1}|-|")
+    }
+    for quiet in ["standby", "starting"] {
+        m.mobile_state = quiet.clone()
+        assert titles(m).contains("Mobile Data Fallback*!|-|")
+    }
+    m.mobile_state = "looking"
+    m.mobile_on = false
+    m.bluetooth_on = false
+    assert titles(m).contains("CALLS|-|Bluetooth Fallback!|Mobile Data Fallback!|-|") && !titles(m).contains("nearby")
+}
+
+test "mobile and polling only run when they can matter" {
+    let m = Model { ready: true }
+    assert m.needs_mobile() && !m.polls()
+    m.nearby = true
+    assert !m.needs_mobile()
+    m.nearby = false
+    m.connected = true
+    m.medium = "wifi"
+    assert !m.needs_mobile()
+    m.medium = "mobile"
+    assert m.needs_mobile()
+    m.phone_clipboard = true
+    assert m.polls()
+    m.sync_text = false
+    assert !m.polls()
+    m.reset_phone()
+    assert m.battery == -1 && !m.phone_clipboard
+}

@@ -1,1 +1,28 @@
-Package { name: "ble" }
+/// `ble`: the CoreBluetooth peripheral that carries the phone's TLS bytes to a loopback socket.
+Package {
+    name: "ble"
+    caps: []
+    test_caps: [.Net, .Clock]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "gl_app_ble", "gl_ble_*", "class_addMethod", "dispatch_data_create", "_Block_copy", "@indirect",
+            "nw_*", "_nw_parameters_configure_protocol_disable", "_nw_content_context_default_message",
+            "CBAdvertisementDataServiceUUIDsKey", "CBUUID", "UUIDWithString:", "isEqual:", "UUID", "UUIDString", "identifier",
+            "CBMutableCharacteristic", "initWithType:properties:value:permissions:",
+            "CBMutableService", "initWithType:primary:", "setCharacteristics:",
+            "CBPeripheralManager", "initWithDelegate:queue:", "setDelegate:", "state", "addService:", "startAdvertising:",
+            "stopAdvertising", "removeAllServices", "respondToRequest:withResult:",
+            "updateValue:forCharacteristic:onSubscribedCentrals:", "subscribedCentrals",
+            "central", "characteristic", "offset", "value", "maximumUpdateValueLength",
+            "NSArray", "arrayWithObjects:count:", "count", "objectAtIndex:", "NSDictionary", "dictionaryWithObject:forKey:",
+            "length", "getBytes:length:",
+            "CFRunLoopRunInMode", "pthread_main_np", "NSUUID", "alloc", "initWithUUIDString:", "retainCount", // tests from here
+            "peripheralManager*",
+        ]
+        macos: Link { frameworks: ["Foundation", "CoreBluetooth", "Network"] }
+    }
+}

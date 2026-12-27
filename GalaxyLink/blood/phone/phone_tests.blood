@@ -1,0 +1,472 @@
+/// Ported from callChecks.java, CommandChecks.java, MediaTests.java, finder.sh and filter.sh.
+namespace phone
+
+priv const A: str = "11111111-2222-4333-8444-555555555555"
+priv const B: str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+priv const C: str = "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+priv const NOW: i64 = 1_800_000_000_000
+
+priv fn str_of(b: std.bytes.Bytes) -> str { b.to_str() ?? "not UTF-8" }
+priv fn said(b: std.bytes.Bytes, part: str) -> bool { str_of(b).contains(part) }
+
+priv fn control(id: str, action: str, target: str, at: i64) -> str {
+    "{\"kind\":\"control\",\"id\":\"$id\",\"action\":\"$action\",\"target\":\"$target\",\"at\":$at}"
+}
+priv fn nth(n: u64) -> str {
+    let s = "${100000000000 + n}"
+    "11111111-2222-4333-8444-$s"
+}
+/// 0 dropped, 1 refused, 2 run.
+priv fn outcome(c: Command) -> u64 { match c { .Drop => 0, .Refuse { .. } => 1, .Run { .. } => 2 } }
+
+test "commands are fresh, well formed and never replayed" {
+    let c = Commands {}
+    let play = control(B, "mediaPlay", A, NOW)
+    assert outcome(c.receive(play, NOW, 1000)) == 2
+    assert outcome(c.receive(play, NOW, 1000)) == 1
+    let upper = control("AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE", "mediaPlay", A, NOW)
+    assert outcome(c.receive(upper, NOW, 1000)) == 1
+    assert outcome(c.receive(control(C, "mediaNext", A, NOW - 12000), NOW, 1000)) == 1
+    assert outcome(c.receive(control(C, "answer", A, NOW + 9000), NOW, 1000)) == 1
+    assert outcome(c.receive("{\"kind\":\"control\",\"id\":\"$C\",\"action\":\"hangup\",\"target\":\"$A\",\"at\":\"1\"}", NOW, 1000)) == 0
+    assert outcome(c.receive("{\"kind\":\"control\",\"id\":\"$C\",\"action\":\"hangup\",\"target\":\"$A\",\"at\":1.5}", NOW, 1000)) == 0
+    assert outcome(c.receive(control(C, "answer", "1-2-3-4-5", NOW), NOW, 1000)) == 0
+    assert outcome(c.receive("{\"kind\":\"control\",\"id\":\"$C\",\"action\":\"ring\",\"target\":\"$A\",\"at\":$NOW,\"another\":\"field\"}", NOW, 1000)) == 0
+    assert outcome(c.receive("[]", NOW, 1000)) == 0
+    assert outcome(c.receive("", NOW, 1000)) == 0
+    assert outcome(c.receive("{\"kind\":\"control\"", NOW, 1000)) == 0
+    // The replay window outlives every timestamp it could accept.
+    assert outcome(c.receive(control(B, "mediaPlay", A, NOW + 14000), NOW + 14000, 15000)) == 1
+    assert outcome(c.receive(control(B, "mediaPlay", A, NOW + 17000), NOW + 17000, 17001)) == 2
+}
+
+test "at most 128 commands are remembered" {
+    let c = Commands {}
+    for i in 0..128u64 { assert outcome(c.receive(control(nth(i), "mediaNext", A, NOW), NOW, 1)) == 2 }
+    assert outcome(c.receive(control(C, "answer", A, NOW), NOW, 1)) == 1
+    assert outcome(c.receive(control(C, "answer", A, NOW + 9000), NOW + 9000, 16001)) == 2
+}
+
+test "each command reaches its own feature" {
+    for a in ["mediaPrevious", "mediaPlay", "mediaPause", "mediaNext"] { assert group(a) == .Media }
+    assert group("ring") == .Finder && group("stopRing") == .Finder
+    for a in ["answer", "decline", "hangup"] { assert group(a) == .Calls }
+    assert group("other") == .Unknown && group("") == .Unknown
+    assert str_of(result_frame(B, .Ok)) == "{\"kind\":\"controlResult\",\"id\":\"$B\",\"ok\":true,\"message\":\"\"}\n"
+    assert said(result_frame(B, no("Unknown phone control")), "\"ok\":false,\"message\":\"Unknown phone control\"")
+}
+
+test "only the current ring can be stopped and an old one cannot restart" {
+    assert find_request("ring", A, true, false, "", "").is_ok()
+    assert !find_request("ring", A, false, false, "", "").is_ok()
+    assert !find_request("ring", B, true, false, A, A).is_ok()
+    assert !find_request("ring", A, true, false, A, A).is_ok()
+    assert !find_request("ring", A, true, false, "", A).is_ok()
+    assert find_request("ring", B, true, false, "", A).is_ok()
+    assert !find_request("stopRing", A, true, false, B, B).is_ok()
+    assert !find_request("stopRing", B, true, false, "", B).is_ok()
+    assert find_request("stopRing", B, false, false, B, B).is_ok()
+    assert find_request("stopRing", A, true, true, A, A).is_ok()
+    assert !find_request("unexpected", A, true, false, "", "").is_ok()
+    assert !find_request("ring", "", true, false, "", "").is_ok()
+    assert !find_request("ring", "invalid", true, false, "", "").is_ok()
+    assert !find_request("ring", A, true, true, "", "").is_ok()
+}
+
+test "calls, other audio and Do Not Disturb block ringing" {
+    assert ring_allowed(0, 1).is_ok() && ring_allowed(0, 4).is_ok()
+    for filter in [0i64, 2, 3] { assert !ring_allowed(0, filter).is_ok() }
+    for mode in [-1i64, 1, 2, 3, 4] { assert !ring_allowed(mode, 1).is_ok() }
+}
+
+test "the chime and vibration end within thirty seconds" {
+    let pcm = chime()
+    assert pcm.len() == RATE * 4
+    assert pcm.len() / 2 * PERIODS * 1000 == RATE * 30000
+    let bytes = pcm.view_of()
+    let loud: u64 = 0
+    for i in 0..RATE * 2 {
+        let raw = bytes[i * 2].to_u16() | (bytes[i * 2 + 1].to_u16() << 8)
+        let v = raw.to_i16().to_i64()
+        if v > 1000 || v < -1000 { loud += 1 }
+    }
+    assert bytes[0] == 0 && bytes[1] == 0 && bytes[pcm.len() - 1] == 0
+    assert loud > RATE / 2 && loud < RATE
+    let p = pulses()
+    let total: i64 = 0
+    for i in 0..p.len() {
+        total += p[i]
+        assert i == 0 || p[i] > 0
+    }
+    assert p.len() == PERIODS * 2 && p[0] == 0 && total <= 30000
+}
+
+priv fn incoming() -> CallNote {
+    CallNote { key: "private", posted: 1, style: 1, trusted: true, has_actions: true, actions: [
+        CallAction { intent: 10, label: "private", is_answer: true, allowed: true },
+        CallAction { intent: 11, label: "private", is_decline: true, allowed: true },
+    ] }
+}
+priv fn ongoing() -> CallNote {
+    CallNote { key: "private", posted: 1, style: 2, trusted: true, has_actions: true, actions: [
+        CallAction { intent: 20, label: "private", is_hangup: true, allowed: true },
+    ] }
+}
+priv fn offers_call(s: Calls, role: str) -> bool { said(s.frame(true), "\"can$role\":true") }
+priv fn call_is(s: Calls, state: str) -> bool {
+    let f = str_of(s.frame(true))
+    f.contains("\"state\":\"$state\"") && !f.contains("private")
+}
+
+test "an incoming call offers single-use actions" {
+    let s = Calls {}
+    assert call_is(s, "idle")
+    s.refresh([incoming()], true, A)
+    assert call_is(s, "ringing")
+    assert offers_call(s, "Answer") && offers_call(s, "Decline") && !offers_call(s, "Hangup")
+    assert s.act("anything", A).is_err() && s.act("answer", "bad-id").is_err()
+    s.refresh([incoming()], true, B)
+    assert said(s.frame(true), A)
+    assert s.act("answer", A) == .Ok(10)
+    s.refresh([incoming()], true, B)
+    assert s.act("decline", A).is_err()
+    assert !offers_call(s, "Answer") && !offers_call(s, "Decline")
+    s.refresh([ongoing()], true, B)
+    assert call_is(s, "active") && !offers_call(s, "Answer") && offers_call(s, "Hangup")
+    assert s.act("hangup", A).is_err()
+    assert s.act("hangup", B) == .Ok(20)
+    s.removed("private")
+    s.refresh([], true, C)
+    assert call_is(s, "idle")
+}
+
+test "replaced, missing and ambiguous calls refuse actions" {
+    let s = Calls {}
+    s.refresh([incoming()], true, A)
+    let later = incoming()
+    later.posted = 2
+    s.refresh([later], true, B)
+    assert s.act("answer", A).is_err() && said(s.frame(true), B)
+    s.refresh([], true, C)
+    assert s.act("answer", B).is_err() && call_is(s, "idle")
+    let second = ongoing()
+    second.key = "private-second-call"
+    s.refresh([incoming(), second.clone()], true, A)
+    assert !offers_call(s, "Answer") && !offers_call(s, "Decline") && !offers_call(s, "Hangup")
+    s.refresh([incoming()], true, B)
+    assert offers_call(s, "Answer") && said(s.frame(true), B)
+    // A hidden second call still makes the visible one ambiguous.
+    second.secret = true
+    s.refresh([incoming(), second], true, C)
+    assert !offers_call(s, "Answer")
+}
+
+test "untrusted, secret, locked and video calls lose their actions" {
+    let s = Calls {}
+    let n = incoming()
+    n.trusted = false
+    s.refresh([n], true, A)
+    assert call_is(s, "ringing") && !offers_call(s, "Answer") && !offers_call(s, "Decline")
+    n = incoming()
+    n.secret = true
+    s.refresh([n], true, A)
+    assert call_is(s, "idle")
+    n = incoming()
+    n.actions[0].allowed = false
+    s.refresh([n], true, A)
+    assert !offers_call(s, "Answer") && offers_call(s, "Decline")
+    n = incoming()
+    n.video = true
+    s.refresh([n], true, A)
+    assert !offers_call(s, "Answer") && offers_call(s, "Decline")
+    n = incoming()
+    n.actions[0].is_answer = false
+    s.refresh([n], true, A)
+    assert !offers_call(s, "Answer") && offers_call(s, "Decline")
+    n = incoming()
+    n.actions[1].intent = 10
+    s.refresh([n], true, A)
+    assert !offers_call(s, "Answer") && !offers_call(s, "Decline")
+    n = incoming()
+    n.style = 3
+    s.refresh([n], true, A)
+    assert call_is(s, "unknown") && !offers_call(s, "Answer")
+    s.refresh([incoming()], false, A)
+    assert call_is(s, "ringing") && !offers_call(s, "Answer") && !offers_call(s, "Decline")
+}
+
+priv fn legacy(first: str) -> CallNote {
+    CallNote { key: "k", posted: 1, trusted: true, has_actions: true, actions: [
+        CallAction { intent: 1, label: first.clone(), allowed: true },
+        CallAction { intent: 2, label: "Reject", allowed: true },
+    ] }
+}
+
+test "older dialers need exact, unambiguous labels" {
+    let s = Calls {}
+    s.refresh([legacy("Answer")], true, A)
+    assert call_is(s, "ringing") && offers_call(s, "Answer") && offers_call(s, "Decline")
+    s.refresh([legacy("Answer with video")], true, A)
+    assert !offers_call(s, "Answer")
+    s.refresh([legacy("Decline")], true, A)
+    assert !offers_call(s, "Answer") && !offers_call(s, "Decline")
+    s.refresh([legacy("End call")], true, A)
+    assert call_is(s, "unknown") && !offers_call(s, "Hangup") && !offers_call(s, "Decline")
+}
+
+priv const RADIO: Player = Player { token: 1, state: 2, actions: 4 }
+priv const MUSIC: Player = Player { token: 2, state: 3, actions: 2 | 16 | 32 }
+
+test "a playing session wins and only its own commands run" {
+    let m = Media {}
+    assert said(m.off(true), "\"enabled\":true,\"active\":false,\"target\":\"\"")
+    assert m.choose([RADIO, MUSIC], A) == .Some(1)
+    let f = str_of(m.frame("Song", "Artist", false))
+    assert f.contains("\"playing\":true,\"title\":\"Song\",\"artist\":\"Artist\",\"canPlay\":false,\"canPause\":true,\"canNext\":true,\"canPrevious\":true")
+    assert !m.act("mediaNext", "").is_ok() && !m.act("mediaPrevious", B).is_ok()
+    assert !m.act("mediaPlay", A).is_ok() && !m.act("other", A).is_ok()
+    assert m.act("mediaPrevious", A).is_ok() && m.act("mediaNext", A).is_ok() && m.act("mediaPause", A).is_ok()
+    assert m.choose([Player { token: 2, state: 2, actions: 4 }], B) == .Some(0)
+    assert said(m.frame("", "", true), "\"target\":\"$A\",\"playing\":false")
+    assert !m.act("mediaNext", A).is_ok() && m.act("mediaPlay", A).is_ok()
+    assert m.choose([Player { token: 9, state: 6, actions: 0 }, RADIO], B) == .Some(0)
+    assert m.choose([Player { token: 9, state: 0, actions: 4 }], B) is .None
+    assert !m.act("mediaPlay", A).is_ok()
+}
+
+test "a new session, a reset or an old target cannot be controlled" {
+    let m = Media {}
+    let _ = m.choose([MUSIC], A)
+    let _ = m.choose([RADIO], B)
+    assert !m.act("mediaPlay", A).is_ok() && m.act("mediaPlay", B).is_ok()
+    let _ = m.off(false)
+    assert !m.act("mediaPlay", B).is_ok()
+    let _ = m.choose([RADIO], C)
+    assert !m.act("mediaPlay", B).is_ok()
+}
+
+test "media updates repeat only when forced and hide sensitive titles" {
+    let m = Media {}
+    let _ = m.choose([MUSIC], A)
+    let f = m.frame("New\nsong", "my password: x", false)
+    assert said(f, "\"title\":\"New song\",\"artist\":\"\"")
+    m.sent(f)
+    assert m.frame("New\nsong", "my password: x", false).len() == 0
+    assert m.frame("New\nsong", "my password: x", true).len() > 0
+    assert display(" a\u{200b}b\u{2028} ") == "a b"
+    assert display("Déjà 🌎") == "Déjà 🌎"
+}
+
+test "alerts skip private apps, repeats and unmatched removals" {
+    let n = Note { pkg: "com.chat", own: "local.galaxylink" }
+    assert alert_allowed(n)
+    for pkg in ["", "android", "com.android.systemui", "local.galaxylink", "com.x.Authenticator2", "my.BANKING.app", "com.google.wallet", "a.otp.b"] {
+        assert !alert_allowed(Note { pkg: pkg.clone(), own: "local.galaxylink" })
+    }
+    assert !alert_allowed(Note { secret: true, ..n.clone() })
+    assert !alert_allowed(Note { ongoing: true, ..n.clone() })
+    assert !alert_allowed(Note { service: true, ..n.clone() })
+    assert !alert_allowed(Note { transport: true, ..n.clone() })
+    let a = Alerts {}
+    assert a.notice("k", "Chat", " ", "", true).len() == 0
+    assert said(a.notice("k", "Chat", "Ann", "hi \"you\"", true), "\"title\":\"Chat\",\"body\":\"Ann — hi \\\"you\\\"\"")
+    // Not queued, so the same alert is offered again.
+    assert a.notice("k", "Chat", "Ann", "hi \"you\"", true).len() > 0
+    a.queued()
+    assert a.notice("k", "Chat", "Ann", "hi \"you\"", true).len() == 0
+    assert said(a.notice("k", "Chat", "Ann", "secret", false), "\"body\":\"New notification\"")
+    assert said(a.notice("k", "Chat", "Ann", "password: x", true), "\"body\":\"New notification\"")
+    assert a.removed("other").len() == 0
+    assert said(a.removed("k"), "\"kind\":\"remove\"")
+    assert a.removed("k").len() == 0
+}
+
+test "only the newest 256 alerts are remembered" {
+    let a = Alerts {}
+    for i in 0..257u64 {
+        let _ = a.notice("key $i", "Chat", "hello", "", true)
+        a.queued()
+    }
+    assert a.removed("key 0").len() == 0
+    assert a.removed("key 1").len() > 0 && a.removed("key 256").len() > 0
+}
+
+test "digests match Java's" {
+    assert digest("abc") == "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+}
+
+test "only explicit copy controls and confirmations count" {
+    for s in ["Copy", "copy text", " COPY LINK ", "Copy link address", "Copy to clipboard", "copy to the clipboard"] { assert copy_event(true, s) == 1 }
+    for s in ["Copied", "copied!", "Text copied", "Link copied to clipboard.", "Copied to the clipboard"] { assert copy_event(false, s) == 1 }
+    for s in ["Copy image", "copy photo to clipboard", "Copy screenshot"] { assert copy_event(true, s) == 2 }
+    for s in ["Image copied", "Picture has been copied.", "copied photo to clipboard", "Copied screenshot!"] { assert copy_event(false, s) == 2 }
+    for s in ["", "Copyright", "copy that", "Copied", "copy.", "Don't copy"] { assert copy_event(true, s) == 0 }
+    for s in ["", "Copy", "I copied it", "copied..", "text copied text"] { assert copy_event(false, s) == 0 }
+}
+
+test "the clipboard is sent only when it is new, ours to send and not sensitive" {
+    let c = Clip { automatic: true, time: 1000, since: 900, last: 0, now: 1200 }
+    assert clip_choice(c) == .Text
+    assert clip_choice(Clip { time: 899, ..c }) == .Wait
+    assert clip_choice(Clip { last: 1000, ..c }) == .Wait
+    assert clip_choice(Clip { now: 4001, ..c }) == .Wait
+    assert clip_choice(Clip { from_mac: true, ..c }) == .Wait
+    assert clip_choice(Clip { empty: true, ..c }) == .Wait
+    assert clip_choice(Clip { empty: true }) == .Empty
+    assert clip_choice(Clip { sensitive: true, ..c }) == .Sensitive
+    assert clip_choice(Clip { image_only: true, ..c }) == .Wait
+    assert clip_choice(Clip { image_only: true, uri: true, ..c }) == .Image
+    assert clip_choice(Clip { from_mac: true, now: 99999 }) == .Text
+    assert clip_frame("password: sample").len() == 0
+    assert str_of(clip_frame("a \"b\"\n")) == "{\"kind\":\"clip\",\"text\":\"a \\\"b\\\"\\n\"}\n"
+}
+
+test "lines from the Mac decode or end the session" {
+    assert inbound("{\"kind\":\"ping\"}") is .Ping
+    assert inbound("{\"kind\":\"route\",\"active\":true}") is .Route { active: true }
+    assert inbound("{\"kind\":\"route\"}") is .Invalid
+    assert inbound("nope") is .Invalid && inbound("[1]") is .Invalid && inbound("") is .Invalid
+    assert inbound("{\"kind\":\"later\"}") is .Ignored
+    match inbound("{\"kind\":\"ack\",\"imageProgress\":\"x\",\"offset\":4096}") {
+        .Ack { job, progress, diagnostic, offset } => assert job == "x" && progress && !diagnostic && offset == 4096
+        _ => assert false
+    }
+    match inbound("{\"kind\":\"ack\"}") { .Ack { job, .. } => assert job == "", _ => assert false }
+    match inbound("{\"kind\":\"probe\",\"pairingAddress\":\"AA\",\"imageTest\":true}") {
+        .Probe { address, image } => assert address == .Some("AA") && image
+        _ => assert false
+    }
+    match inbound("{\"kind\":\"clip\",\"text\":\"h\\u00e9\"}") { .Clip { text } => assert text == "hé", _ => assert false }
+}
+
+test "image chunks carry standard base64 and their offset" {
+    assert str_of(image_start("x", false)) == "{\"kind\":\"image\",\"id\":\"x\",\"start\":true}\n"
+    let part: [u8; 4] = [255, 254, 253, 0]
+    assert str_of(image_chunk("x", true, 8, 12, part)) == "{\"kind\":\"imageTest\",\"id\":\"x\",\"offset\":8,\"size\":12,\"data\":\"//79AA==\"}\n"
+    let full: Vec<u8> = Vec.filled<u8>(chunk_size(false), 7)
+    let f = image_chunk(A, false, 0, 8388608, full)
+    assert f.len() > 43690 && f.len() < FRAME_LIMIT
+}
+
+test "retry delays start short, double and stop growing" {
+    let d: i64 = 0
+    let seen: Vec<i64> = []
+    for _ in 0..7u64 {
+        d = backoff(.Wifi, d)
+        seen.push(d)
+    }
+    assert seen == [1, 2, 4, 8, 15, 15, 15]
+    assert backoff(.Bluetooth, 0) == 2 && backoff(.Bluetooth, 16) == 30
+    assert backoff(.Mobile, 0) == 3 && backoff(.Mobile, 96) == 120 && backoff(.Mobile, std.i64.MAX) == 120
+}
+
+priv fn row(v: Vec<View>, key: str) -> View {
+    for x in v { if x.key == key { return x.clone() } }
+    View { look: .Text, key: "missing" }
+}
+
+test "the settings screen keeps its rows and reflects each state" {
+    let off = screen(Facts {})
+    let on = screen(Facts { connected: true, ringing: true, listening: true, detecting: true, pairing: .Bonded, sdk: 30 })
+    assert off.len() == on.len()
+    for i in 0..off.len() { assert off[i].key == on[i].key && off[i].look == on[i].look }
+    assert off[2].color == BLUE && on[2].color == GREEN
+    assert !row(off, "stopRing").shown && row(on, "stopRing").shown
+    assert row(off, "nearby").shown && !row(on, "nearby").shown
+    assert !row(on, "mobile").shown
+    assert row(on, "notifications").text == "Manage notification access"
+    assert row(on, "detection").text == "Manage copy detection"
+    let pair = row(on, "pair")
+    assert pair.shown && !pair.enabled && pair.text == "Mac paired for Bluetooth"
+    assert !row(off, "test").enabled && row(on, "test").enabled
+    let calls = screen(Facts { on: Options { calls: false }, pairing: .None })
+    assert !row(calls, "callActions").enabled && !row(calls, "pair").shown
+}
+
+test "connection words follow the active route" {
+    assert link_status(false, 1, "x") == "Paused"
+    assert link_status(true, 0, "Looking for your Mac") == "Looking for your Mac"
+    assert link_status(true, 3, "") == "Connected over mobile data"
+    assert radio_status(true, true, true, false, "") == "Mac nearby · Bluetooth connected"
+    assert radio_status(true, true, false, false, "x") == "Allow Nearby devices to use Bluetooth"
+    assert mobile_status(true, true, 3, "x") == "Connected directly over mobile data"
+}
+
+test "packed arguments refuse truncated input" {
+    let r = Reply.new()
+    r.int(-5)
+    r.text("é")
+    r.flag(true)
+    let whole = std.bytes.Bytes.new()
+    whole.push_bytes(r.view_of())
+    let a = Args.new(whole)
+    assert a.int()? == -5 && a.text()? == "é" && a.flag()?
+    assert (try { a.int()?; false } catch { std.Malformed { .. } => true })
+    let long = std.bytes.Bytes.new()
+    long.push_u32_le(4_000_000_000)
+    let b = Args.new(long)
+    assert (try { let _ = b.text()?; false } catch { std.Malformed { .. } => true })
+}
+
+priv fn asked(op: i32, move r: Reply) -> Args fails { std.Malformed } {
+    let out = Reply.new()
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(r.view_of())
+    ask(op, mut Args.new(b), mut out)?
+    let back = std.bytes.Bytes.new()
+    back.push_bytes(out.view_of())
+    Args.new(back)
+}
+priv fn routed(mut s: App, medium: i64, id: i64, on: bool) -> i64 fails { std.Malformed } {
+    let r = Reply.new()
+    r.int(id)
+    r.int(medium)
+    r.flag(on)
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(r.view_of())
+    let out = Reply.new()
+    run(mut s, 1, mut Args.new(b), mut out)?
+    let back = std.bytes.Bytes.new()
+    back.push_bytes(out.view_of())
+    let a = Args.new(back)
+    a.int()?
+}
+
+test "late route messages never displace a better or newer connection" {
+    let s = App {}
+    assert routed(mut s, 1, 1, true)? == 1
+    assert routed(mut s, 2, 2, true)? == 1
+    assert routed(mut s, 2, 2, false)? == 1
+    let _ = routed(mut s, 2, 2, true)?
+    assert routed(mut s, 1, 1, false)? == 2
+    assert routed(mut s, 2, 3, true)? == 3
+    assert routed(mut s, 2, 2, false)? == 3
+    assert routed(mut s, 1, 1, true)? == 1
+    let _ = routed(mut s, 2, 3, false)?
+    assert routed(mut s, 1, 1, false)? == 0
+    assert routed(mut s, 3, 4, true)? == 4
+    assert routed(mut s, 2, 2, true)? == 2
+    assert routed(mut s, 3, 4, true)? == 2
+    assert routed(mut s, 1, 1, true)? == 1
+    let _ = routed(mut s, 2, 2, false)?
+    assert routed(mut s, 3, 4, false)? == 1
+    let _ = routed(mut s, 3, 4, true)?
+    assert routed(mut s, 1, 1, false)? == 4
+    assert routed(mut s, 3, 5, true)? == 5
+    assert routed(mut s, 3, 4, false)? == 5
+    assert routed(mut s, 3, 5, false)? == 0
+}
+
+test "text from the Mac is filtered before Java sees it" {
+    let r = Reply.new()
+    r.text("{\"kind\":\"clip\",\"text\":\"password: sample\"}")
+    let a = asked(100, move r)?
+    assert a.int()? == 7 && a.text()? == ""
+}
+
+test "the filter agrees with v1.6 on the shared samples" {
+    for s in ["Galaxy link check", "hello 🌎", "line one\nline two"] { assert wire.allowed(s) }
+    for s in ["", "   ", "verification code 123456", "password: sample", "Authorization: sample", "https://sample:sample@example.invalid"] {
+        assert !wire.allowed(s)
+    }
+}

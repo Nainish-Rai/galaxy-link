@@ -1,1 +1,141 @@
+/// The wire protocol both devices speak: newline-delimited JSON objects of at most 128 KiB, the
+/// choice between routes, and the checks on who may connect. No I/O happens here.
 namespace wire
+
+/// Longest accepted line, without its newline.
+pub const MAX_LINE: u64 = 131072
+
+/// Media in order of preference, highest first.
+@derive(Copy, Eq, Show)
+pub enum Medium { Wifi, Bluetooth, Mobile }
+
+pub fn Medium.index(m: Medium) -> u64 {
+    match m { .Wifi => 0, .Bluetooth => 1, .Mobile => 2 }
+}
+
+/// The name used in `connected` messages.
+pub fn Medium.name(m: Medium) -> str {
+    match m { .Wifi => "wifi", .Bluetooth => "bluetooth", .Mobile => "mobile" }
+}
+
+/// One authenticated session per medium. Only the active one carries content. Sessions are
+/// non-zero ids that are never reused, so an event from a replaced session changes nothing.
+@derive(Copy, Eq, Show)
+pub struct Routes { priv ids: [u64; 3] = [0, 0, 0] }
+
+pub fn Routes.new() -> Routes { Routes {} }
+
+pub fn Routes.get(r: Routes, m: Medium) -> u64 { r.ids[m.index()] }
+
+/// Makes `id` the session for `m` and returns the one it replaced, or 0.
+pub fn Routes.open(mut r: Routes, m: Medium, id: u64) -> u64 {
+    let old = r.ids[m.index()]
+    r.ids[m.index()] = id
+    old
+}
+
+/// Drops `id` if it still is the session for `m`. A late close of a replaced one returns false.
+pub fn Routes.close(mut r: Routes, m: Medium, id: u64) -> bool {
+    if id == 0 || r.ids[m.index()] != id { return false }
+    r.ids[m.index()] = 0
+    true
+}
+
+/// The phone's side: the Mac promoted or demoted `id`. Demotions may arrive after a newer
+/// session opened, and promotions of a lower medium never displace a higher one.
+pub fn Routes.route(mut r: Routes, m: Medium, id: u64, enabled: bool) {
+    if enabled { let _ = r.open(m, id) } else { let _ = r.close(m, id) }
+}
+
+pub fn Routes.selected(r: Routes) -> Option<Medium> {
+    if r.ids[0] != 0 { return .Some(.Wifi) }
+    if r.ids[1] != 0 { return .Some(.Bluetooth) }
+    if r.ids[2] != 0 { return .Some(.Mobile) }
+    .None
+}
+
+/// The session that carries content, or 0.
+pub fn Routes.active(r: Routes) -> u64 {
+    match r.selected() { .Some(m) => r.get(m), .None => 0 }
+}
+
+/// The `route` line that tells a phone session its role.
+pub fn Routes.role(r: Routes, id: u64) -> str {
+    if id == r.active() { "{\"kind\":\"route\",\"active\":true}\n" } else { "{\"kind\":\"route\",\"active\":false}\n" }
+}
+
+/// What to tell the app after routes changed from `before`, or `None` when it would not notice.
+pub fn Routes.change(r: Routes, before: Routes) -> Option<str> {
+    let nearby = r.get(.Bluetooth) != 0
+    if before.active() == r.active() && (before.get(.Bluetooth) != 0) == nearby { return .None }
+    match r.selected() {
+        .Some(m) => .Some("{\"kind\":\"connected\",\"medium\":\"${m.name()}\",\"nearby\":$nearby}\n")
+        .None => .Some("{\"kind\":\"disconnected\"}\n")
+    }
+}
+
+/// An IPv4 address of this machine, in host byte order, with its subnet prefix length.
+@derive(Copy, Eq, Show)
+pub struct Net { pub addr: u32, pub prefix: u32 }
+
+/// RFC 1918.
+pub fn is_private(ip: u32) -> bool {
+    ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8
+}
+
+/// Whether `remote` sits on the subnet of the interface that owns `local`, both private.
+pub fn same_lan(local: u32, remote: u32, nets: [Net]) -> bool {
+    if !is_private(local) || !is_private(remote) { return false }
+    for n in nets {
+        if n.addr != local || n.prefix > 32 { continue }
+        if n.prefix == 0 || (local ^ remote) >> (32 - n.prefix) == 0 { return true }
+    }
+    false
+}
+
+/// Splits a byte stream into lines of at most `MAX_LINE` bytes. `push` what arrived, then take
+/// lines with `next` until it returns `None`. A longer line is fatal: drop the connection.
+pub struct Lines {
+    priv buf: std.bytes.Bytes
+    priv at: u64
+    priv scanned: u64
+    priv broken: bool
+}
+
+pub fn Lines.new() -> Lines { Lines { buf: std.bytes.Bytes.new(), at: 0, scanned: 0, broken: false } }
+
+pub fn Lines.push(mut l: Lines, chunk: [u8]) {
+    if l.broken { return }
+    if l.at == l.buf.len() {
+        // Do not hold on to a picture's worth of memory between messages.
+        if l.buf.cap() > 65536 { l.buf = std.bytes.Bytes.new() } else { l.buf.clear() }
+        l.at = 0
+        l.scanned = 0
+    } else if l.at > 0 {
+        l.buf.consume(l.at)
+        l.scanned -= l.at
+        l.at = 0
+    }
+    l.buf.push_bytes(chunk)
+}
+
+/// The next line without its newline.
+pub fn Lines.next(mut l: Lines) -> Option<[u8]> {
+    if l.broken { return .None }
+    let end = l.buf.len()
+    let i = std.bytes.find_byte(l.buf.view_of(), l.scanned, end, '\n')
+    l.scanned = i
+    if i - l.at > MAX_LINE {
+        l.broken = true
+        l.buf = std.bytes.Bytes.new()
+        return .None
+    }
+    if i == end { return .None }
+    let from = l.at
+    l.at = i + 1
+    l.scanned = i + 1
+    .Some(l.buf.view_range(from, i))
+}
+
+/// Whether a line exceeded `MAX_LINE`.
+pub fn Lines.overflowed(l: Lines) -> bool { l.broken }

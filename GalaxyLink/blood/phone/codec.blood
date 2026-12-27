@@ -1,0 +1,46 @@
+/// The packed arguments and answers that cross JNI, little-endian. An integer or boolean is 8
+/// bytes. Text and bytes are a 4-byte length, then the data. `Core.java` holds the other half.
+namespace phone
+
+pub struct Args { priv b: std.bytes.Bytes, priv at: u64 = 0 }
+
+pub fn Args.new(move b: std.bytes.Bytes) -> Args { Args { b: move b } }
+
+pub fn Args.int(mut a: Args) -> i64 fails { std.Malformed } {
+    if a.b.len() - a.at < 8 { fail std.Malformed { at: a.at } }
+    let v = std.bytes.load_u64_le(a.b.view_of(), a.at)
+    a.at += 8
+    v.to_i64()
+}
+
+pub fn Args.flag(mut a: Args) -> bool fails { std.Malformed } { a.int()? == 1 }
+
+pub fn Args.text(mut a: Args) -> str fails { std.Malformed } {
+    if a.b.len() - a.at < 4 { fail std.Malformed { at: a.at } }
+    let n = std.bytes.load_u32_le(a.b.view_of(), a.at).to_u64()
+    let from = a.at + 4
+    if n > a.b.len() - from { fail std.Malformed { at: a.at } }
+    a.at = from + n
+    std.text.from_utf8_slice(a.b.view_range(from, from + n))?
+}
+
+pub struct Reply { priv b: std.bytes.Bytes }
+
+pub fn Reply.new() -> Reply { Reply { b: std.bytes.Bytes.new() } }
+pub fn Reply.view_of(r: Reply) -> [u8] { r.b.view_of() }
+pub fn Reply.int(mut r: Reply, v: i64) { r.b.push_u64_le(v.to_u64()) }
+pub fn Reply.flag(mut r: Reply, v: bool) { r.int(if v { 1 } else { 0 }) }
+pub fn Reply.text(mut r: Reply, s: str) {
+    r.b.push_u32_le(s.len().to_u32())
+    r.b.push_str(s)
+}
+pub fn Reply.bytes(mut r: Reply, s: [u8]) {
+    r.b.push_u32_le(s.len().to_u32())
+    r.b.push_bytes(s)
+}
+pub fn Reply.verdict(mut r: Reply, v: Verdict) {
+    match v {
+        .Ok => r.int(1)
+        .No(reason) => { r.int(0); r.text(reason) }
+    }
+}

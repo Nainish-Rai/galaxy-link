@@ -1,0 +1,64 @@
+// A local stand-in for PeerServer. It relays envelopes between registered IDs and logs them.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"sync"
+
+	"github.com/coder/websocket"
+)
+
+func main() {
+	var mu sync.Mutex
+	peers := map[string]*websocket.Conn{}
+	log, _ := os.Create(os.Args[4])
+	tamper := os.Getenv("TAMPER") == "1"
+	http.HandleFunc("/peerjs", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		c.SetReadLimit(1 << 20)
+		id := r.URL.Query().Get("id")
+		mu.Lock()
+		peers[id] = c
+		log.WriteString("JOIN " + id + " key=" + r.URL.Query().Get("key") + " token=" + r.URL.Query().Get("token") + "\n")
+		mu.Unlock()
+		ctx := context.Background()
+		c.Write(ctx, websocket.MessageText, []byte(`{"type":"OPEN"}`))
+		for {
+			_, b, err := c.Read(ctx)
+			if err != nil {
+				break
+			}
+			var m map[string]any
+			if json.Unmarshal(b, &m) != nil {
+				continue
+			}
+			mu.Lock()
+			log.WriteString(string(b) + "\n")
+			dst, _ := m["dst"].(string)
+			to := peers[dst]
+			mu.Unlock()
+			if to == nil {
+				continue
+			}
+			m["src"] = id
+			delete(m, "dst")
+			if tamper {
+				m["payload"].(map[string]any)["connectionId"] = "dc_TAMPERED"
+			}
+			out, _ := json.Marshal(m)
+			to.Write(ctx, websocket.MessageText, out)
+		}
+		mu.Lock()
+		if peers[id] == c {
+			delete(peers, id)
+		}
+		mu.Unlock()
+	})
+	panic(http.ListenAndServeTLS("127.0.0.1:"+os.Args[1], os.Args[2], os.Args[3], nil))
+}

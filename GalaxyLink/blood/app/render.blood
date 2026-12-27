@@ -1,0 +1,75 @@
+/// Draws `state.Row`s as an `NSMenu`. Clicks carry the row's action ID in the item's tag.
+namespace app
+
+@derive(Copy)
+@repr(C) struct Rect { x: f64, y: f64, w: f64, h: f64 }
+
+priv const FLEXIBLE_WIDTH: u64 = 2
+priv const MOMENTARY: u64 = 2
+priv const SEPARATED: i64 = 8
+priv const FILL_EQUALLY: i64 = 2
+
+priv fn symbol(name: str, label: str) -> Option<ns.Obj> needs { Kit, ns.Rt } {
+    Kit.symbol(Kit.image_cls(), ns.text(name), if label.is_empty() { .None } else { .Some(ns.text(label)) })
+}
+
+/// Replaces what `menu` shows. `target` answers `row:`, `segment:` and the picker's delegate calls.
+fn fill(menu: ns.Obj, rows: Vec<state.Row>, target: ns.Obj) needs { Kit, ns.Rt } {
+    Kit.remove_all(menu)
+    for r in rows { Kit.add_item(menu, menu_item(r, target)) }
+}
+
+/// An autoreleased item for one row.
+priv fn menu_item(r: state.Row, target: ns.Obj) -> ns.Obj needs { Kit, ns.Rt } {
+    match r.kind {
+        .Separator => return Kit.separator(Kit.item_cls())
+        .Header => return Kit.section(Kit.item_cls(), ns.text(r.title))
+        _ => {}
+    }
+    let clickable = r.kind == .Item && r.action != 0
+    let action: Option<ns.Sel> = if clickable { .Some(ns.sel("row:")) } else { .None }
+    let item = Kit.autorelease(Kit.init_item(ns.Rt.alloc(Kit.item_cls()), ns.text(r.title), action, ns.text("")))
+    Kit.set_target(item, target)
+    Kit.set_tag(item, r.action.to_i64())
+    Kit.set_enabled(item, r.enabled)
+    Kit.set_state(item, if r.checked { 1 } else { 0 })
+    if !r.subtitle.is_empty() { Kit.set_subtitle(item, ns.text(r.subtitle)) }
+    if !r.symbol.is_empty() { Kit.set_image(item, symbol(r.symbol, if r.enabled { r.title } else { "" })) }
+    if r.kind == .Submenu { Kit.set_submenu(item, submenu(r, target)) }
+    if r.kind == .Segments { Kit.set_view(item, segments(r.children, target)) }
+    item
+}
+
+priv fn submenu(r: state.Row, target: ns.Obj) -> ns.Obj needs { Kit, ns.Rt } {
+    let sub = Kit.autorelease(Kit.init_title(ns.Rt.alloc(Kit.menu_cls()), ns.text(r.title)))
+    Kit.set_autoenables(sub, false)
+    // The phone picker asks Bluetooth for its rows, so it fills itself when it opens.
+    if r.action == calls.PICKER { Kit.set_delegate(sub, .Some(target)) } else { fill(sub, r.children, target) }
+    sub
+}
+
+priv fn segments(rows: Vec<state.Row>, target: ns.Obj) -> ns.Obj needs { Kit, ns.Rt } {
+    let box = Kit.autorelease(Kit.init_frame(ns.Rt.alloc(Kit.view_cls()), Rect { x: 0.0, y: 0.0, w: 225.0, h: 36.0 }))
+    Kit.set_autoresizing(box, FLEXIBLE_WIDTH)
+    let bar = Kit.autorelease(Kit.init_frame(ns.Rt.alloc(Kit.segmented_cls()), Rect { x: 15.0, y: 4.0, w: 195.0, h: 28.0 }))
+    Kit.set_autoresizing(bar, FLEXIBLE_WIDTH)
+    Kit.set_tracking(bar, MOMENTARY)
+    Kit.set_style(bar, SEPARATED)
+    Kit.set_distribution(bar, FILL_EQUALLY)
+    Kit.set_segments(bar, rows.len().to_i64())
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let at = i.to_i64()
+        match symbol(r.symbol, r.title) {
+            .Some(image) => Kit.segment_image(bar, image, at)
+            .None => Kit.segment_label(bar, ns.text(r.title), at)
+        }
+        Kit.segment_tooltip(bar, ns.text(r.title), at)
+        Kit.segment_enabled(bar, r.enabled, at)
+        Kit.segment_tag(bar, r.action.to_i64(), at)
+    }
+    Kit.set_target(bar, target)
+    Kit.set_action(bar, ns.sel("segment:"))
+    Kit.add_subview(box, bar)
+    box
+}

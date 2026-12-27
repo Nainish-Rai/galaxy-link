@@ -1,0 +1,18 @@
+/// A separate program for checking the whole app without the installed one noticing: its own
+/// directory, preferences, pasteboard and ports, and nothing that could prompt.
+namespace app.smoke
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let dir = std.sys.Env.var("GL_SMOKE_DIR") ?? ""
+    let base = std.num.parse_u64(std.sys.Env.var("GL_SMOKE_PORT") ?? "") ?? 0
+    if dir.is_empty() || base < 50_000 || base > 65_000 { return 2 }
+    let quit = std.num.parse_u64(std.sys.Env.var("GL_SMOKE_QUIT_MS") ?? "") ?? 0
+    provide { app.Mac } {
+        if quit > 0 { app.quit_after(quit) }
+        app.launch(app.Config {
+            dir: dir.clone(), suite: "local.galaxylink.smoke.prefs", board: "local.galaxylink.smoke", helper: "$dir/helper"
+            ports: tlslink.Ports { wifi: base.to_u16(), bluetooth: (base + 1).to_u16(), mobile: (base + 2).to_u16() }
+            system: false
+        })
+    }
+}

@@ -1,0 +1,163 @@
+/// Signed rendezvous packets exchanged through PeerServer. A signature from the USB-provisioned
+/// discovery pair binds the public candidates and the DTLS fingerprint. Matches `direct/signal.go`.
+///
+///     Discovery.new(key: [u8], mac: bool) -> Option<Discovery>   // the 32-byte ECDH secret
+///     d.id() / d.peer_id() -> str                                // 32 lowercase hex characters
+///     d.encode(kind: SdpKind, request_id, sdp, now_s) -> str     // the envelope to send; filters the SDP
+///     d.decode(text: str, want: SdpKind, request_id, now_s) -> Inbound   // "" accepts any request ID
+///     public_sdp(raw) -> str
+///     public_ip(text) -> bool                                    // also the remote candidate filter
+///
+/// The phone makes `request_id` as "dc_" plus 26 random base32 characters. The Mac answers with the
+/// ID from the offer.
+namespace state
+
+@derive(Copy, Eq, Show)
+pub enum SdpKind { Offer, Answer }
+
+@derive(Eq, Show)
+pub enum Inbound {
+    /// Unrelated, unsigned, expired or replayed for another request. Keep reading.
+    Ignore,
+    /// The server reported EXPIRE or ERROR, or sent something undecodable. Reconnect.
+    Closed,
+    Accept { id: str, sdp: str },
+}
+
+pub struct Discovery { priv mac: bool, priv mac_id: str, priv phone_id: str, priv sign: [u8; 32] }
+
+priv const PREFIX: str = "Galaxy Link discovery v1 "
+
+priv fn derive_key(key: [u8], label: str) -> [u8; 32] fails { std.crypto.HkdfError } {
+    let prk = std.crypto.hkdf_sha256_extract([0u8; 32], key)
+    let info = PREFIX.clone()
+    info.push(label)
+    let okm: [u8; 32] = [0u8; 32]
+    std.crypto.hkdf_sha256_expand_into(prk, info, mut okm)?
+    okm
+}
+
+pub fn Discovery.new(key: [u8], mac: bool) -> Option<Discovery> {
+    if key.len() != 32 { return .None }
+    try {
+        .Some(Discovery {
+            mac,
+            mac_id: std.enc.hex_str(derive_key(key, "id mac")?[0..16]),
+            phone_id: std.enc.hex_str(derive_key(key, "id phone")?[0..16]),
+            sign: derive_key(key, "authenticate SDP")?,
+        })
+    } catch { std.crypto.HkdfError.OutputTooLong => .None }
+}
+
+pub fn Discovery.id(d: Discovery) -> str { if d.mac { d.mac_id.clone() } else { d.phone_id.clone() } }
+pub fn Discovery.peer_id(d: Discovery) -> str { if d.mac { d.phone_id.clone() } else { d.mac_id.clone() } }
+
+priv fn SdpKind.lower(k: SdpKind) -> str { match k { .Offer => "offer", .Answer => "answer" } }
+priv fn SdpKind.upper(k: SdpKind) -> str { match k { .Offer => "OFFER", .Answer => "ANSWER" } }
+
+/// RFC 3339 UTC seconds, such as `2026-12-28T02:14:00Z`. `None` outside the clock's range.
+priv fn stamp(at: i64) -> Option<str> {
+    if at < 0 || at > 9_000_000_000 { return .None }
+    .Some(std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000_000 }))
+}
+
+priv fn sign_packet(d: Discovery, kind: SdpKind, id: str, at: i64, sdp: str) -> Option<[u8; 32]> {
+    let .Some(time) = stamp(at) else { return .None }
+    let h = std.crypto.HmacSha256.new(d.sign)
+    h.update(kind.lower())
+    h.update("\0")
+    h.update(id)
+    h.update("\0")
+    h.update(time)
+    h.update("\0")
+    h.update(sdp)
+    .Some(h.finish())
+}
+
+/// A globally routable unicast address outside the private ranges.
+pub fn public_ip(text: str) -> bool {
+    match (try { std.sys.IpAddr.parse(text)? } catch { std.Malformed { .. } => return false }) {
+        .V4(ip) => public_v4(ip.octets())
+        .V6(ip) => {
+            let o = ip.octets()
+            let mapped = o[10] == 0xFF && o[11] == 0xFF
+            let zero = true
+            for i in 0..15u64 { if o[i] != 0 && !(mapped && i >= 10) { zero = false } }
+            if mapped && o[0] == 0 && std.crypto.ct_eq(o[0..10], [0u8; 10]) {
+                return public_v4([o[12], o[13], o[14], o[15]])
+            }
+            // Unspecified, loopback, multicast, link-local and unique local.
+            !(zero && o[15] <= 1) && o[0] != 0xFF && !(o[0] == 0xFE && (o[1] & 0xC0) == 0x80) && (o[0] & 0xFE) != 0xFC
+        }
+    }
+}
+
+priv fn public_v4(o: [u8; 4]) -> bool {
+    let broadcast = o[0] == 255 && o[1] == 255 && o[2] == 255 && o[3] == 255
+    let unspecified = o[0] == 0 && o[1] == 0 && o[2] == 0 && o[3] == 0
+    let private = o[0] == 10 || (o[0] == 172 && (o[1] & 0xF0) == 16) || (o[0] == 192 && o[1] == 168)
+    !broadcast && !unspecified && !private && o[0] != 127 && (o[0] & 0xF0) != 224 && !(o[0] == 169 && o[1] == 254)
+}
+
+/// Excludes private host addresses from Internet signaling. STUN mappings and public IPv6 hosts are
+/// sufficient for a direct route.
+pub fn public_sdp(raw: str) -> str {
+    let lines: Vec<str> = []
+    for line in raw.split("\r\n") {
+        if !line.starts_with("a=candidate:") {
+            lines.push(line.clone())
+            continue
+        }
+        let f = std.text.split_whitespace(line)
+        if f.len() < 8 || !public_ip(f[4]) || f[7] == "relay" { continue }
+        let i: u64 = 8
+        while i + 1 < f.len() {
+            if f[i] == "raddr" { f[i + 1] = "0.0.0.0" }
+            if f[i] == "rport" { f[i + 1] = "0" }
+            i += 2
+        }
+        lines.push(std.text.join(f, " "))
+    }
+    std.text.join(lines, "\r\n")
+}
+
+/// Go's encoder also escapes `<`, `>` and `&`; both forms decode to the same signed text.
+pub fn Discovery.encode(d: Discovery, kind: SdpKind, request_id: str, sdp: str, now_s: i64) -> str {
+    let body = public_sdp(sdp)
+    let proof = match sign_packet(d, kind, request_id, now_s, body) { .Some(p) => std.enc.hex_32(p), .None => "" }
+    let b = std.bytes.Bytes.with_capacity(body.len() + 512)
+    b.push_str("{\"type\":\"")
+    b.push_str(kind.upper())
+    b.push_str("\",\"dst\":\"")
+    b.push_str(d.peer_id())
+    b.push_str("\",\"payload\":{\"connectionId\":")
+    std.json.push_str(mut b, request_id)
+    b.push_str(",\"sdp\":{\"type\":\"")
+    b.push_str(kind.lower())
+    b.push_str("\",\"sdp\":")
+    std.json.push_str(mut b, body)
+    b.push_str("},\"at\":")
+    b.push_i64(now_s)
+    b.push_str(",\"proof\":\"")
+    b.push_str(proof)
+    b.push_str("\",\"type\":\"data\",\"label\":\"galaxylink\",\"serialization\":\"raw\",\"reliable\":true}}")
+    b.to_str() ?? ""
+}
+
+pub fn Discovery.decode(d: Discovery, text: str, want: SdpKind, request_id: str, now_s: i64) -> Inbound {
+    let e = std.json.Cursor.new(text)
+    let .Some(kind) = json_str(e, "type") else { return .Closed }
+    if kind == "EXPIRE" || kind == "ERROR" { return .Closed }
+    if kind != want.upper() || json_str(e, "src") != .Some(d.peer_id()) { return .Ignore }
+    let p = try { e.field("payload")? } catch { std.json.Bad { .. } => return .Closed }
+    let s = try { p.field("sdp")? } catch { std.json.Bad { .. } => return .Closed }
+    let id = json_str(p, "connectionId") ?? ""
+    let sdp = json_str(s, "sdp") ?? ""
+    let at = json_int(p, "at") ?? 0
+    if id.len() <= 3 || id.len() >= 100 || (!request_id.is_empty() && id != request_id) { return .Ignore }
+    if json_str(s, "type") != .Some(want.lower().clone()) || at <= now_s - 50 || at >= now_s + 30 { return .Ignore }
+    let .Some(proof) = sign_packet(d, want, id, at, sdp) else { return .Ignore }
+    // The proof text is fixed-length lowercase hex, compared without an early exit.
+    if !std.crypto.ct_eq(json_str(p, "proof") ?? "", std.enc.hex_32(proof)) { return .Ignore }
+    .Accept { id, sdp }
+}

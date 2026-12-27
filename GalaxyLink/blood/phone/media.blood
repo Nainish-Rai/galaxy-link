@@ -1,0 +1,132 @@
+/// The active player and the exact commands it offers.
+namespace phone
+
+/// `PlaybackState` constants.
+priv const PAUSED: i64 = 2
+priv const PLAYING: i64 = 3
+priv const BUFFERING: i64 = 6
+priv const CAN_PAUSE: i64 = 2
+priv const CAN_PLAY: i64 = 4
+priv const CAN_PREVIOUS: i64 = 16
+priv const CAN_NEXT: i64 = 32
+
+/// Java interns each media session token as a nonzero `token`.
+@derive(Copy)
+pub struct Player { pub token: i64, pub state: i64, pub actions: i64 }
+
+pub struct Media {
+    priv current: Option<Player> = .None
+    priv selected: i64 = 0
+    priv target: str = ""
+    priv last: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Chooses playing, then buffering, then paused. Returns the index, or none.
+pub fn Media.choose(mut m: Media, players: [Player], fresh: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let top: i64 = 0
+    for i in 0..players.len() {
+        let s = players[i].state
+        let rank: i64 = if s == PLAYING { 3 } else if s == BUFFERING { 2 } else if s == PAUSED { 1 } else { 0 }
+        if rank > top {
+            top = rank
+            best = .Some(i)
+        }
+    }
+    let .Some(i) = best else {
+        m.reset()
+        return .None
+    }
+    let p = players[i]
+    m.current = .Some(p)
+    if p.token != m.selected {
+        m.selected = p.token
+        m.target = fresh.clone()
+    }
+    .Some(i)
+}
+
+pub fn Media.reset(mut m: Media) {
+    m.current = .None
+    m.selected = 0
+    m.target = ""
+    m.last = std.bytes.Bytes.new()
+}
+
+/// Only explicit commands. A toggle can do the opposite if the phone changes state.
+priv fn offers(p: Player, action: str) -> bool {
+    let playing = p.state != PAUSED
+    if action == "mediaPlay" { return !playing && p.actions & CAN_PLAY != 0 }
+    if action == "mediaPause" { return playing && p.actions & CAN_PAUSE != 0 }
+    if action == "mediaNext" { return p.actions & CAN_NEXT != 0 }
+    if action == "mediaPrevious" { return p.actions & CAN_PREVIOUS != 0 }
+    false
+}
+
+/// Control, format, line and paragraph separator characters.
+priv fn hidden(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xad || (c >= 0x600 && c <= 0x605) || c == 0x61c || c == 0x6dd
+        || c == 0x70f || c == 0x890 || c == 0x891 || c == 0x8e2 || c == 0x180e || (c >= 0x200b && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206f)
+        || c == 0xfeff || (c >= 0xfff9 && c <= 0xfffb) || c == 0x110bd || c == 0x110cd || (c >= 0x13430 && c <= 0x1343f)
+        || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || c == 0xe0001 || (c >= 0xe0020 && c <= 0xe007f)
+}
+
+/// A track or artist fit for the Mac's menu, or empty when it could be sensitive.
+pub fn display(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for c in raw.chars() {
+        if hidden(c) { out.push_byte(' ') } else { let _ = out.push_scalar(c) }
+    }
+    let clean = trimmed(try { out.to_str()? } catch { std.Malformed { .. } => "" })
+    if wire.allowed(clean) { clean } else { "" }
+}
+
+/// The frame for the chosen player. Empty when nothing changed and `force` is off.
+pub fn Media.frame(m: Media, title: str, artist: str, force: bool) -> std.bytes.Bytes {
+    let .Some(p) = m.current else { return std.bytes.Bytes.new() }
+    let f = Frame.new("media")
+    f.flag("enabled", true)
+    f.flag("active", true)
+    f.text("target", m.target)
+    f.flag("playing", p.state != PAUSED)
+    f.text("title", display(title))
+    f.text("artist", display(artist))
+    f.flag("canPlay", offers(p, "mediaPlay"))
+    f.flag("canPause", offers(p, "mediaPause"))
+    f.flag("canNext", offers(p, "mediaNext"))
+    f.flag("canPrevious", offers(p, "mediaPrevious"))
+    let out = f.done()
+    if !force && out.view_of() == m.last.view_of() { std.bytes.Bytes.new() } else { out }
+}
+
+/// Records what the Mac has, once the frame was queued.
+pub fn Media.sent(mut m: Media, frame: [u8]) {
+    let b = std.bytes.Bytes.with_capacity(frame.len())
+    b.push_bytes(frame)
+    m.last = b
+}
+
+/// No player, or media controls off.
+pub fn Media.off(mut m: Media, enabled: bool) -> std.bytes.Bytes {
+    m.reset()
+    let f = Frame.new("media")
+    f.flag("enabled", enabled)
+    f.flag("active", false)
+    f.text("target", "")
+    f.flag("playing", false)
+    f.text("title", "")
+    f.text("artist", "")
+    f.flag("canPlay", false)
+    f.flag("canPause", false)
+    f.flag("canNext", false)
+    f.flag("canPrevious", false)
+    f.done()
+}
+
+/// Whether `action` may run on `target`. Call `choose` with the live sessions first.
+pub fn Media.act(m: Media, action: str, target: str) -> Verdict {
+    let .Some(p) = m.current else { return no("No active player") }
+    if target.len() == 0 || target != m.target { return no("Media player changed") }
+    if offers(p, action) { .Ok } else { no("Media action unavailable") }
+}

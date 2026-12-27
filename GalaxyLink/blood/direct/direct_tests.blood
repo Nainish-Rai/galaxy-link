@@ -1,0 +1,58 @@
+namespace direct
+
+// These share one process, so the order of the supplied-address checks does not matter.
+test "only usable platform addresses are accepted" {
+    provide { Rtc } {
+        for ip in ["100.72.3.4", "10.1.2.3", "2401:4900::1", "203.0.113.9"] {
+            provide { std.mem.Arena } { assert Rtc.supply_ip(c_text(ip)) == 1 }
+        }
+        for ip in ["", "127.0.0.1", "::1", "0.0.0.0", "169.254.1.1", "fe80::1", "224.0.0.1", "ff02::1", "example.com", "1.2.3.4 "] {
+            provide { std.mem.Arena } { assert Rtc.supply_ip(c_text(ip)) == 0 }
+        }
+    }
+}
+
+test "signalling pins are numeric" {
+    provide { Rtc } {
+        provide { std.mem.Arena } {
+            assert Rtc.pin_signal(c_text("203.0.113.9")) == 1
+            assert Rtc.pin_signal(c_text("0.peerjs.com")) == 0
+            assert Rtc.pin_signal(c_text("")) == 0
+        }
+    }
+}
+
+priv fn phone_line(port: str, key: str, stun: str) -> str {
+    "{\"port\":$port,\"ips\":[\"203.0.113.9\"],\"signal\":[\"203.0.113.10\"],\"stun\":[$stun],\"key\":\"$key\"}"
+}
+
+test "phone configuration" {
+    let key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    provide { Rtc } {
+        let .Some(c) = phone_config(phone_line("4000", key, "\"2001:db8::1\",\"203.0.113.11\",\"203.0.113.12\"")) else { assert false; return }
+        assert !c.mac && c.port == 4000
+        assert c.stun == "stun:203.0.113.11:19302"
+        assert phone_config(phone_line("0", key, "")) is .None
+        assert phone_config(phone_line("65536", key, "")) is .None
+        assert phone_config(phone_line("4000", "AAEC", "")) is .None
+        assert phone_config(phone_line("4000", "!!", "")) is .None
+        assert phone_config("") is .None
+        assert phone_config("{\"port\":4000}") is .None
+    }
+}
+
+test "relayed pairs are refused" {
+    assert no_relay(std.bytes.of_str("a=candidate:1 1 UDP 1 203.0.113.9 9 typ srflx raddr 0.0.0.0 rport 0\0junk typ relay"))
+    assert !no_relay(std.bytes.of_str("a=candidate:1 1 UDP 1 203.0.113.9 9 typ relay raddr 0.0.0.0 rport 0\0"))
+    assert !no_relay([0u8])
+}
+
+test "key agreement refuses missing files and bad keys" {
+    let out: [u8; 32] = [0u8; 32]
+    provide { Rtc } {
+        provide { std.mem.Arena } {
+            assert Rtc.ecdh(c_text("/nonexistent/mac.pem"), c_text("/nonexistent/mac.key"), [1u8, 2u8], mut out) == 0
+        }
+    }
+    assert out == [0u8; 32]
+}

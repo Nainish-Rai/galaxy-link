@@ -1,0 +1,226 @@
+/// The hands-free submenu and what its rows do. `state` binds each call action row to the call it
+/// was drawn from, and phone rows carry their picker list, so a click on a stale menu does nothing.
+namespace calls
+
+/// The submenu row whose items come from `picker_rows` when it opens.
+pub const PICKER: u64 = 304
+priv const DISCONNECT: u64 = 300
+priv const RECONNECT: u64 = 301
+priv const FORGET: u64 = 302
+priv const SETTINGS: u64 = 303
+/// Phone rows are `list * STEP + position`, with lists counted from 1.
+priv const STEP: u64 = 1000
+
+pub fn row() -> state.Row needs { ns.Rt, Hf } { ns.pooled() { build(selected().is_some(), device_name()) } }
+
+priv fn device_name() -> str needs { ns.Rt, Hf } {
+    let .Some(hf) = device() else { return "" }
+    match Hf.phone_of(hf) { .Some(p) => text_or(Hf.name(p), "phone"), .None => "phone" }
+}
+
+priv fn build(saved: bool, name: str) -> state.Row needs { ns.Rt } {
+    let now = if is_connected() { read("idle") { a => a.call.state() } } else { "idle" }
+    let title = if now == "ringing" { "Incoming Call" } else if now == "active" { "Call in Progress" } else { "Bluetooth Calls" }
+    let items: Vec<state.Row> = []
+    let on = is_connected()
+    if device() is .Some {
+        items.push(state.info(if on { "Connected to $name" } else { "Connecting to $name…" }))
+        if now == "unknown" { items.push(state.info("Manage this call on your phone")) }
+        if read(false, { a => a.call.pending().is_some() }) {
+            items.push(state.info("Waiting for phone…"))
+        } else if read(false, { a => a.call.indicators().sco }) {
+            items.push(state.info("Bluetooth audio linked · Check sound on both ends"))
+        }
+        let nothing: Vec<state.Row> = []
+        let choices = edit(move nothing) { mut a => a.call.action_rows() }
+        for c in move choices { items.push(move c) }
+        items.push(state.item(if on { "Disconnect" } else { "Cancel Connection" }, DISCONNECT))
+    } else {
+        if saved { items.push(state.item("Reconnect to Saved Phone", RECONNECT)) }
+        items.push(state.Row { title: "Choose Paired Phone", action: PICKER, enabled: true, kind: .Submenu })
+    }
+    let message = read("") { a => a.message.clone() }
+    if !message.is_empty() { items.push(state.info(message)) }
+    items.push(state.separator())
+    if saved { items.push(state.item("Forget Phone for Calls", FORGET)) }
+    items.push(state.item("Bluetooth Settings…", SETTINGS))
+    state.Row { title, symbol: "phone", enabled: true, kind: .Submenu, children: move items }
+}
+
+/// Lists the paired phones. Call it only when the picker opens: it asks Bluetooth each time.
+pub fn picker_rows() -> Vec<state.Row> needs { ns.Rt, Hf } {
+    ns.pooled() {
+        let phones = paired_phones()
+        for p in phones { let _ = ns.Rt.retain(p) }
+        let labels: Vec<str> = []
+        for p in phones { labels.push(phone_label(text_or(Hf.name(p), "Phone"), text_or(Hf.address(p), ""))) }
+        offer(phones)
+        picker_items(labels, read(0) { a => a.picker })
+    }
+}
+
+/// Replaces the offered devices, which must already be retained.
+priv fn offer(phones: Vec<ns.Obj>) needs { ns.Rt } {
+    let old: Vec<ns.Obj> = edit([]) { mut a =>
+        a.picker += 1
+        std.mem.replace(mut a.phones, phones.clone())
+    }
+    for p in old { ns.Rt.release(p) }
+}
+
+priv fn phone_label(name: str, address: str) -> str {
+    let from = if address.len() > 5 { address.floor_char_boundary(address.len() - 5) } else { 0 }
+    "$name · ${address[from..address.len()]}"
+}
+
+priv fn picker_items(labels: Vec<str>, list: u64) -> Vec<state.Row> {
+    let rows: Vec<state.Row> = []
+    for i in 0..std.num.min(labels.len(), STEP) { rows.push(state.item(labels[i], list * STEP + i)) }
+    rows.push(state.info(if labels.is_empty() { "Pair your Galaxy in Bluetooth Settings" } else { "Reconnects at launch and when nearby" }))
+    rows
+}
+
+pub fn act(id: u64) needs { ns.Rt, Hf } { ns.pooled() { run(id) } }
+
+priv fn run(id: u64) needs { ns.Rt, Hf } {
+    if id >= STEP {
+        let phone: Option<ns.Obj> = read(.None) { a =>
+            if a.picker == id / STEP { a.phones.get_cloned(id % STEP) } else { .None }
+        }
+        if phone is .Some(p) { if device() is .None { connect(p) } }
+        return
+    }
+    match id {
+        DISCONNECT => forget_reconnect()
+        RECONNECT => reconnect()
+        FORGET => {
+            if prefs() is .Some(p) { Hf.remove(p, ns.text(SELECTION)) }
+            forget_reconnect()
+        }
+        SETTINGS => {
+            if Hf.url(Hf.url_cls(), ns.text("x-apple.systempreferences:com.apple.BluetoothSettings")) is .Some(u) {
+                let _ = Hf.open(Hf.workspace(Hf.workspace_cls()), u)
+            }
+        }
+        _ => {
+            let choice: Option<state.CallChoice> = read(.None) { a => a.call.resolve(id) }
+            if choice is .Some(c) { choose(c) }
+        }
+    }
+}
+
+priv fn forget_reconnect() needs { ns.Rt, Hf } {
+    if prefs() is .Some(p) { Hf.set_flag(p, false, ns.text(AUTO_CONNECT)) }
+    reset("")
+}
+
+priv fn is_current(c: state.CallChoice) -> bool needs { ns.Rt } { read(false) { a => a.call.is_current(c) } }
+priv fn uses_mac(a: state.CallAction) -> bool { a is .Mac | .AnswerMac }
+
+/// A choice as the plain number that crosses a queue. Three bits hold the action.
+priv fn pack(c: state.CallChoice) -> u64 {
+    let action: u64 = match c.action { .AnswerMac => 0, .Answer => 1, .Decline => 2, .End => 3, .Mac => 4, .Phone => 5 }
+    c.revision * 8 + action
+}
+
+priv fn unpack(n: u64) -> state.CallChoice {
+    let action: state.CallAction = match n % 8 { 0 => .AnswerMac, 1 => .Answer, 2 => .Decline, 3 => .End, 4 => .Mac, _ => .Phone }
+    state.CallChoice { action, revision: n / 8 }
+}
+
+priv fn choose(c: state.CallChoice) needs { ns.Rt, Hf } {
+    if !is_current(c) { return }
+    if state.call_confirmation(c.action) is .Some(ask) { if !confirm(ask) { return } }
+    if uses_mac(c.action) { ns.main_async(pack(c), Hf.cb_request()) } else { send(c) }
+}
+
+/// Asks for the microphone. This is its own callback so that only it needs the block runtime.
+@c_fn("gl_calls_request")
+pub fn on_request(choice: u64) {
+    provide { ns.Rt, Hf, objc.BlockSys, objc.DarwinBlockRuntime } {
+        ns.pooled() {
+            // AVMediaTypeAudio is "soun". The answer can arrive on any thread.
+            let done = Hf.access_block() { granted =>
+                ns.main_async(choice * 2 + if granted { 1 } else { 0 }, Hf.cb_access())
+            }
+            defer objc.block_release(move done)
+            Hf.request_access(Hf.capture_cls(), ns.text("soun"), done)
+        }
+    }
+}
+
+priv fn confirm(ask: state.Confirm) -> bool needs { ns.Rt, Hf } {
+    let alert = Hf.new(Hf.alert_cls())
+    defer ns.Rt.release(alert)
+    Hf.set_message(alert, ns.text(ask.message))
+    let _ = Hf.add_button(alert, ns.text("Cancel"))
+    Hf.destructive(Hf.add_button(alert, ns.text(ask.button)), true)
+    Hf.run_modal(alert) == SECOND_BUTTON
+}
+
+@c_fn("gl_calls_access")
+pub fn on_access(ctx: u64) {
+    provide { ns.Rt, Hf } { access_answered(ctx) }
+}
+
+priv fn access_answered(ctx: u64) needs { ns.Rt, Hf } {
+    let choice = unpack(ctx / 2)
+    if !is_current(choice) { return }
+    ns.pooled() {
+        if ctx % 2 == 1 {
+            send(choice)
+        } else {
+            say("Allow microphone access in Privacy & Security.")
+            Hf.notify_app()
+        }
+    }
+}
+
+/// Checks the call again, because a confirmation or a microphone prompt may have been open.
+priv fn send(c: state.CallChoice) needs { ns.Rt, Hf } {
+    refresh()
+    if !is_connected() { return }
+    let .Some(hf) = device() else { return }
+    let timer = edit(0) { mut a =>
+        if a.call.begin(c) {
+            a.message = ""
+            a.timer += 1
+            a.timer
+        } else {
+            0
+        }
+    }
+    if timer == 0 { return }
+    // The timer sits where the revision goes: only the action and the timer matter later.
+    ns.main_after(ACTION_TIMEOUT_MS, pack(state.CallChoice { action: c.action, revision: timer }), Hf.cb_action_timeout())
+    match c.action {
+        .AnswerMac => {
+            Hf.accept(hf)
+            Hf.audio_to_mac(hf)
+        }
+        .Answer => Hf.accept_on_phone(hf)
+        .Decline | .End => Hf.end_call(hf)
+        .Mac => Hf.audio_to_mac(hf)
+        .Phone => Hf.audio_to_phone(hf)
+    }
+    Hf.notify_app()
+}
+
+@c_fn("gl_calls_action_timeout")
+pub fn on_action_timeout(ctx: u64) {
+    provide { ns.Rt, Hf } { action_timed_out(ctx) }
+}
+
+priv fn action_timed_out(ctx: u64) needs { ns.Rt, Hf } {
+    let sent = unpack(ctx)
+    let current = read(false) { a => a.timer == sent.revision }
+    if !current { return }
+    ns.pooled() {
+        refresh()
+        let expired = edit(false) { mut a => a.timer == sent.revision && a.call.expire(sent.action) }
+        if !expired { return }
+        if uses_mac(sent.action) { if device() is .Some(hf) { Hf.audio_to_phone(hf) } }
+        say("No confirmation. Check the phone.")
+        Hf.notify_app()
+    }
+}

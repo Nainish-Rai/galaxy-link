@@ -1,0 +1,95 @@
+diff --git a/src/agent.c b/src/agent.c
+index c5636df..c5e8db5 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -2522,7 +2522,15 @@ int agent_add_candidate_pair(juice_agent_t *agent, ice_candidate_t *local, // lo
+ 	return 0;
+ }
+ 
++// Galaxy Link: address policy, defined in direct/glue.c.
++extern bool gl_ice_remote_ok(const struct sockaddr *sa);
++
+ int agent_add_candidate_pairs_for_remote(juice_agent_t *agent, ice_candidate_t *remote) {
++	if (remote->type == ICE_CANDIDATE_TYPE_RELAYED ||
++	    !gl_ice_remote_ok((const struct sockaddr *)&remote->resolved.addr)) {
++		JLOG_WARN("Remote candidate refused by address policy");
++		return 0;
++	}
+ 	// Here is the trick: local non-relayed candidates are undifferentiated for sending.
+ 	// Therefore, we don't need to match remote candidates with local ones.
+ 	if (agent_add_candidate_pair(agent, NULL, remote))
+diff --git a/src/agent.h b/src/agent.h
+index 0a4fa11..d34032e 100644
+--- a/src/agent.h
++++ b/src/agent.h
+@@ -44,7 +44,7 @@
+ 
+ // Consent freshness
+ // RFC 7675: Consent expires after 30 seconds.
+-#define CONSENT_TIMEOUT 30000 // msecs
++#define CONSENT_TIMEOUT 22000 // msecs
+ 
+ // RFC 7675: To prevent synchronization of consent checks, each interval MUST be randomized from
+ // between 0.8 and 1.2 times the basic period. Implementations SHOULD set a default interval of 5
+diff --git a/src/udp.c b/src/udp.c
+index 06dbabc..db03870 100644
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -17,6 +17,11 @@
+ #include <string.h>
+ #include <time.h>
+ 
++// Galaxy Link: address policy, defined in direct/glue.c.
++extern bool gl_ice_local_ok(const char *ifname, const struct sockaddr *sa);
++extern int gl_ice_supplied(struct sockaddr_storage *out, int max);
++extern bool gl_ice_scope_socket(int sock, int family);
++
+ static struct addrinfo *find_family(struct addrinfo *ai_list, int family) {
+ 	struct addrinfo *ai = ai_list;
+ 	while (ai && ai->ai_family != family)
+@@ -89,6 +94,11 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
+ 		goto error;
+ 	}
+ 
++	if (!gl_ice_scope_socket(sock, ai->ai_family)) {
++		JLOG_ERROR("Socket refused by address policy");
++		goto error;
++	}
++
+ 	// Bind it
+ 	if (config->port_begin == 0 && config->port_end == 0) {
+ 		if (bind(sock, ai->ai_addr, (socklen_t)ai->ai_addrlen) == 0) {
+@@ -533,6 +543,24 @@ int udp_get_addrs(socket_t sock, addr_record_t *records, size_t count) {
+ 		}
+ 	}
+ #else // POSIX
++	struct sockaddr_storage supplied[16];
++	int supplied_count = gl_ice_supplied(supplied, 16);
++	if (supplied_count >= 0) {
++		for (int i = 0; i < supplied_count; ++i) {
++			struct sockaddr *sa = (struct sockaddr *)&supplied[i];
++			if (sa->sa_family == AF_INET6 && bound.addr.ss_family != AF_INET6)
++				continue;
++			++ret;
++			if (current != end) {
++				memcpy(&current->addr, sa, addr_get_len(sa));
++				current->len = addr_get_len(sa);
++				current->socktype = SOCK_DGRAM;
++				addr_set_port((struct sockaddr *)&current->addr, port);
++				++current;
++			}
++		}
++		return ret;
++	}
+ #ifndef NO_IFADDRS
+ 	struct ifaddrs *ifas;
+ 	if (getifaddrs(&ifas)) {
+@@ -544,7 +572,7 @@ int udp_get_addrs(socket_t sock, addr_record_t *records, size_t count) {
+ 		unsigned int flags = ifa->ifa_flags;
+ 		if (!(flags & IFF_UP) || (flags & IFF_LOOPBACK))
+ 			continue;
+-		if (strcmp(ifa->ifa_name, "docker0") == 0)
++		if (!gl_ice_local_ok(ifa->ifa_name, ifa->ifa_addr))
+ 			continue;
+ 
+ 		struct sockaddr *sa = ifa->ifa_addr;

@@ -1,1 +1,426 @@
+/// CoreBluetooth and socket glue around `Radio`. Routes opaque TLS bytes between each subscribed
+/// central and its own loopback socket. Only the transport server authenticates a phone.
+///
+/// Callbacks become events through `post`, and `run` carries out each effect with no state borrowed,
+/// so AppKit, CoreBluetooth and the app's hook may all re-enter.
 namespace ble
+
+priv const SERVICE: str = "11C62FD2-4135-4A9C-8C9F-A60BD7424D00"
+priv const RX: str = "11C62FD2-4135-4A9C-8C9F-A60BD7424D01"
+priv const TX: str = "11C62FD2-4135-4A9C-8C9F-A60BD7424D02"
+/// The transport's Bluetooth proxy.
+priv const PORT: u16 = 49388
+priv const READ_SIZE: u32 = 8192
+
+/// One central's socket. Both objects are retained here.
+@derive(Copy)
+priv struct Conn { peer: u64, socket: ns.Obj, central: ns.Obj }
+/// One unanswered ATT request, retained here.
+@derive(Copy)
+priv struct Ticket { id: u64, request: ns.Obj }
+
+priv struct Glue {
+    radio: Radio
+    port: u16
+    /// Tests inject a manager that never touches Bluetooth.
+    stand_in: Option<ns.Obj>
+    delegate: ns.Obj
+    manager: Option<ns.Obj> = .None
+    tx: Option<ns.Obj> = .None
+    conns: Vec<Conn> = []
+    tickets: Vec<Ticket> = []
+    last_ticket: u64 = 0
+    queue: std.VecDeque<Event>
+    busy: bool = false
+}
+
+priv fn glue<R: ?Discard>(f: |mut Glue| -> R from { f }) -> Option<R> needs { ns.Rt } {
+    std.hot.try_with_box_mut<Glue, R>(ns.Rt.cell_get(ns.CELL_BLE), f)
+}
+
+priv fn manager() -> Option<ns.Obj> needs { ns.Rt } { glue() { mut g => g.manager } ?? .None }
+
+priv fn power() -> Power needs { ns.Rt, Cb } {
+    let .Some(m) = manager() else { return .Starting }
+    match Cb.state(m) {
+        2 => .Unsupported
+        3 => .Unauthorized
+        4 => .Off
+        5 => .On
+        _ => .Starting
+    }
+}
+
+priv fn code_of(a: Att) -> i64 {
+    match a {
+        .Success => 0x00
+        .WriteNotPermitted => 0x03
+        .InvalidLength => 0x0D
+        .Unlikely => 0x0E
+        .Resources => 0x11
+    }
+}
+
+priv fn cbuuid(text: str) -> ns.Obj needs { ns.Rt, Cb } { Cb.uuid(Cb.uuid_cls(), ns.text(text)) }
+
+/// Whether an attribute (a service or a characteristic) has this UUID.
+priv fn named(attribute: ns.Obj, uuid: str) -> bool needs { ns.Rt, Cb } { Cb.equal(Cb.uuid_of(attribute), cbuuid(uuid)) }
+
+priv fn central_id(central: ns.Obj) -> str needs { ns.Rt, Cb } { ns.str_of(Cb.uuid_text(Cb.identifier(central))) }
+
+priv fn bytes_of(data: ns.Obj, most: u64) -> Vec<u8> needs { Cb } {
+    let v = Vec.filled<u8>(std.num.min(most, Cb.length(data)), 0)
+    if !v.is_empty() { Cb.copy_bytes(data, mut v.items.slice_mut(0, v.len())) }
+    v
+}
+
+priv fn conn_of(peer: u64) -> Option<Conn> needs { ns.Rt } {
+    glue() { mut g =>
+        for c in g.conns { if c.peer == peer { return Option.Some(c) } }
+        Option<Conn>.None
+    } ?? .None
+}
+
+/// Removes a ticket. The caller owns the returned request's retain.
+priv fn take_ticket(id: u64) -> Option<ns.Obj> needs { ns.Rt } {
+    glue() { mut g =>
+        for i in 0..g.tickets.len() {
+            if g.tickets[i].id == id {
+                return try { Option.Some(g.tickets.remove(i)?.request) } catch { NotFound { .. } => Option<ns.Obj>.None }
+            }
+        }
+        Option<ns.Obj>.None
+    } ?? .None
+}
+
+priv fn add_service(m: ns.Obj) needs { ns.Rt, Cb } {
+    let rx = Cb.char_init(ns.Rt.alloc(Cb.char_cls()), cbuuid(RX), PROPERTY_WRITE, .None, PERMIT_WRITE)
+    let tx = Cb.char_init(ns.Rt.alloc(Cb.char_cls()), cbuuid(TX), PROPERTY_NOTIFY, .None, 0)
+    let service = Cb.service_init(ns.Rt.alloc(Cb.service_cls()), cbuuid(SERVICE), true)
+    Cb.set_chars(service, Cb.array(Cb.array_cls(), [rx, tx]))
+    let old = glue() { mut g => std.mem.replace(mut g.tx, .Some(tx)) } ?? .None
+    if old is .Some(o) { ns.Rt.release(o) }
+    Cb.add_service(m, service)
+    ns.Rt.release(rx)
+    ns.Rt.release(service)
+}
+
+priv fn advertise(m: ns.Obj) needs { ns.Rt, Cb } {
+    let key = Cb.global(GLOBAL_UUIDS_KEY)
+    Cb.advertise(m, Cb.dict(Cb.dict_cls(), Cb.array(Cb.array_cls(), [cbuuid(SERVICE)]), key))
+}
+
+priv fn open(peer: u64, central: ns.Obj, port: u16) -> Conn needs { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.BlockRuntime } {
+    let options = Nw.options_block() { o =>
+        Nw.no_delay(o, true)
+        Nw.timeout(o, 5)
+    }
+    defer objc.block_release(move options)
+    let plain = Cb.global(GLOBAL_NO_TLS)
+    let params = Nw.tcp(plain, options)
+    defer ns.Rt.release(params)
+    let endpoint = provide { std.mem.Arena } {
+        Nw.endpoint(c"127.0.0.1", try { std.ffi.CStr.from_str("$port")? } catch { std.Malformed { .. } => c"0" })
+    }
+    defer ns.Rt.release(endpoint)
+    let socket = Nw.create(endpoint, params)
+    Nw.set_queue(socket, ns.Rt.main_queue())
+    let changed = Nw.state_block() { state, _ =>
+        // nw_connection_state_t: 1 waiting, 3 ready, 4 failed, 5 cancelled.
+        match state {
+            3 => post(.Ready { peer })
+            1 | 4 | 5 => post(.Down { peer })
+            _ => {}
+        }
+    }
+    defer objc.block_release(move changed)
+    Nw.on_state(socket, changed)
+    Conn { peer, socket, central: ns.Rt.retain(central) }
+}
+
+priv fn send(c: Conn, data: Vec<u8>) needs { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.BlockRuntime } {
+    let peer = c.peer
+    let done = Nw.sent_block() { error => post(.Sent { peer, ok: error is .None }) }
+    defer objc.block_release(move done)
+    let content = Nw.data(data, .None, .None)
+    defer ns.Rt.release(content)
+    Nw.send(c.socket, content, Cb.global(GLOBAL_MESSAGE), true, done)
+}
+
+/// At most one 8 KiB read per central.
+priv fn receive(c: Conn) needs { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.BlockRuntime } {
+    let peer = c.peer
+    let done = Nw.read_block() { content, _, complete, error =>
+        let data: Vec<u8> = match content {
+            .Some(d) if !complete && error is .None => bytes_of(d, READ_SIZE.to_u64())
+            _ => []
+        }
+        post(.Received { peer, data: move data })
+    }
+    defer objc.block_release(move done)
+    Nw.receive(c.socket, 1, READ_SIZE, done)
+}
+
+/// Carries out one effect. Synchronous answers go to the front of the queue.
+priv fn run(move effect: Effect) needs { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.BlockRuntime } {
+    match move effect {
+        .Report { state } => Hook.report(std.bytes.of_str(state))
+        .CreateManager => {
+            let .Some((stand_in, delegate)) = glue() { mut g => (g.stand_in, g.delegate) } else { return }
+            let m = match stand_in {
+                .Some(m) => ns.Rt.retain(m)
+                .None => Cb.manager_init(ns.Rt.alloc(Cb.manager_cls()), delegate, ns.Rt.main_queue())
+            }
+            let _ = glue() { mut g => g.manager = .Some(m) }
+        }
+        .DropManager => {
+            let .Some((m, tx)) = glue() { mut g =>
+                (std.mem.replace(mut g.manager, .None), std.mem.replace(mut g.tx, .None))
+            } else { return }
+            if tx is .Some(o) { ns.Rt.release(o) }
+            if m is .Some(o) {
+                Cb.set_delegate(o, .None)
+                ns.Rt.release(o)
+            }
+        }
+        .AddService => { if manager() is .Some(m) { add_service(m) } }
+        .Advertise => { if manager() is .Some(m) { advertise(m) } }
+        .ClearRadio => {
+            if manager() is .Some(m) {
+                Cb.stop_advertising(m)
+                Cb.remove_services(m)
+            }
+        }
+        .Open { peer, request } => {
+            let found = glue() { mut g =>
+                for t in g.tickets { if t.id == request { return Option.Some((t.request, g.port)) } }
+                Option<(ns.Obj, u16)>.None
+            } ?? .None
+            let .Some((object, port)) = found else { return }
+            let c = open(peer, Cb.central(object), port)
+            let _ = glue() { mut g => g.conns.push(c) }
+            Nw.start(c.socket)
+        }
+        .Send { peer, data } => { if conn_of(peer) is .Some(c) { send(c, data) } }
+        .Receive { peer } => { if conn_of(peer) is .Some(c) { receive(c) } }
+        .Close { peer } => {
+            let .Some(c) = conn_of(peer) else { return }
+            let _ = glue() { mut g => g.conns.retain { x => x.peer != peer } }
+            Nw.cancel(c.socket)
+            ns.Rt.release(c.socket)
+            ns.Rt.release(c.central)
+        }
+        .Respond { request, code } => {
+            let .Some(object) = take_ticket(request) else { return }
+            if manager() is .Some(m) { Cb.respond(m, object, code_of(code)) }
+            ns.Rt.release(object)
+        }
+        .Forget { request } => { if take_ticket(request) is .Some(object) { ns.Rt.release(object) } }
+        .AskLimit { peer } => {
+            let bytes = match conn_of(peer) { .Some(c) => Cb.limit(c.central), .None => 0 }
+            let _ = glue() { mut g => g.queue.push_front(.Limit { peer, bytes }) }
+        }
+        .Notify { peer, data } => {
+            let tx = glue() { mut g => g.tx } ?? .None
+            let ok = match (manager(), conn_of(peer), tx) {
+                (.Some(m), .Some(c), .Some(t)) => Cb.update(m, ns.data(data), t, Cb.array(Cb.array_cls(), [c.central]))
+                _ => false
+            }
+            let _ = glue() { mut g => g.queue.push_front(.Notified { peer, ok }) }
+        }
+        .After { timer, ms } => ns.main_after(ms, timer, Cb.on_timer())
+    }
+}
+
+/// Queues an event and, unless an outer call is already doing so, runs the queue dry.
+priv fn post(move event: Event) needs { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.BlockRuntime } {
+    let cell = ns.Rt.cell_get(ns.CELL_BLE)
+    let .Some(g) = std.hot.try_box_take<Glue>(cell) else { return }
+    g.queue.push_back(move event)
+    let outer = std.mem.replace(mut g.busy, true)
+    std.hot.box_put<Glue>(cell, move g)
+    if outer { return }
+    while (ns.pooled() { handle_next() }) {}
+}
+
+priv struct Turn { effects: Vec<Effect>, tickets: Vec<u64>, any: bool }
+
+/// Handles one queued event. False once the queue is empty.
+priv fn handle_next() -> bool needs { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.BlockRuntime } {
+    let now = power()
+    let turn = glue() { mut g =>
+        let t = Turn { effects: [], tickets: [], any: false }
+        match g.queue.pop_front() {
+            .None => g.busy = false
+            .Some(event) => {
+                t.any = true
+                if event is .Writes { writes, .. } { for w in writes { t.tickets.push(w.request) } }
+                t.effects = g.radio.step(now, move event)
+            }
+        }
+        t
+    } ?? Turn { effects: [], tickets: [], any: false }
+    let Turn { effects, tickets, any } = move turn
+    for e in move effects { run(move e) }
+    // Only a request some peer still has to answer keeps its ticket.
+    for id in tickets {
+        let held = glue() { mut g => g.radio.awaits(id) } ?? false
+        if !held { if take_ticket(id) is .Some(object) { ns.Rt.release(object) } }
+    }
+    any
+}
+
+priv fn ours(m: ns.Obj) -> bool needs { ns.Rt } { manager() == .Some(m) }
+
+/// Pointer-sized SDK globals, read here because only a C entry point may open `std.Unsafe`.
+priv const GLOBAL_UUIDS_KEY: u32 = 0
+priv const GLOBAL_NO_TLS: u32 = 1
+priv const GLOBAL_MESSAGE: u32 = 2
+
+@export("gl_ble_global")
+pub fn global(which: u32) -> ns.Obj {
+    provide { std.Unsafe, Cb, Nw } {
+        match which {
+            GLOBAL_UUIDS_KEY => Cb.uuids_key().read().raw
+            GLOBAL_NO_TLS => Nw.disable_tls().read().raw
+            _ => Nw.default_message().read().raw
+        }
+    }
+}
+
+@c_fn("gl_ble_timer")
+pub fn timer_fired(timer: u64) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } { post(.Timer { timer }) }
+}
+
+@c_fn("gl_ble_power")
+pub fn power_changed_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } { if ours(m) { post(.PowerChanged) } }
+}
+
+@c_fn("gl_ble_can_notify")
+pub fn can_notify_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } { if ours(m) { post(.CanNotify) } }
+}
+
+@c_fn("gl_ble_advertising")
+pub fn advertising_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj, error: Option<ns.Obj>) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } { if ours(m) { post(.Advertising { ok: error is .None }) } }
+}
+
+@c_fn("gl_ble_added")
+pub fn added_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj, service: ns.Obj, error: Option<ns.Obj>) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } {
+        if ours(m) && named(service, SERVICE) { post(.ServiceAdded { ok: error is .None }) }
+    }
+}
+
+@c_fn("gl_ble_subscribed")
+pub fn subscribed_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj, central: ns.Obj, characteristic: Option<ns.Obj>) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let .Some(c) = characteristic else { return }
+        if ours(m) && named(c, TX) { post(.Subscribed { central: central_id(central) }) }
+    }
+}
+
+@c_fn("gl_ble_unsubscribed")
+pub fn unsubscribed_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj, central: ns.Obj, characteristic: Option<ns.Obj>) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let .Some(c) = characteristic else { return }
+        if ours(m) && named(c, TX) { post(.Unsubscribed { central: central_id(central) }) }
+    }
+}
+
+@c_fn("gl_ble_read")
+pub fn read_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj, request: Option<ns.Obj>) {
+    provide { Cb } { if request is .Some(r) { Cb.respond(m, r, READ_NOT_PERMITTED) } }
+}
+
+priv fn subscribed(central: str) -> bool needs { ns.Rt, Cb } {
+    let .Some(tx) = glue() { mut g => g.tx } ?? .None else { return false }
+    let .Some(list) = Cb.subscribers(tx) else { return false }
+    for i in 0..Cb.count(list) { if central_id(Cb.at(list, i)) == central { return true } }
+    false
+}
+
+@c_fn("gl_ble_writes")
+pub fn writes_cb(this: ns.Obj, cmd: ns.Sel, m: ns.Obj, requests: Option<ns.Obj>) {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let .Some(list) = requests else { return }
+        let n = Cb.count(list)
+        if n == 0 { return }
+        if !ours(m) {
+            Cb.respond(m, Cb.at(list, 0), code_of(.WriteNotPermitted))
+            return
+        }
+        let writes: Vec<Write> = []
+        for i in 0..n {
+            let r = ns.Rt.retain(Cb.at(list, i))
+            let id = glue() { mut g =>
+                g.last_ticket += 1
+                g.tickets.push(Ticket { id: g.last_ticket, request: r })
+                g.last_ticket
+            } ?? 0
+            // One byte past the limit is enough for the machine to refuse an oversized value.
+            let data = match Cb.value(r) { .Some(d) => bytes_of(d, MAX_VALUE + 1), .None => [] }
+            writes.push(Write {
+                request: id,
+                central: central_id(Cb.central(r)),
+                ok: named(Cb.characteristic(r), RX) && Cb.offset(r) == 0,
+                data: move data,
+            })
+        }
+        let on = subscribed(writes[0].central)
+        post(.Writes { subscribed: on, writes: move writes })
+    }
+}
+
+/// Registers the delegate class and returns its one instance.
+priv fn delegate() -> Option<ns.Obj> needs { ns.Rt, Cb } {
+    let .Some(c) = ns.begin("GLBlePeripheral") else { return .None }
+    let _ = ns.conform(c, "CBPeripheralManagerDelegate")
+    let ok = Cb.add1(c, ns.sel("peripheralManagerDidUpdateState:"), Cb.on_power(), c"v@:@")
+        && Cb.add1(c, ns.sel("peripheralManagerIsReadyToUpdateSubscribers:"), Cb.on_can_notify(), c"v@:@")
+        && Cb.add2(c, ns.sel("peripheralManagerDidStartAdvertising:error:"), Cb.on_advertising(), c"v@:@@")
+        && Cb.add2(c, ns.sel("peripheralManager:didReceiveReadRequest:"), Cb.on_read(), c"v@:@@")
+        && Cb.add2(c, ns.sel("peripheralManager:didReceiveWriteRequests:"), Cb.on_writes(), c"v@:@@")
+        && Cb.add3(c, ns.sel("peripheralManager:didAddService:error:"), Cb.on_added(), c"v@:@@@")
+        && Cb.add3(c, ns.sel("peripheralManager:central:didSubscribeToCharacteristic:"), Cb.on_subscribed(), c"v@:@@@")
+        && Cb.add3(c, ns.sel("peripheralManager:central:didUnsubscribeFromCharacteristic:"), Cb.on_unsubscribed(), c"v@:@@@")
+    if ok { .Some(ns.finish(c)) } else { .None }
+}
+
+priv fn start_with(stand_in: Option<ns.Obj>, port: u16) needs { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.BlockRuntime } {
+    if ns.Rt.cell_get(ns.CELL_BLE) == 0 {
+        let .Some(d) = delegate() else {
+            Hook.report(std.bytes.of_str("Bluetooth unavailable"))
+            return
+        }
+        ns.Rt.cell_set(ns.CELL_BLE, std.hot.box_new<Glue>(Glue {
+            radio: Radio.new(), port, stand_in, delegate: d, queue: std.VecDeque.new<Event>(),
+        }))
+    }
+    post(.Start)
+}
+
+@export("gl_ble_start")
+pub fn entry_start() {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } { start_with(.None, PORT) }
+}
+
+@export("gl_ble_stop")
+pub fn entry_stop() {
+    provide { ns.Rt, Cb, Nw, Hook, objc.BlockSys, objc.DarwinBlockRuntime } { post(.Stop) }
+}
+
+/// The only service a caller has to provide.
+pub extern service Entry {
+    priv fn start() = "gl_ble_start"
+    priv fn stop() = "gl_ble_stop"
+}
+
+/// Starts advertising the bridge. Does nothing while it is already running.
+pub fn start() needs { Entry } { Entry.start() }
+
+/// Closes every socket, answers pending requests and drops the manager.
+pub fn stop() needs { Entry } { Entry.stop() }

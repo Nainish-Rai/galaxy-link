@@ -1,0 +1,148 @@
+namespace state
+
+priv const IMG: str = "dddddddd-0000-4000-8000-000000000001"
+priv const IMG2: str = "dddddddd-0000-4000-8000-000000000002"
+
+priv fn sample(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let seed: u32 = 42
+    for _ in 0..n {
+        seed = ((seed.to_u64() * 1_664_525 + 1_013_904_223) & 0xFFFF_FFFF).to_u32()
+        out.push((seed >> 24).to_u8())
+    }
+    out
+}
+priv fn piece(kind: str, id: str, size: str, offset: str, data: str) -> str {
+    "{\"kind\":\"$kind\",\"id\":\"$id\",\"size\":$size,\"offset\":$offset,\"data\":\"$data\"}"
+}
+priv fn frames(data: Vec<u8>, kind: str, chunk: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + chunk, data.len())
+        out.push(piece(kind, IMG, "${data.len()}", "$at", std.enc.base64_str(data.view_of()[at..end], .Standard)))
+        at = end
+    }
+    out
+}
+priv fn arm(mut i: ImageCopy, kind: str, id: str, now: u64, board: i64) {
+    assert i.receive("{\"kind\":\"$kind\",\"id\":\"$id\",\"start\":true}", now, board) is .None
+}
+/// Feeds frames `from..` and returns the token of a completed transfer, 0 if none.
+priv fn feed(mut i: ImageCopy, chunks: Vec<str>, from: u64, now: u64, board: i64) -> u64 {
+    let token: u64 = 0
+    for n in from..chunks.len() {
+        if i.receive(chunks[n], now, board) is .Complete { token: t, .. } { token = t }
+    }
+    token
+}
+
+test "bad chunks cancel the transfer and never re-arm it" {
+    let i = ImageCopy.new()
+    let data = sample(100_000)
+    let chunks = frames(data, "image", 32768)
+    let good = std.enc.base64_str(data.view_of()[0..32768], .Standard)
+    let size = "100000"
+    let bad = [
+        piece("image", IMG, size, "-1", good), piece("image", IMG, size, "true", good), piece("image", IMG, size, "0.5", good),
+        piece("image", IMG, "8388609", "0", good), piece("image", IMG, "1", "0", good), piece("image", IMG, size, "0", "not base64"),
+        piece("image", IMG, size, "0", ""), piece("image", IMG, size, "0", std.enc.base64_str(sample(32769), .Standard)),
+        piece("imageTest", IMG, size, "0", good), "{\"kind\":\"image\",\"id\":\"$IMG\"}",
+    ]
+    for b in bad {
+        arm(mut i, "image", IMG, 0, 1)
+        assert i.receive(b, 0, 1) is .None
+        assert i.current is .None
+    }
+    assert feed(mut i, chunks, 1, 0, 1) == 0
+    // Unannounced.
+    assert feed(mut i, chunks, 0, 0, 1) == 0
+    // An invalid ID is ignored without touching the transfer.
+    arm(mut i, "image", IMG, 0, 1)
+    assert i.receive(piece("image", "bad", size, "0", good), 0, 1) is .None
+    assert i.receive(piece("image", IMG2, size, "0", good), 0, 1) is .None
+    assert feed(mut i, chunks, 0, 0, 1) != 0
+}
+
+test "out of order, stalled and superseded copies are discarded" {
+    let i = ImageCopy.new()
+    let chunks = frames(sample(100_000), "image", 32768)
+    arm(mut i, "image", IMG, 0, 1)
+    assert i.receive(chunks[0], 0, 1) is .Progress { offset: 32768, .. }
+    assert i.receive(chunks[2], 0, 1) is .None
+    assert feed(mut i, chunks, 1, 0, 1) == 0
+
+    arm(mut i, "image", IMG, 0, 1)
+    assert i.receive(chunks[0], 5, 1) is .Progress { .. }
+    i.expire(30_004, 1)
+    assert i.current.is_some()
+    i.expire(30_005, 1)
+    assert feed(mut i, chunks, 1, 30_005, 1) == 0
+
+    // A Mac copy while the phone was preparing pixels, then one during the transfer.
+    arm(mut i, "image", IMG, 0, 1)
+    assert feed(mut i, chunks, 0, 0, 2) == 0
+    arm(mut i, "image", IMG, 0, 2)
+    assert i.receive(chunks[0], 0, 2) is .Progress { .. }
+    assert feed(mut i, chunks, 1, 0, 3) == 0
+}
+
+test "a finished transfer must still be current after decoding" {
+    let i = ImageCopy.new()
+    let chunks = frames(sample(70_000), "image", 32768)
+    arm(mut i, "image", IMG, 0, 1)
+    let a = feed(mut i, chunks, 0, 0, 1)
+    i.cancel()
+    assert a != 0 && !i.finish(a, 1)
+
+    arm(mut i, "image", IMG, 0, 1)
+    let b = feed(mut i, chunks, 0, 0, 1)
+    assert !i.finish(b, 2) && i.current is .None
+
+    arm(mut i, "image", IMG, 0, 1)
+    let c = feed(mut i, chunks, 0, 0, 1)
+    arm(mut i, "image", IMG2, 0, 1)
+    assert !i.finish(c, 1) && i.current.is_some()
+
+    // Extra chunks after the last one cancel it.
+    arm(mut i, "image", IMG, 0, 1)
+    let d = feed(mut i, chunks, 0, 0, 1)
+    assert i.receive(chunks[0], 0, 1) is .None
+    assert !i.finish(d, 1)
+
+    arm(mut i, "image", IMG, 0, 1)
+    let e = feed(mut i, chunks, 0, 0, 1)
+    assert i.finish(e, 1) && !i.finish(e, 1)
+}
+
+test "a diagnostic ignores the pasteboard version" {
+    let i = ImageCopy.new()
+    arm(mut i, "imageTest", IMG, 0, 1)
+    let t = feed(mut i, frames(sample(40_000), "imageTest", 32768), 0, 0, 2)
+    assert t != 0 && i.finish(t, 3)
+}
+
+test "bytes and progress survive both chunk sizes, with and without escaped slashes" {
+    for chunk in [32768u64, 4096] {
+        let data = sample(100_000)
+        let i = ImageCopy.new()
+        arm(mut i, "image", IMG, 0, 1)
+        let expected = chunk
+        for f in frames(data, "image", chunk) {
+            // Android's JSON writer escapes every slash.
+            let line = if chunk == 4096 { f.replace("/", "\\/") } else { f.clone() }
+            match i.receive(line, 0, 1) {
+                .Progress { offset, id } => {
+                    assert offset == expected && id == IMG
+                    expected += chunk
+                }
+                .Complete { bytes, probe, .. } => {
+                    assert bytes == data && !probe
+                    expected = 0
+                }
+                .None => assert false
+            }
+        }
+        assert expected == 0
+    }
+}

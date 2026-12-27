@@ -1,0 +1,246 @@
+namespace app
+
+/// Drains the queue into names, answering what the outside would.
+priv fn Core.did(mut c: Core) -> str {
+    let out = ""
+    while c.todo.pop_front() is .Some(e) {
+        match e {
+            .Send { line, .. } => out.push("send ${line.trim()}|")
+            .After { ms, timer, .. } => out.push("$timer $ms|")
+            .LinkEnable { mobile, on } => out.push("${if mobile { "mobile" } else { "wifi" }} $on|")
+            .Ble { on } => out.push("ble $on|")
+            .Poll { on } => out.push("poll $on|")
+            .Pref { key, on } => out.push("$key $on|")
+            .Notify { id, title, body, .. } => out.push("notify $id/$title/$body|")
+            .Unnotify { id } => out.push("unnotify $id|")
+            .PutText { text } => out.push("put $text|")
+            .LinkStart => out.push("start|")
+            .LinkStop => out.push("stop|")
+            .WorkerStart { .. } => out.push("worker|")
+            .WorkerStop => out.push("worker off|")
+            .MarkBoard => out.push("mark|")
+            .Publish => out.push("publish|")
+            .Unpublish => out.push("unpublish|")
+            .SendAddress => out.push("address|")
+            .ClearAlerts => out.push("clear|")
+            .CountAlerts => out.push("count|")
+            .CallsNearby => out.push("nearby|")
+            .CallsStop => out.push("calls off|")
+            .Ask { confirm, .. } => out.push("ask ${confirm.button}|")
+            .Perform { .. } => out.push("perform|")
+            .CallsAct { id } => out.push("calls $id|")
+            .Decode { .. } => out.push("decode|")
+            .CheckAuthorization => out.push("auth|")
+            .OpenSettings => out.push("settings|")
+            .Quit => out.push("quit|")
+        }
+    }
+    out
+}
+
+priv fn Core.on(mut c: Core, medium: str, nearby: bool) { c.link_changed(std.bytes.of_str("{\"kind\":\"connected\",\"medium\":\"$medium\",\"nearby\":$nearby}")) }
+priv fn Core.say(mut c: Core, line: str) { c.link_frame(std.bytes.of_str(line), 0, 0) }
+priv const STATUS: str = "{\"kind\":\"status\",\"battery\":71,\"alerts\":true,\"auto\":true,\"previews\":true,\"clipboard\":true}"
+
+/// Connected over Wi-Fi with the phone's status in.
+priv fn linked() -> Core {
+    let c = Core.new(Model {})
+    c.link_ready()
+    c.on("wifi", true)
+    c.say(STATUS)
+    let _ = c.did()
+    c
+}
+
+test "starting up" {
+    let c = Core.new(Model {})
+    c.launched()
+    assert c.did() == "unnotify local.galaxylink.incoming-call|start|"
+    c.link_ready()
+    assert c.did() == "mobile true|Timer.Mobile 3000|publish|ble true|"
+    assert c.m.mobile_state == "starting"
+    let off = Core.new(Model { bluetooth_on: false, mobile_on: false })
+    assert off.m.mobile_state == "disabled"
+    off.link_ready()
+    assert off.did() == "mobile false|publish|ble false|" && off.m.radio == "Bluetooth fallback is off"
+}
+
+test "a phone connects, reports status and leaves" {
+    let c = Core.new(Model {})
+    c.link_ready()
+    let _ = c.did()
+    c.on("wifi", true)
+    assert c.did() == "nearby|mark|address|"
+    c.say(STATUS)
+    assert c.did() == "mark|poll true|" && c.m.battery == 71
+    c.on("bluetooth", true)
+    assert c.did() == "address|" && c.m.handoffs == 1 && c.m.phone_clipboard
+    c.link_changed(std.bytes.of_str("{\"kind\":\"disconnected\"}"))
+    assert c.did() == "Timer.Mobile 3000|mark|poll false|"
+    assert c.m.battery == -1 && !c.m.connected && !c.m.nearby
+}
+
+test "mobile discovery starts late, retries and stops for a local link" {
+    let c = Core.new(Model {})
+    c.link_ready()
+    let first = c.launch
+    let _ = c.did()
+    c.fire(.Mobile, first)
+    assert c.did() == "worker|"
+    let id = c.worker
+    c.worker_said(id, "looking")
+    assert c.m.mobile_state == "looking"
+    c.worker_said(id, "rm -rf")
+    c.worker_said(id + 1, "direct")
+    assert c.m.mobile_state == "looking"
+    c.worker_ended(id)
+    assert c.did() == "worker off|Timer.Mobile 8000|" && c.m.mobile_state == "failed"
+    c.fire(.Mobile, first)
+    assert c.did() == ""
+    c.fire(.Mobile, c.launch)
+    assert c.did() == "worker|"
+    c.on("mobile", false)
+    assert !c.did().contains("worker off") && c.worker != 0
+    c.on("wifi", false)
+    assert c.did().starts_with("worker off|") && c.m.mobile_state == "standby"
+    c.worker_ended(id)
+    assert c.did() == ""
+}
+
+test "text and alerts from the phone obey both devices' switches" {
+    let c = linked()
+    c.say("{\"kind\":\"clip\",\"text\":\"hello\"}")
+    assert c.did() == "put hello|"
+    c.text_applied(9)
+    assert c.did() == "send {\"kind\":\"ack\"}|" && c.board == 9 && c.m.clips_applied == 1
+    c.say("{\"kind\":\"clip\",\"text\":\"password: sample\"}")
+    assert c.did() == ""
+    c.say("{\"kind\":\"notice\",\"id\":\"a\",\"title\":\"Chat\",\"body\":\"Lunch?\"}")
+    c.say("{\"kind\":\"notice\",\"id\":\"b\",\"title\":\"Bank\",\"body\":\"code 123456\"}")
+    assert c.did() == "notify a/Chat/Lunch?|notify b/Bank/New notification|"
+    c.say("{\"kind\":\"remove\",\"id\":\"a\"}")
+    assert c.did() == "unnotify a|count|"
+    c.say("{\"kind\":\"status\",\"battery\":70,\"alerts\":true,\"previews\":false,\"clipboard\":true}")
+    assert c.did() == "clear|count|"
+    c.say("{\"kind\":\"notice\",\"id\":\"c\",\"title\":\"Chat\",\"body\":\"Lunch?\"}")
+    assert c.did() == "notify c/Chat/New notification|"
+    c.click(TOGGLE_ALERTS)
+    assert c.did() == "clear|count|SyncAlerts false|"
+    c.say("{\"kind\":\"notice\",\"id\":\"d\",\"title\":\"Chat\",\"body\":\"x\"}")
+    assert c.did() == ""
+    c.click(TOGGLE_TEXT)
+    assert c.did() == "mark|SyncText false|poll false|"
+    c.say("{\"kind\":\"clip\",\"text\":\"hello\"}")
+    assert c.did() == ""
+}
+
+test "copying from the Mac counts only accepted sends" {
+    let c = linked()
+    c.copied("a \"quote\"\n")
+    assert c.did() == "send {\"kind\":\"clip\",\"text\":\"a \\\"quote\\\"\\n\"}|" && c.m.clips_sent == 0
+    c.accepted(.Clip)
+    c.accepted(.Nothing)
+    assert c.m.clips_sent == 1
+}
+
+test "the Bluetooth test turns Wi-Fi off and always back on" {
+    let c = linked()
+    c.click(TEST_FALLBACK)
+    assert c.did() == "wifi false|Timer.Fallback 20000|" && c.m.testing_fallback
+    c.click(TEST_FALLBACK)
+    assert c.did() == ""
+    let token = c.fallback
+    c.on("bluetooth", true)
+    assert c.m.testing_fallback
+    let _ = c.did()
+    c.fire(.Fallback, token)
+    assert c.did() == "wifi true|" && !c.m.testing_fallback
+    c.on("wifi", true)
+    c.click(TEST_FALLBACK)
+    let _ = c.did()
+    c.fire(.Fallback, token)
+    assert c.did() == ""
+    c.click(TOGGLE_BLUETOOTH)
+    assert c.did() == "wifi true|UseBluetooth false|ble false|"
+}
+
+test "a lost transport restarts, quitting does not" {
+    let c = linked()
+    c.link_failed()
+    assert c.did() == "ble false|unpublish|stop|poll false|Timer.Restart 4000|"
+    assert c.m.last_error == "Connection service restarting" && !c.m.ready
+    c.on("wifi", true)
+    assert c.did() == "" && !c.m.connected
+    c.fire(.Restart, 0)
+    assert c.did() == "start|"
+    c.link_ready()
+    assert c.m.last_error == ""
+    let _ = c.did()
+    c.will_quit()
+    assert c.did() == "calls off|ble false|unpublish|stop|"
+    c.link_failed()
+    c.fire(.Restart, 0)
+    assert c.did() == ""
+}
+
+test "the connection test reports what came back" {
+    let c = linked()
+    c.click(TEST_LINK)
+    assert c.did() == "send {\"kind\":\"probe\",\"imageTest\":true}|Timer.Probe 5000|" && c.m.probe == "Checking…"
+    c.say("{\"kind\":\"test\"}")
+    assert c.m.probe == "Phone responded" && c.m.tests == 1
+    c.fire(.Probe, 0)
+    assert c.m.probe == "Phone responded"
+    c.click(TEST_LINK)
+    c.fire(.Probe, 0)
+    assert c.m.probe == "No response yet"
+    c.image_applied("i", .None)
+    assert c.m.probe == "Test image received" && c.m.image_tests == 1
+}
+
+test "Bonjour failure retries only while it is needed" {
+    let c = linked()
+    c.published(true)
+    assert c.m.bonjour && c.did() == ""
+    c.published(false)
+    assert c.did() == "unpublish|Timer.Publish 10000|" && c.m.last_error == "Check Local Network permission"
+    c.fire(.Publish, 0)
+    assert c.did() == "publish|"
+}
+
+test "destructive controls ask first and hands-free hides them" {
+    let c = linked()
+    let call = "{\"kind\":\"call\",\"enabled\":true,\"target\":\"0b0c8e6a-1f1e-4d7a-9a52-3d3e1f6a7b8c\",\"state\":\"ringing\",\"canAnswer\":true,\"canDecline\":true}"
+    c.say(call)
+    assert c.did() == "notify local.galaxylink.incoming-call/Incoming call on your Galaxy/Open Galaxy Link in the menu bar for available controls.|"
+    let shown = c.controls.rows()
+    for r in shown {
+        if r.title == "Answer on Phone" { c.click(r.action) }
+        if r.title == "Decline Call…" { c.click(r.action) }
+    }
+    assert c.did() == "perform|ask Decline|"
+    c.calls_changed(true)
+    for r in c.controls.rows() { assert r.title != "Answer on Phone" }
+    c.click(1210)
+    assert c.did() == "calls 1210|"
+}
+
+test "status.json keeps v1.6's keys, sorted, without content" {
+    let c = linked()
+    c.m.last_error = "a \"b\""
+    let s = status_json(c.m, c.controls.status(), calls.Status { connected: true, connecting: false, call: "idle", audio_link: false })
+    let v = std.json.Value.parse(s)?
+    assert v.len() == 41
+    for k in ["medium", "nearby", "radio", "handoffs", "mobileEnabled", "mobileState", "mobileTests", "testingFallback", "bluetoothTests", "ready", "connected", "bonjour", "battery", "alerts", "auto", "clipboard", "previews", "authorization", "clipsSent", "clipsApplied", "clipAcks", "notificationsAccepted", "delivered", "imagesApplied", "imageTests", "tests", "lastError", "syncText", "syncAlerts", "mediaEnabled", "mediaActive", "finderEnabled", "ringing", "callsEnabled", "callState", "controlsSent", "controlsConfirmed", "handsFreeConnected", "handsFreeConnecting", "handsFreeCall", "handsFreeAudioLink"] {
+        assert v.get_view(k) is .Some
+    }
+    assert s.starts_with("{\"alerts\":true,\"authorization\":\"unknown\",\"auto\":true,\"battery\":71,")
+}
+
+test "worker output splits into words" {
+    let held = ""
+    assert words_of(mut held, "loo") == []
+    assert words_of(mut held, "king\ndir") == ["looking"]
+    assert words_of(mut held, "ect\n") == ["direct"] && held == ""
+    assert words_of(mut held, "0123456789012345678901234567890123456789") == [] && held == ""
+}

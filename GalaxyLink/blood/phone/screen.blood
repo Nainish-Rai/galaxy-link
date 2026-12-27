@@ -1,0 +1,109 @@
+/// The settings screen as a list of native views, in order. `Main.java` draws it.
+namespace phone
+
+pub const BLUE: u32 = 0xff1858cb
+pub const INK: u32 = 0xff101c32
+pub const MUTED: u32 = 0xff53637b
+pub const GREEN: u32 = 0xff087451
+
+/// Preference switches, stored under these names since v1.0.
+pub struct Options {
+    pub sync: bool = true, pub bluetooth: bool = true, pub mobile: bool = true, pub clip: bool = true
+    pub alerts: bool = true, pub preview: bool = true, pub media: bool = true, pub find: bool = true
+    pub calls: bool = true, pub call_actions: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub enum Pairing { Hidden, None, Bonding, Bonded }
+
+pub struct Facts {
+    pub sdk: i64 = 34
+    pub on: Options = Options {}
+    pub status: str = ""
+    pub radio: str = ""
+    pub mobile: str = ""
+    pub connected: bool = false
+    pub ringing: bool = false
+    pub nearby_allowed: bool = false
+    pub notices_allowed: bool = false
+    pub listening: bool = false
+    pub detecting: bool = false
+    pub pairing: Pairing = .Hidden
+    pub result: str = ""
+    pub received: i64 = 0
+    pub acknowledged: i64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Look { Text, Card, Button, Primary, Switch }
+
+@derive(Eq, Show)
+pub struct View {
+    pub look: Look
+    /// The preference name or button action. Empty for text.
+    pub key: str = ""
+    pub text: str = ""
+    pub size: i64 = 14
+    pub color: u32 = MUTED
+    pub top: i64 = 4
+    pub medium: bool = false
+    pub shown: bool = true
+    pub enabled: bool = true
+    pub on: bool = false
+}
+
+priv fn note(text: str, size: i64, top: i64) -> View { View { look: .Text, text: text.clone(), size, top } }
+priv fn heading(text: str) -> View { View { look: .Text, text: text.clone(), size: 20, color: INK, top: 22, medium: true } }
+priv fn option(key: str, text: str, on: bool) -> View {
+    View { look: .Switch, key: key.clone(), text: text.clone(), size: 16, color: INK, top: 0, on }
+}
+priv fn button(key: str, text: str) -> View {
+    View { look: .Button, key: key.clone(), text: text.clone(), size: 15, color: BLUE, top: 6 }
+}
+priv fn primary(key: str, text: str) -> View { View { look: .Primary, color: 0xffffffff, ..button(key, text) } }
+
+/// Always the same rows in the same order, so the renderer updates views in place.
+pub fn screen(f: Facts) -> Vec<View> {
+    let modern = f.sdk >= 31
+    let pair_text = match f.pairing {
+        .Bonded => "Mac paired for Bluetooth"
+        .Bonding => "Check the pairing code"
+        .Hidden | .None => "Pair Mac for Bluetooth calls"
+    }
+    let color = if f.connected { GREEN } else { BLUE }
+    [
+        View { look: .Text, text: "Galaxy Link", size: 32, color: INK, top: 0, medium: true },
+        View { shown: f.ringing, ..primary("stopRing", "Stop ringing") },
+        View { look: .Card, text: f.status.clone(), size: 16, color, top: 14, medium: true },
+        View { look: .Text, text: f.radio.clone(), size: 15, top: 12, medium: true, shown: modern },
+        note("Wi-Fi first, then Bluetooth. When both are unavailable, Galaxy Link tries a direct mobile connection.", 14, 6),
+        option("sync", "Connect automatically", f.on.sync),
+        View { shown: modern, ..option("bluetooth", "Bluetooth fallback", f.on.bluetooth) },
+        View { shown: modern && f.on.bluetooth && !f.nearby_allowed, ..button("nearby", "Allow Nearby devices") },
+        View { shown: modern, ..option("mobile", "Mobile data fallback", f.on.mobile) },
+        View { shown: modern, ..note(f.mobile, 14, 0) },
+        View { shown: modern, ..note("PeerJS and Google STUN help find your Mac. Clipboard items and alerts travel directly between devices. Carrier data rates may apply.", 13, 5) },
+        option("clip", "Clipboard sync", f.on.clip),
+        note("Sync text both ways. In Gallery, use Share → Send to Mac to paste a photo on your Mac.", 14, 4),
+        option("alerts", "Phone alerts on Mac", f.on.alerts),
+        option("preview", "Show alert previews", f.on.preview),
+        primary("notifications", if f.listening { "Manage notification access" } else { "Allow notification access" }),
+        note("Notification access keeps the link running in the background. Turn off previews to share app names only.", 14, 4),
+        heading("Control from Mac"),
+        option("media", "Media controls", f.on.media),
+        note("Control the current player. Turn off previews to hide the track and artist.", 14, 4),
+        option("find", "Find My Phone", f.on.find),
+        note("Ring for up to 30 seconds at your current alarm volume. Stop here or from the Mac.", 14, 4),
+        View { shown: f.on.find && !f.notices_allowed, ..button("allowStop", "Allow a Stop button in notifications") },
+        option("calls", "Call status on Mac", f.on.calls),
+        View { enabled: f.on.calls, ..option("callActions", "Allow call controls", f.on.call_actions) },
+        note("The data link shares call status without names or numbers. Bluetooth Calls works separately. Disconnect it in the Mac menu to stop hands-free controls.", 14, 4),
+        View { shown: f.on.calls && f.pairing != .Hidden, enabled: f.pairing == .None, ..button("pair", pair_text) },
+        heading("Copy to Mac"),
+        note("For automatic sharing, enable Galaxy Link copy detection under Installed apps in Accessibility. It detects common Copy actions and briefly opens a send window. You can also add the Copy to Mac tile to Quick Settings.", 14, 6),
+        button("detection", if f.detecting { "Manage copy detection" } else { "Set up copy detection" }),
+        button("send", "Send copied text or image now"),
+        View { enabled: f.connected && f.listening && f.on.alerts, ..button("test", "Send a test alert") },
+        note("${f.result}\nText received  ${f.received}   ·   Delivered to Mac  ${f.acknowledged}", 14, 8),
+    ]
+}

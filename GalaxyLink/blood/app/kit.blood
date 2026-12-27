@@ -1,0 +1,192 @@
+/// AppKit, Foundation and UserNotifications, as far as the menu bar app needs them.
+namespace app
+
+priv extern service Kit {
+    @objc("autorelease") fn autorelease(o: ns.Obj) -> ns.Obj
+    @objc_class("NSApplication") fn app_cls() -> ns.Cls
+    @objc("sharedApplication") fn shared(c: ns.Cls) -> ns.Obj
+    @objc("setActivationPolicy:") fn set_policy(a: ns.Obj, p: i64) -> bool
+    @objc("setDelegate:") fn set_delegate(o: ns.Obj, d: Option<ns.Obj>)
+    @objc("run") fn run(a: ns.Obj)
+    @objc("terminate:") fn terminate(a: ns.Obj, sender: Option<ns.Obj>)
+
+    @objc_class("NSStatusBar") fn bar_cls() -> ns.Cls
+    @objc("systemStatusBar") fn system_bar(c: ns.Cls) -> ns.Obj
+    @objc("statusItemWithLength:") fn status_item(b: ns.Obj, length: f64) -> ns.Obj
+    @objc("button") fn button(i: ns.Obj) -> Option<ns.Obj>
+    @objc("setMenu:") fn set_menu(i: ns.Obj, m: ns.Obj)
+    @objc("setImage:") fn set_image(o: ns.Obj, i: Option<ns.Obj>)
+    @objc("setTemplate:") fn set_template(i: ns.Obj, on: bool)
+    @objc("setToolTip:") fn set_tooltip(o: ns.Obj, t: ns.Obj)
+    @objc_class("NSImage") fn image_cls() -> ns.Cls
+    @objc("imageWithSystemSymbolName:accessibilityDescription:")
+    fn symbol(c: ns.Cls, name: ns.Obj, label: Option<ns.Obj>) -> Option<ns.Obj>
+
+    @objc_class("NSMenu") fn menu_cls() -> ns.Cls
+    @objc("initWithTitle:") fn init_title(o: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("setAutoenablesItems:") fn set_autoenables(m: ns.Obj, on: bool)
+    @objc("removeAllItems") fn remove_all(m: ns.Obj)
+    @objc("addItem:") fn add_item(m: ns.Obj, i: ns.Obj)
+    @objc_class("NSMenuItem") fn item_cls() -> ns.Cls
+    @objc("separatorItem") fn separator(c: ns.Cls) -> ns.Obj
+    @objc("sectionHeaderWithTitle:") fn section(c: ns.Cls, t: ns.Obj) -> ns.Obj
+    @objc("initWithTitle:action:keyEquivalent:") fn init_item(o: ns.Obj, t: ns.Obj, a: Option<ns.Sel>, k: ns.Obj) -> ns.Obj
+    @objc("setTarget:") fn set_target(o: ns.Obj, t: ns.Obj)
+    @objc("setAction:") fn set_action(o: ns.Obj, a: ns.Sel)
+    @objc("setTag:") fn set_tag(o: ns.Obj, tag: i64)
+    @objc("tag") fn tag(o: ns.Obj) -> i64
+    @objc("setEnabled:") fn set_enabled(o: ns.Obj, on: bool)
+    @objc("setState:") fn set_state(o: ns.Obj, s: i64)
+    @objc("setSubtitle:") fn set_subtitle(o: ns.Obj, t: ns.Obj)
+    @objc("setSubmenu:") fn set_submenu(o: ns.Obj, m: ns.Obj)
+    @objc("setView:") fn set_view(o: ns.Obj, v: ns.Obj)
+
+    @objc_class("NSView") fn view_cls() -> ns.Cls
+    @objc_class("NSSegmentedControl") fn segmented_cls() -> ns.Cls
+    @objc("initWithFrame:") fn init_frame(o: ns.Obj, move r: Rect) -> ns.Obj
+    @objc("setAutoresizingMask:") fn set_autoresizing(v: ns.Obj, mask: u64)
+    @objc("addSubview:") fn add_subview(v: ns.Obj, s: ns.Obj)
+    @objc("setTrackingMode:") fn set_tracking(s: ns.Obj, mode: u64)
+    @objc("setSegmentStyle:") fn set_style(s: ns.Obj, style: i64)
+    @objc("setSegmentDistribution:") fn set_distribution(s: ns.Obj, d: i64)
+    @objc("setSegmentCount:") fn set_segments(s: ns.Obj, n: i64)
+    @objc("setImage:forSegment:") fn segment_image(s: ns.Obj, i: ns.Obj, at: i64)
+    @objc("setLabel:forSegment:") fn segment_label(s: ns.Obj, t: ns.Obj, at: i64)
+    @objc("setToolTip:forSegment:") fn segment_tooltip(s: ns.Obj, t: ns.Obj, at: i64)
+    @objc("setEnabled:forSegment:") fn segment_enabled(s: ns.Obj, on: bool, at: i64)
+    @objc("setTag:forSegment:") fn segment_tag(s: ns.Obj, tag: i64, at: i64)
+    @objc("tagForSegment:") fn tag_at(s: ns.Obj, at: i64) -> i64
+    @objc("selectedSegment") fn selected_segment(s: ns.Obj) -> i64
+
+    @objc_class("NSAlert") fn alert_cls() -> ns.Cls
+    @objc("setMessageText:") fn set_message(a: ns.Obj, t: ns.Obj)
+    @objc("addButtonWithTitle:") fn add_button(a: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("setHasDestructiveAction:") fn set_destructive(b: ns.Obj, on: bool)
+    @objc("runModal") fn run_modal(a: ns.Obj) -> i64
+
+    @objc_class("NSUserDefaults") fn defaults_cls() -> ns.Cls
+    @objc("standardUserDefaults") fn standard(c: ns.Cls) -> ns.Obj
+    @objc("initWithSuiteName:") fn init_suite(o: ns.Obj, n: ns.Obj) -> Option<ns.Obj>
+    @objc("objectForKey:") fn pref(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc("boolForKey:") fn pref_flag(d: ns.Obj, k: ns.Obj) -> bool
+    @objc("setBool:forKey:") fn set_pref(d: ns.Obj, v: bool, k: ns.Obj)
+    @objc_class("NSURL") fn url_cls() -> ns.Cls
+    @objc("URLWithString:") fn url(c: ns.Cls, s: ns.Obj) -> Option<ns.Obj>
+    @objc("fileURLWithPath:") fn file_url(c: ns.Cls, s: ns.Obj) -> ns.Obj
+    @objc_class("NSWorkspace") fn workspace_cls() -> ns.Cls
+    @objc("sharedWorkspace") fn workspace(c: ns.Cls) -> ns.Obj
+    @objc("openURL:") fn open(w: ns.Obj, u: ns.Obj) -> bool
+    @objc_class("NSBundle") fn bundle_cls() -> ns.Cls
+    @objc("mainBundle") fn main_bundle(c: ns.Cls) -> ns.Obj
+    @objc("bundlePath") fn bundle_path(b: ns.Obj) -> ns.Obj
+
+    @objc_class("NSTimer") fn timer_cls() -> ns.Cls
+    @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:")
+    fn timer(c: ns.Cls, secs: f64, target: ns.Obj, s: ns.Sel, info: Option<ns.Obj>, repeats: bool) -> ns.Obj
+    @objc("setTolerance:") fn set_tolerance(t: ns.Obj, secs: f64)
+    @objc("invalidate") fn invalidate(t: ns.Obj)
+
+    @objc_class("NSNetService") fn service_cls() -> ns.Cls
+    @objc("initWithDomain:type:name:port:")
+    fn init_service(o: ns.Obj, domain: ns.Obj, kind: ns.Obj, name: ns.Obj, port: i32) -> ns.Obj
+    @objc("publish") fn publish(s: ns.Obj)
+    @objc("stop") fn stop_service(s: ns.Obj)
+
+    @objc_class("UNUserNotificationCenter") fn center_cls() -> ns.Cls
+    @objc("currentNotificationCenter") fn center(c: ns.Cls) -> ns.Obj
+    @objc_class("UNMutableNotificationContent") fn content_cls() -> ns.Cls
+    @objc("setTitle:") fn set_title(c: ns.Obj, t: ns.Obj)
+    @objc("setBody:") fn set_body(c: ns.Obj, t: ns.Obj)
+    @objc_class("UNNotificationRequest") fn request_cls() -> ns.Cls
+    @objc("requestWithIdentifier:content:trigger:")
+    fn request(c: ns.Cls, id: ns.Obj, content: ns.Obj, trigger: Option<ns.Obj>) -> ns.Obj
+    @objc("requestAuthorizationWithOptions:completionHandler:")
+    fn ask(c: ns.Obj, options: u64, done: objc.ObjcBlock<fn(bool, Option<ns.Obj>) -> ()>)
+    @objc("addNotificationRequest:withCompletionHandler:")
+    fn add_request(c: ns.Obj, r: ns.Obj, done: objc.ObjcBlock<fn(Option<ns.Obj>) -> ()>)
+    @objc("getNotificationSettingsWithCompletionHandler:")
+    fn get_settings(c: ns.Obj, done: objc.ObjcBlock<fn(ns.Obj) -> ()>)
+    @objc("authorizationStatus") fn auth_status(s: ns.Obj) -> i64
+    @objc("getDeliveredNotificationsWithCompletionHandler:")
+    fn get_delivered(c: ns.Obj, done: objc.ObjcBlock<fn(ns.Obj) -> ()>)
+    @objc("removePendingNotificationRequestsWithIdentifiers:") fn drop_pending(c: ns.Obj, ids: ns.Obj)
+    @objc("removeDeliveredNotificationsWithIdentifiers:") fn drop_delivered(c: ns.Obj, ids: ns.Obj)
+    @objc("removeAllPendingNotificationRequests") fn drop_all_pending(c: ns.Obj)
+    @objc("removeAllDeliveredNotifications") fn drop_all_delivered(c: ns.Obj)
+    @objc_block("repeatable") fn asked(f: (bool, Option<ns.Obj>) -> ()) -> objc.ObjcBlock<fn(bool, Option<ns.Obj>) -> ()>
+    @objc_block("repeatable") fn added(f: Option<ns.Obj> -> ()) -> objc.ObjcBlock<fn(Option<ns.Obj>) -> ()>
+    @objc_block("repeatable") fn given(f: ns.Obj -> ()) -> objc.ObjcBlock<fn(ns.Obj) -> ()>
+
+    @objc_class("NSTask") fn task_cls() -> ns.Cls
+    @objc("setExecutableURL:") fn set_executable(t: ns.Obj, u: ns.Obj)
+    @objc("setArguments:") fn set_arguments(t: ns.Obj, a: ns.Obj)
+    @objc("setStandardInput:") fn set_stdin(t: ns.Obj, p: ns.Obj)
+    @objc("setStandardOutput:") fn set_stdout(t: ns.Obj, p: ns.Obj)
+    @objc("setStandardError:") fn set_stderr(t: ns.Obj, p: ns.Obj)
+    @objc("setTerminationHandler:") fn on_exit(t: ns.Obj, b: objc.ObjcBlock<fn(ns.Obj) -> ()>)
+    @objc("setTerminationHandler:") fn forget_exit(t: ns.Obj, b: Option<ns.Obj>)
+    @objc("launchAndReturnError:") fn launch(t: ns.Obj, e: Option<ns.Obj>) -> bool
+    @objc("isRunning") fn is_running(t: ns.Obj) -> bool
+    @objc("terminate") fn kill(t: ns.Obj)
+    @objc_class("NSPipe") fn pipe_cls() -> ns.Cls
+    @objc("pipe") fn pipe(c: ns.Cls) -> ns.Obj
+    @objc("fileHandleForReading") fn reader(p: ns.Obj) -> ns.Obj
+    @objc("fileHandleForWriting") fn writer(p: ns.Obj) -> ns.Obj
+    @objc_class("NSFileHandle") fn handle_cls() -> ns.Cls
+    @objc("fileHandleWithNullDevice") fn null_device(c: ns.Cls) -> ns.Obj
+    @objc("setReadabilityHandler:") fn on_readable(h: ns.Obj, b: objc.ObjcBlock<fn(ns.Obj) -> ()>)
+    @objc("setReadabilityHandler:") fn stop_reading(h: ns.Obj, b: Option<ns.Obj>)
+    @objc("availableData") fn available(h: ns.Obj) -> ns.Obj
+    @objc("closeAndReturnError:") fn close(h: ns.Obj, e: Option<ns.Obj>) -> bool
+
+    @c_symbol("_dispatch_source_type_signal") fn signal_type() -> std.ffi.Ptr<ns.Queue>
+    fn source(t: std.ffi.Ptr<ns.Queue>, handle: u64, mask: u64, q: std.ffi.Ptr<ns.Queue>) -> Option<ns.Obj> = "dispatch_source_create"
+    fn source_context(s: ns.Obj, ctx: u64) = "dispatch_set_context"
+    fn source_handler(s: ns.Obj, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_source_set_event_handler_f"
+    fn resume(s: ns.Obj) = "dispatch_resume"
+    /// `handler` 1 is `SIG_IGN`.
+    fn signal(number: i32, handler: u64) -> u64 = "signal"
+    fn serial_queue(name: std.ffi.CStr, attr: Option<ns.Obj>) -> ns.Obj = "dispatch_queue_create"
+    fn on_queue(q: ns.Obj, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    fn present(handler: ns.Obj) = "gl_app_present"
+
+    fn add_method(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_method2(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_method3(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_app_did_launch") fn cb_launch() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_will_quit") fn cb_quit() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_menu_open") fn cb_menu_open() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_menu_closed") fn cb_menu_closed() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_menu_update") fn cb_menu_update() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_row") fn cb_row() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_segment") fn cb_segment() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_poll") fn cb_poll() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_refresh") fn cb_refresh() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_published") fn cb_published() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_unpublished") fn cb_unpublished() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_app_will_present") fn cb_present() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> ()>
+    @c_symbol("gl_app_timer") fn cb_timer() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_signal") fn cb_signal() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_ask") fn cb_ask() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_terminate") fn cb_terminate() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_decode") fn cb_decode() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_decoded") fn cb_decoded() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_worker_text") fn cb_worker_text() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_worker_end") fn cb_worker_end() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_notified") fn cb_notified() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_authorized") fn cb_authorized() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_asked") fn cb_asked() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_delivered") fn cb_delivered() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+priv extern service Bin {
+    @objc("length") fn length(d: ns.Obj) -> u64
+    @objc("getBytes:length:") fn get(d: ns.Obj, mut out: [u8])
+}
+
+/// The bytes of an `NSData`.
+fn Bin.copy(d: ns.Obj) -> Vec<u8> needs { Bin } {
+    let out = Vec.filled<u8>(Bin.length(d), 0)
+    Bin.get(d, mut out)
+    out
+}

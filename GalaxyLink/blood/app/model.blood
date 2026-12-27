@@ -1,0 +1,129 @@
+/// Everything the menu, tooltip and status file show, as plain data on the main thread.
+namespace app
+
+pub struct Model {
+    pub ready: bool = false
+    pub connected: bool = false
+    pub nearby: bool = false
+    /// "wifi", "bluetooth", "mobile" or empty.
+    pub medium: str = ""
+    pub radio: str = "Starting Bluetooth"
+    pub bonjour: bool = false
+    pub bluetooth_on: bool = true
+    pub mobile_on: bool = true
+    pub mobile_state: str = "standby"
+    pub testing_fallback: bool = false
+    pub sync_text: bool = true
+    pub sync_alerts: bool = true
+    pub battery: i64 = -1
+    pub phone_alerts: bool = false
+    pub previews: bool = false
+    pub phone_auto: bool = false
+    pub phone_clipboard: bool = false
+    pub authorization: str = "unknown"
+    pub last_error: str = ""
+    pub probe: str = ""
+    pub handoffs: u64 = 0
+    pub mobile_tests: u64 = 0
+    pub bluetooth_tests: u64 = 0
+    pub clips_sent: u64 = 0
+    pub clips_applied: u64 = 0
+    pub clip_acks: u64 = 0
+    pub images_applied: u64 = 0
+    pub image_tests: u64 = 0
+    pub accepted: u64 = 0
+    pub delivered: u64 = 0
+    pub tests: u64 = 0
+}
+
+/// Menu actions owned by `app`. Phone controls use 100-199 and calls 200 and up.
+pub const TOGGLE_BLUETOOTH: u64 = 1
+pub const RESUME_WIFI: u64 = 2
+pub const TEST_FALLBACK: u64 = 3
+pub const TOGGLE_MOBILE: u64 = 4
+pub const TOGGLE_TEXT: u64 = 5
+pub const TOGGLE_ALERTS: u64 = 6
+pub const OPEN_SETTINGS: u64 = 7
+pub const TEST_LINK: u64 = 8
+pub const QUIT: u64 = 9
+
+pub fn Model.route_name(m: Model) -> str {
+    match m.medium {
+        "bluetooth" => "Bluetooth"
+        "mobile" => "Mobile data · Direct"
+        _ => "Wi-Fi"
+    }
+}
+
+pub fn Model.tooltip(m: Model) -> str {
+    if m.connected { "Galaxy Link · Connected over ${m.route_name()}" } else { "Galaxy Link · Waiting for phone" }
+}
+
+pub fn Model.symbol(m: Model) -> str {
+    if m.connected { "iphone.radiowaves.left.and.right" } else { "iphone.slash" }
+}
+
+/// Discovery only runs while no local link can carry data.
+pub fn Model.needs_mobile(m: Model) -> bool {
+    m.ready && m.mobile_on && !m.nearby && (!m.connected || m.medium == "mobile")
+}
+
+/// Whether a clipboard change could be sent, or an incoming image could go stale.
+pub fn Model.polls(m: Model) -> bool { m.connected && m.sync_text && m.phone_clipboard }
+
+/// Resets what only a live phone session can know.
+pub fn Model.reset_phone(mut m: Model) {
+    m.battery = -1
+    m.phone_alerts = false
+    m.phone_auto = false
+    m.phone_clipboard = false
+    m.probe = ""
+}
+
+/// The whole menu, in display order.
+pub fn rows(m: Model, controls: Vec<state.Row>, calls: state.Row) -> Vec<state.Row> {
+    let out: Vec<state.Row> = [state.header("Galaxy Link")]
+    let charge = if m.battery >= 0 && m.battery <= 100 { "  ·  ${m.battery}% battery" } else { "" }
+    out.push(state.info(if m.connected { "Connected over ${m.route_name()}$charge" } else if m.ready { "Waiting for phone" } else { "Starting connection…" }))
+    if !m.last_error.is_empty() { out.push(state.info(m.last_error)) }
+    if m.bluetooth_on {
+        out.push(state.info(if m.nearby { "Galaxy nearby" } else if m.radio == "Bluetooth ready" { "Looking for Galaxy nearby" } else { m.radio }))
+    }
+    if m.connected { out.append_cloned(controls) }
+    out.push(calls.clone())
+    out.push(state.separator())
+    out.push(state.toggle("Bluetooth Fallback", TOGGLE_BLUETOOTH, m.bluetooth_on))
+    if m.testing_fallback {
+        out.push(state.item("Resume Wi-Fi", RESUME_WIFI))
+    } else if m.nearby && m.medium == "wifi" {
+        out.push(state.item("Test Bluetooth for 20 Seconds", TEST_FALLBACK))
+    }
+    out.push(state.toggle("Mobile Data Fallback", TOGGLE_MOBILE, m.mobile_on))
+    if m.mobile_on && !m.connected {
+        match m.mobile_state {
+            "looking" => out.push(state.info("Looking for phone online"))
+            "connecting" | "direct" => out.push(state.info("Connecting directly to phone…"))
+            "offline" => out.push(state.info("Mobile discovery offline"))
+            "failed" => out.push(state.info("Retrying direct connection…"))
+            _ => {}
+        }
+    }
+    out.push(state.separator())
+    out.push(state.toggle("Sync Clipboard", TOGGLE_TEXT, m.sync_text))
+    if m.sync_text { out.push(state.info("Text both ways · Images from phone")) }
+    if m.connected && m.sync_text {
+        if !m.phone_clipboard {
+            out.push(state.info("Enable clipboard on your phone"))
+        } else if !m.phone_auto {
+            out.push(state.info("Use the phone shortcut to send a copy"))
+        }
+    }
+    out.push(state.toggle("Show Phone Notifications", TOGGLE_ALERTS, m.sync_alerts))
+    if m.sync_alerts && m.connected && !m.phone_alerts { out.push(state.info("Allow notification access on your phone")) }
+    if m.sync_alerts && m.authorization != "authorized" { out.push(state.item("Open Notification Settings…", OPEN_SETTINGS)) }
+    out.push(state.separator())
+    if m.connected { out.push(state.item("Test Connection", TEST_LINK)) }
+    if !m.probe.is_empty() { out.push(state.info(m.probe)) }
+    out.push(state.item("Quit Galaxy Link", QUIT))
+    out
+}

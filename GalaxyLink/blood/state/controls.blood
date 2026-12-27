@@ -1,0 +1,516 @@
+/// Main-thread state for the current paired transport. Phone messages describe capabilities.
+/// Only a user-selected choice can generate a control request.
+///
+/// Usage from `app` (perform every returned `Effect`, in order, after ending any state borrow):
+///
+///     Controls.new() -> Controls
+///     c.receive(line: [u8]) -> Vec<Effect>           // a "media", "finder", "call" or "controlResult" frame
+///     c.preferences(alerts, previews) -> Vec<Effect>
+///     c.set_hands_free(active) -> Vec<Effect>
+///     c.clear() -> Vec<Effect>                       // disconnect or route change
+///     c.fire(token) -> Vec<Effect>                   // an `Effect.After` came due
+///     c.rows() -> Vec<Row>                           // starts with a separator, or is empty
+///     c.resolve(row_action) -> Option<Choice>        // on click, before any confirmation dialog
+///     confirmation(choice) -> Option<Confirm>
+///     c.perform(choice, now_ms, id, ring_target) -> Option<Outgoing>  // two fresh lowercase UUIDs
+///     c.sent(move outgoing, ok) -> Vec<Effect>       // whether the link accepted `outgoing.frame`
+///     c.status() -> Status
+namespace state
+
+@derive(Copy, Eq, Show)
+pub enum Action { MediaPrevious, MediaPlay, MediaPause, MediaNext, Ring, StopRing, Answer, Decline, Hangup }
+
+/// A click bound to the session and capability the menu showed.
+@derive(Eq, Show)
+pub struct Choice { pub action: Action, priv target: str, priv generation: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    /// Rebuild the menu and save the status.
+    Changed,
+    /// Show or remove the incoming call notification.
+    Banner { show: bool },
+    /// Call `fire(token)` after `ms` milliseconds.
+    After { ms: u64, token: u64 },
+}
+
+/// A control request. `frame` is one newline-terminated JSON line.
+pub struct Outgoing { pub frame: str, pub id: str, priv choice: Choice }
+
+/// Wording for a destructive choice. The default button is "Cancel".
+@derive(Eq, Show)
+pub struct Confirm { pub message: str, pub button: str }
+
+/// Safe to write to disk: no target, request ID, title, artist or remote text.
+@derive(Eq, Show)
+pub struct Status {
+    pub media_enabled: bool
+    pub media_active: bool
+    pub finder_enabled: bool
+    pub ringing: bool
+    pub calls_enabled: bool
+    /// "idle", "ringing", "active" or "unknown".
+    pub call_state: str
+    pub controls_sent: u64
+    pub controls_confirmed: u64
+}
+
+pub const CONTROLS_FIRST: u64 = 100
+priv const BOUND: u64 = 100
+
+@derive(Copy, Eq, Show)
+priv enum Group { Media, Finder, Call }
+@derive(Copy, Eq, Show)
+priv enum CallState { Idle, Ringing, Active, Unknown }
+
+@derive(Eq)
+priv struct Media {
+    enabled: bool = false
+    target: str = ""
+    playing: bool = false
+    title: str = ""
+    artist: str = ""
+    actions: Vec<Action> = []
+}
+@derive(Eq)
+priv struct Call {
+    enabled: bool = false
+    target: str = ""
+    state: CallState = .Idle
+    actions: Vec<Action> = []
+}
+@derive(Eq)
+priv struct Finder { enabled: bool = false, target: str = "" }
+
+priv struct Pending { id: str, choice: Choice }
+priv enum Timer {
+    Ring { target: str, generation: u64 },
+    Reply { id: str },
+    Feedback { version: u64 },
+}
+priv struct Due { token: u64, timer: Timer }
+
+pub struct Controls {
+    priv media: Media
+    priv call: Call
+    priv finder: Finder
+    priv generation: u64
+    priv pending: Vec<Pending>
+    priv timers: Vec<Due>
+    priv next_token: u64
+    priv sent: u64
+    priv confirmed: u64
+    priv feedback: str
+    priv feedback_version: u64
+    priv last_call: str
+    priv banner_visible: bool
+    priv previews: bool
+    priv alerts: bool
+    priv hands_free: bool
+    /// The last `BOUND` choices shown. Row IDs cycle, so a click that straddles a rebuild still
+    /// finds the choice the user saw, and `perform` refuses it if it is stale.
+    priv bound: Vec<Choice>
+    priv next_row: u64
+}
+
+pub fn Controls.new() -> Controls {
+    Controls {
+        media: Media {}, call: Call {}, finder: Finder {}, generation: 0, pending: [], timers: [], next_token: 1,
+        sent: 0, confirmed: 0, feedback: "", feedback_version: 0, last_call: "", banner_visible: false,
+        previews: false, alerts: false, hands_free: false, bound: [], next_row: 0,
+    }
+}
+
+priv fn Action.wire(a: Action) -> str {
+    match a {
+        .MediaPrevious => "mediaPrevious"
+        .MediaPlay => "mediaPlay"
+        .MediaPause => "mediaPause"
+        .MediaNext => "mediaNext"
+        .Ring => "ring"
+        .StopRing => "stopRing"
+        .Answer => "answer"
+        .Decline => "decline"
+        .Hangup => "hangup"
+    }
+}
+priv fn Action.group(a: Action) -> Group {
+    match a {
+        .MediaPrevious | .MediaPlay | .MediaPause | .MediaNext => .Media
+        .Ring | .StopRing => .Finder
+        .Answer | .Decline | .Hangup => .Call
+    }
+}
+priv fn Action.label(a: Action) -> str {
+    match a {
+        .MediaPrevious => "Previous track"
+        .MediaPlay => "Play"
+        .MediaPause => "Pause"
+        .MediaNext => "Next track"
+        .Ring => "Find My Phone"
+        .StopRing => "Stop Ringing"
+        .Answer => "Answer on Phone"
+        .Decline => "Decline Call…"
+        .Hangup => "End Call…"
+    }
+}
+priv fn Action.symbol(a: Action) -> str {
+    match a {
+        .MediaPrevious => "backward.end.fill"
+        .MediaPlay => "play.fill"
+        .MediaPause => "pause.fill"
+        .MediaNext => "forward.end.fill"
+        .Ring => "bell.badge.waveform"
+        .StopRing => "bell.slash.fill"
+        .Answer => "phone.fill"
+        .Decline | .Hangup => "phone.down.fill"
+    }
+}
+priv fn CallState.text(s: CallState) -> str {
+    match s { .Idle => "idle", .Ringing => "ringing", .Active => "active", .Unknown => "unknown" }
+}
+
+pub fn Controls.status(c: Controls) -> Status {
+    Status {
+        media_enabled: c.media.enabled, media_active: !c.media.target.is_empty(),
+        finder_enabled: c.finder.enabled, ringing: !c.finder.target.is_empty(),
+        calls_enabled: c.call.enabled, call_state: c.call.state.text(),
+        controls_sent: c.sent, controls_confirmed: c.confirmed,
+    }
+}
+
+priv fn Controls.after(mut c: Controls, ms: u64, move timer: Timer) -> Effect {
+    let token = c.next_token
+    c.next_token += 1
+    c.timers.push(Due { token, timer: move timer })
+    .After { ms, token }
+}
+
+pub fn Controls.preferences(mut c: Controls, alerts: bool, previews: bool) -> Vec<Effect> {
+    c.alerts = alerts
+    c.previews = previews
+    if !previews {
+        c.media.title = ""
+        c.media.artist = ""
+    }
+    let out: Vec<Effect> = []
+    c.reconcile_banner(mut out)
+    out
+}
+
+/// Bluetooth hands-free owns the call, so the data link must not offer call actions.
+pub fn Controls.set_hands_free(mut c: Controls, active: bool) -> Vec<Effect> {
+    if c.hands_free == active { return [] }
+    c.hands_free = active
+    [.Changed]
+}
+
+pub fn Controls.clear(mut c: Controls) -> Vec<Effect> {
+    c.generation += 1
+    c.pending.clear()
+    c.feedback = ""
+    c.media = Media {}
+    c.finder = Finder {}
+    c.call = Call {}
+    c.preferences(false, false)
+}
+
+priv fn Controls.reconcile_banner(mut c: Controls, mut out: Vec<Effect>) {
+    if c.alerts && c.call.state == .Ringing {
+        // Some phone apps update the action token for the same incoming call.
+        let show = !c.banner_visible && c.last_call != c.call.target
+        c.last_call = c.call.target.clone()
+        if show {
+            c.banner_visible = true
+            out.push(.Banner { show: true })
+        }
+    } else if c.banner_visible {
+        c.banner_visible = false
+        out.push(.Banner { show: false })
+    }
+}
+
+/// Unicode categories Cc and Cf.
+priv fn is_control(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0xAD || (c >= 0x600 && c <= 0x605) || c == 0x61C || c == 0x6DD
+        || c == 0x70F || c == 0x890 || c == 0x891 || c == 0x8E2 || c == 0x180E || (c >= 0x200B && c <= 0x200F)
+        || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206F)
+        || c == 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB) || c == 0x110BD || c == 0x110CD
+        || (c >= 0x13430 && c <= 0x1343F) || (c >= 0x1BCA0 && c <= 0x1BCA3) || (c >= 0x1D173 && c <= 0x1D17A)
+        || c == 0xE0001 || (c >= 0xE0020 && c <= 0xE007F)
+}
+
+/// One line of remote text with at most `limit` visible characters.
+priv fn clean_text(raw: str, limit: u64) -> str {
+    let spaced = ""
+    let at: u64 = 0
+    let from: u64 = 0
+    for ch in raw.chars() {
+        let size: u64 = if ch < 0x80 { 1 } else if ch < 0x800 { 2 } else if ch < 0x10000 { 3 } else { 4 }
+        if is_control(ch) {
+            spaced.push(raw[from..at])
+            spaced.push(" ")
+            from = at + size
+        }
+        at += size
+    }
+    spaced.push(raw[from..raw.len()])
+    let clean = spaced.trim()
+    if std.text.grapheme_count(clean) <= limit { return clean }
+    let end: u64 = 0
+    for _ in 1..limit { end = std.text.next_grapheme(clean, end) }
+    let short = clean[0..end].clone()
+    short.push("…")
+    short
+}
+
+pub fn Controls.receive(mut c: Controls, line: [u8]) -> Vec<Effect> {
+    let m = std.json.Cursor.new(line)
+    let enabled = json_flag(m, "enabled")
+    let raw = json_str(m, "target") ?? ""
+    let target = if enabled && is_uuid(raw) { raw } else { "" }
+    let out: Vec<Effect> = []
+    match json_str(m, "kind") ?? "" {
+        "media" => {
+            if !enabled { c.drop_pending(.Media) }
+            let next = Media { enabled }
+            if json_flag(m, "active") && !target.is_empty() {
+                next.target = target
+                next.playing = json_flag(m, "playing")
+                if c.previews {
+                    next.title = clean_text(json_str(m, "title") ?? "", 36)
+                    next.artist = clean_text(json_str(m, "artist") ?? "", 40)
+                }
+                if json_flag(m, "canPrevious") { next.actions.push(.MediaPrevious) }
+                if next.playing && json_flag(m, "canPause") { next.actions.push(.MediaPause) }
+                if !next.playing && json_flag(m, "canPlay") { next.actions.push(.MediaPlay) }
+                if json_flag(m, "canNext") { next.actions.push(.MediaNext) }
+            }
+            if next == c.media { return out }
+            c.media = next
+        }
+        "finder" => {
+            if !enabled { c.drop_pending(.Finder) }
+            let next = Finder { enabled }
+            if json_flag(m, "ringing") {
+                if target.is_empty() { next.enabled = false }
+                next.target = target
+            }
+            if next == c.finder { return out }
+            c.finder = next
+            if !c.finder.target.is_empty() {
+                let timer = Timer.Ring { target: c.finder.target.clone(), generation: c.generation }
+                out.push(c.after(31_000, move timer))
+            }
+        }
+        "call" => {
+            if !enabled { c.drop_pending(.Call) }
+            let next = Call { enabled }
+            let state: CallState = match json_str(m, "state") ?? "" {
+                "ringing" => .Ringing
+                "active" => .Active
+                "unknown" => .Unknown
+                _ => .Idle
+            }
+            if state != .Idle && !target.is_empty() {
+                next.target = target
+                next.state = state
+                if state == .Ringing {
+                    if json_flag(m, "canAnswer") { next.actions.push(.Answer) }
+                    if json_flag(m, "canDecline") { next.actions.push(.Decline) }
+                } else if state == .Active && json_flag(m, "canHangup") {
+                    next.actions.push(.Hangup)
+                }
+            }
+            if next == c.call { return out }
+            c.call = next
+            c.reconcile_banner(mut out)
+        }
+        "controlResult" => {
+            let .Some(id) = json_str(m, "id") else { return out }
+            if !c.take_pending(id) { return out }
+            if json_flag(m, "ok") {
+                c.confirmed += 1
+            } else {
+                let reason = clean_text(json_str(m, "message") ?? "", 55)
+                out.push(c.show_failure(if reason.is_empty() { "Phone could not complete this action" } else { reason }))
+            }
+        }
+        _ => return out
+    }
+    out.push(.Changed)
+    out
+}
+
+priv fn Controls.drop_pending(mut c: Controls, group: Group) {
+    c.pending.retain { p => p.choice.action.group() != group }
+}
+
+priv fn Controls.take_pending(mut c: Controls, id: str) -> bool {
+    let before = c.pending.len()
+    c.pending.retain { p => p.id != id }
+    c.pending.len() != before
+}
+
+pub fn Controls.fire(mut c: Controls, token: u64) -> Vec<Effect> {
+    let .Some(at) = c.timers.find_index { d => d.token == token } else { return [] }
+    let due = try { c.timers.remove(at)? } catch { NotFound { .. } => return [] }
+    match due.timer {
+        .Ring { target, generation } => expire_ring(mut c, target, generation)
+        .Reply { id } => {
+            if !c.take_pending(id) { return [] }
+            let hide = c.show_failure("No confirmation from your phone")
+            [hide, .Changed]
+        }
+        .Feedback { version } => {
+            if version != c.feedback_version || c.feedback.is_empty() { return [] }
+            c.feedback = ""
+            [.Changed]
+        }
+    }
+}
+
+/// The phone owns the 30-second stop. Never issue a delayed command.
+priv fn expire_ring(mut c: Controls, target: str, generation: u64) -> Vec<Effect> {
+    if c.generation != generation || c.finder.target.is_empty() || c.finder.target != target { return [] }
+    c.finder.target = ""
+    [.Changed]
+}
+
+priv fn Controls.can_ring(c: Controls) -> bool { !c.hands_free && c.call.state == .Idle }
+
+/// The choice available right now for `action`.
+pub fn Controls.choice(c: Controls, action: Action) -> Option<Choice> {
+    let target = match action {
+        .Ring => {
+            if !c.finder.enabled || !c.finder.target.is_empty() || !c.can_ring() { return .None }
+            ""
+        }
+        .StopRing => {
+            if c.finder.target.is_empty() { return .None }
+            c.finder.target.clone()
+        }
+        .Answer | .Decline | .Hangup => {
+            if c.hands_free || !c.call.actions.contains(action) { return .None }
+            c.call.target.clone()
+        }
+        _ => {
+            if !c.media.actions.contains(action) { return .None }
+            c.media.target.clone()
+        }
+    }
+    // A user can stop a confirmed siren even if its start ACK is still in flight.
+    for p in c.pending {
+        let other = p.choice.action
+        if other.group() == action.group() && !(action == .StopRing && other == .Ring) { return .None }
+    }
+    .Some(Choice { action, target, generation: c.generation })
+}
+
+pub fn confirmation(choice: Choice) -> Option<Confirm> {
+    match choice.action {
+        .Decline => .Some(Confirm { message: "Decline the incoming call?", button: "Decline" })
+        .Hangup => .Some(Confirm { message: "End the call on your Galaxy?", button: "End Call" })
+        _ => .None
+    }
+}
+
+/// Rechecks a captured choice after tracking, handoff or a confirmation dialog.
+pub fn Controls.perform(c: Controls, choice: Choice, now_ms: i64, id: str, ring_target: str) -> Option<Outgoing> {
+    let .Some(current) = c.choice(choice.action) else { return .None }
+    if current != choice { return .None }
+    let target = if choice.action == .Ring { ring_target } else { choice.target }
+    let b = std.bytes.Bytes.with_capacity(192)
+    b.push_str("{\"kind\":\"control\",\"id\":")
+    std.json.push_str(mut b, id)
+    b.push_str(",\"action\":\"")
+    b.push_str(choice.action.wire())
+    b.push_str("\",\"target\":")
+    std.json.push_str(mut b, target)
+    b.push_str(",\"at\":")
+    b.push_i64(now_ms)
+    b.push_str("}\n")
+    let frame = try { b.to_str()? } catch { std.Malformed { .. } => return .None }
+    .Some(Outgoing { frame, id: id.clone(), choice: choice.clone() })
+}
+
+pub fn Controls.sent(mut c: Controls, move o: Outgoing, ok: bool) -> Vec<Effect> {
+    if !ok {
+        let hide = c.show_failure("Phone unavailable")
+        return [hide, .Changed]
+    }
+    let Outgoing { id, choice, .. } = move o
+    c.feedback = ""
+    c.sent += 1
+    let reply = c.after(6_000, .Reply { id: id.clone() })
+    c.pending.push(Pending { id, choice })
+    [reply, .Changed]
+}
+
+priv fn Controls.show_failure(mut c: Controls, message: str) -> Effect {
+    c.feedback = message.clone()
+    c.feedback_version += 1
+    c.after(15_000, .Feedback { version: c.feedback_version })
+}
+
+/// The choice a row showed, or `.None` for an unknown ID.
+pub fn Controls.resolve(c: Controls, action: u64) -> Option<Choice> {
+    if action < CONTROLS_FIRST { return .None }
+    c.bound.get_cloned(action - CONTROLS_FIRST)
+}
+
+priv fn Controls.bind(mut c: Controls, move choice: Choice) -> u64 {
+    let slot = c.next_row
+    c.next_row = (slot + 1) % BOUND
+    if slot < c.bound.len() { c.bound[slot] = choice } else { c.bound.push(choice) }
+    CONTROLS_FIRST + slot
+}
+
+priv fn Controls.button(mut c: Controls, action: Action, subtitle: str) -> Row {
+    let row = Row { title: action.label(), subtitle: subtitle.clone(), symbol: action.symbol() }
+    if c.choice(action) is .Some(choice) {
+        row.enabled = true
+        row.action = c.bind(choice.clone())
+    }
+    row
+}
+
+/// The controls section. A disabled button has action 0.
+pub fn Controls.rows(mut c: Controls) -> Vec<Row> {
+    let show_call = c.call.enabled && !c.hands_free && c.call.state != .Idle
+    if !c.media.enabled && !c.finder.enabled && !show_call && c.feedback.is_empty() { return [] }
+    let out: Vec<Row> = [separator()]
+    if show_call {
+        let title = match c.call.state {
+            .Ringing => "Incoming call on Galaxy"
+            .Active => "Call in progress"
+            _ => "Check call on phone"
+        }
+        out.push(Row { title, subtitle: "Call audio stays on the phone", symbol: "phone.fill" })
+        for a in c.call.actions.clone() { out.push(c.button(a, "")) }
+    }
+    if c.finder.enabled {
+        if !c.finder.target.is_empty() {
+            out.push(c.button(.StopRing, ""))
+        } else {
+            let hint = if c.can_ring() { "Ring your Galaxy for 30 seconds" } else { "Unavailable during calls" }
+            out.push(c.button(.Ring, hint))
+        }
+    }
+    if c.media.enabled {
+        if c.media.target.is_empty() {
+            out.push(Row { title: "No active player on phone", symbol: "music.note" })
+        } else {
+            let fallback = if c.media.playing { "Playing on Galaxy" } else { "Paused on Galaxy" }
+            let title = if c.media.title.is_empty() { fallback } else { c.media.title.clone() }
+            out.push(Row { title, subtitle: c.media.artist.clone(), symbol: "music.note" })
+            if !c.media.actions.is_empty() {
+                let segments: Vec<Row> = []
+                for a in c.media.actions.clone() { segments.push(c.button(a, "")) }
+                out.push(Row { title: "Media controls", enabled: true, kind: .Segments, children: segments })
+            }
+        }
+    }
+    if !c.feedback.is_empty() { out.push(Row { title: c.feedback.clone(), symbol: "exclamationmark.circle" }) }
+    out
+}

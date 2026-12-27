@@ -1,0 +1,301 @@
+/// Entry points for nw.c, all on the main queue.
+namespace tlslink
+
+/// The whole TLS policy: version 1.3, our certificate, a mandatory client certificate, and no way
+/// to resume a session that skipped the check.
+@c_fn("gl_link_tls")
+pub fn configure(o: TlsOptions, identity: Identity) {
+    provide { Nw } {
+        Nw.min_version(o, TLS13)
+        Nw.max_version(o, TLS13)
+        Nw.set_identity(o, identity)
+        Nw.require_peer(o, true)
+        Nw.tickets(o, false)
+        Nw.resumption(o, false)
+        Nw.renegotiation(o, false)
+        Nw.require_verify(o)
+    }
+}
+
+/// Trust only the exact certificate provisioned over USB, never a CA.
+@c_fn("gl_link_verify")
+pub fn verify(leaf: [u8]) -> bool {
+    provide { ns.Rt } {
+        let .Some(l) = take() else { return false }
+        let same = l.pin.len() > 0 && leaf == l.pin.view_of()
+        put(move l)
+        same
+    }
+}
+
+@c_fn("gl_link_listener")
+pub fn on_listener(id: u64, state: u32) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else { return }
+        let .Some(i) = gate(l, id) else {
+            put(move l)
+            return
+        }
+        if state == 2 { l.gates[i].up = true }
+        else if state == 3 && !l.gates[i].up && l.gates[i].tries < TRIES {
+            l.gates[i].tries += 1
+            if l.gates[i].listener is .Some(x) { Nw.unlisten(x) }
+            l.gates[i].listener = .None
+            ns.main_after(250, id, Nw.listen_cb())
+        } else if state == 3 && (l.gates[i].up || i < 2) {
+            put(move l)
+            stop()
+            Nw.report(FAILED, "")
+            return
+        }
+        // A busy optional proxy port must not hold up the local links.
+        let ready = !l.announced && l.gates[0].up && l.gates[1].up && (l.gates[2].up || l.gates[2].tries > 0)
+        if ready { l.announced = true }
+        put(move l)
+        if ready { Nw.report(READY, "{\"kind\":\"ready\"}\n") }
+    }
+}
+
+priv fn gate(l: Link, id: u64) -> Option<u64> {
+    for i in 0..l.gates.len() { if l.gates[i].id == id { return .Some(i) } }
+    .None
+}
+
+@c_fn("gl_link_listen")
+pub fn on_listen(id: u64) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else { return }
+        if gate(l, id) is .Some(i) && l.gates[i].listener.is_none() {
+            l.gates[i].listener = Nw.listen(l.identity, l.gates[i].port, i > 0, id)
+            if i < 2 && l.gates[i].listener.is_none() {
+                put(move l)
+                stop()
+                Nw.report(FAILED, "")
+                return
+            }
+        }
+        put(move l)
+    }
+}
+
+@c_fn("gl_link_accept")
+pub fn on_accept(listener: u64, conn: Conn) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else {
+            Nw.refuse(conn)
+            return
+        }
+        let at = gate(l, listener) ?? 3
+        let held: u64 = 0
+        for p in l.peers { if p.medium.index() == at { held += 1 } }
+        // The local address is only known once the connection is up. It is checked again then.
+        if at == 3 || l.disabled[at] || held >= SLOTS || !plausible(medium(at), Nw.remote(conn)) {
+            Nw.refuse(conn)
+            put(move l)
+            return
+        }
+        let id = l.next
+        l.next += 1
+        let m = medium(at)
+        l.peers.push(Peer {
+            id, conn, medium: m, open: false, deadline: std.perf.now_ns() + handshake_ms(m) * MS,
+            lines: wire.Lines.new(), unsent: 0, front: 0, watched: false
+        })
+        Nw.start(conn, id)
+        ns.main_after(handshake_ms(m), id, Nw.deadline_cb())
+        put(move l)
+    }
+}
+
+/// Whether any interface's private subnet could hold `remote`.
+priv fn plausible(m: wire.Medium, remote: u32) -> bool needs { Nw } {
+    if !(m is .Wifi) { return permitted(m, 0, remote) }
+    let nets = interfaces()
+    for n in nets { if wire.same_lan(n.addr, remote, nets) { return true } }
+    false
+}
+
+@c_fn("gl_link_conn")
+pub fn on_conn(id: u64, state: u32) {
+    provide { ns.Rt, Nw } {
+        // Waiting, preparing.
+        if state < 3 { return }
+        let .Some(l) = take() else { return }
+        let .Some(i) = find(l, id) else {
+            put(move l)
+            return
+        }
+        let before = l.routes
+        let conn = l.peers[i].conn
+        let m = l.peers[i].medium
+        if state != 3 {
+            drop_peer(mut l, id, false)
+            finish(move l, before)
+            return
+        }
+        if l.peers[i].open {
+            put(move l)
+            return
+        }
+        // `session` runs the certificate check again, which needs the state in its box.
+        put(move l)
+        let version = Nw.session(conn)
+        let .Some(l) = take() else { return }
+        let .Some(i) = find(l, id) else {
+            put(move l)
+            return
+        }
+        if version != TLS13.to_u32() || l.disabled[m.index()] || !permitted(m, Nw.local(conn), Nw.remote(conn)) {
+            drop_peer(mut l, id, false)
+            put(move l)
+            return
+        }
+        l.peers[i].open = true
+        l.peers[i].deadline = std.perf.now_ns() + silence_ms(m) * MS
+        drop_medium(mut l, m)
+        let _ = l.routes.open(m, id)
+        let group: u64 = if m is .Mobile { 1 } else { 0 }
+        if !l.pinging[group] {
+            l.pinging[group] = true
+            ns.main_after(ping_ms(group), l.gates[group].id, Nw.ping_cb())
+        }
+        finish(move l, before)
+        Nw.read(conn, id)
+    }
+}
+
+@c_fn("gl_link_read")
+pub fn on_read(id: u64, data: [u8], ended: bool) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else { return }
+        let .Some(i) = find(l, id) else {
+            put(move l)
+            return
+        }
+        let conn = l.peers[i].conn
+        l.peers[i].lines.push(data)
+        put(move l)
+        // One line at a time: the app can close this very session while handling a frame.
+        while true {
+            let .Some(l) = take() else { return }
+            let .Some(i) = find(l, id) else {
+                put(move l)
+                return
+            }
+            let f: Option<wire.Frame> = .None
+            let more = false
+            if l.peers[i].lines.next() is .Some(line) {
+                more = true
+                f = wire.frame(line, true)
+            }
+            if more {
+                let deliver = l.routes.active() == id
+                if f is .Some(x) && x.kind == "pong" {
+                    l.peers[i].deadline = std.perf.now_ns() + silence_ms(l.peers[i].medium) * MS
+                    deliver = false
+                }
+                put(move l)
+                if deliver && f is .Some(x) { Nw.report(FRAME, x.data.view_of()) }
+            } else if ended || l.peers[i].lines.overflowed() {
+                end(move l, id)
+                return
+            } else {
+                put(move l)
+                Nw.read(conn, id)
+                return
+            }
+        }
+    }
+}
+
+priv fn end(move l: Link, id: u64) needs { ns.Rt, Nw } {
+    let before = l.routes
+    drop_peer(mut l, id, true)
+    finish(move l, before)
+}
+
+@c_fn("gl_link_sent")
+pub fn on_sent(id: u64, ok: bool) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else { return }
+        let .Some(i) = find(l, id) else {
+            put(move l)
+            return
+        }
+        if ok {
+            l.peers[i].unsent = l.peers[i].unsent.saturating_sub(1)
+            l.peers[i].front = std.perf.now_ns()
+            put(move l)
+        } else {
+            let before = l.routes
+            drop_peer(mut l, id, false)
+            finish(move l, before)
+        }
+    }
+}
+
+/// Ends an unfinished handshake or a silent session.
+@c_fn("gl_link_deadline")
+pub fn on_deadline(id: u64) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else { return }
+        let .Some(i) = find(l, id) else {
+            put(move l)
+            return
+        }
+        let now = std.perf.now_ns()
+        let at = l.peers[i].deadline
+        if now >= at { end(move l, id) } else {
+            ns.main_after((at - now) / MS + 1, id, Nw.deadline_cb())
+            put(move l)
+        }
+    }
+}
+
+/// Ends a session whose oldest frame has waited four seconds at the front.
+@c_fn("gl_link_stall")
+pub fn on_stall(id: u64) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else { return }
+        let .Some(i) = find(l, id) else {
+            put(move l)
+            return
+        }
+        let waited = (std.perf.now_ns() - l.peers[i].front) / MS
+        if l.peers[i].unsent == 0 {
+            l.peers[i].watched = false
+            put(move l)
+        } else if waited < 4_000 {
+            ns.main_after(4_001 - waited, id, Nw.stall_cb())
+            put(move l)
+        } else {
+            let before = l.routes
+            drop_peer(mut l, id, false)
+            finish(move l, before)
+        }
+    }
+}
+
+@c_fn("gl_link_ping")
+pub fn on_ping(timer: u64) {
+    provide { ns.Rt, Nw } {
+        let .Some(l) = take() else { return }
+        // A timer left over from before a restart matches no group.
+        let group: u64 = if timer == l.gates[0].id { 0 } else if timer == l.gates[1].id { 1 } else { 2 }
+        if group > 1 || !l.pinging[group] {
+            put(move l)
+            return
+        }
+        let any = false
+        for i in 0..l.peers.len() {
+            let mobile = l.peers[i].medium is .Mobile
+            if l.peers[i].open && mobile == (group == 1) {
+                push(mut l, i, "{\"kind\":\"ping\"}\n")
+                any = true
+            }
+        }
+        l.pinging[group] = any
+        if any { ns.main_after(ping_ms(group), timer, Nw.ping_cb()) }
+        put(move l)
+    }
+}
