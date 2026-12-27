@@ -4,7 +4,7 @@
 namespace direct
 
 @derive(std.Json)
-struct PhoneConfig { port: u64, ips: Vec<str>, signal: Vec<str>, stun: Vec<str>, key: str }
+struct PhoneConfig { port: u64, ips: Vec<str>, signal: Vec<str>, stun: Vec<str>, key: str, net: str }
 
 priv fn mac_config(dir: str) -> Option<Config> needs { Rtc, std.sys.Fs } {
     let peer = try { std.sys.Fs.read(std.path.join(dir, "discovery.der"))? } catch { std.sys.IoError { .. } => return .None }
@@ -36,6 +36,7 @@ priv fn phone_config(line: str) -> Option<Config> needs { Rtc } {
     let key = std.enc.base64_decode_vec(std.bytes.of_str(p.key), .Standard) ?? []
     let .Some(keys) = state.Discovery.new(key, false) else { return .None }
     Rtc.supplied_only()
+    Rtc.use_network(std.num.parse_u64(p.net) ?? 0)
     let stun = ""
     provide { std.mem.Arena } {
         for ip in p.ips { let _ = Rtc.supply_ip(c_text(ip)) }

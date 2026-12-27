@@ -212,7 +212,7 @@ priv fn carry_out(move e: Effect) needs { Mac } {
         .Ask { choice, confirm } => {
             // The alert runs its own event loop, so it must not hold up this queue.
             edit(()) { mut a => a.asking.push_back(Question { choice: choice.clone(), confirm: confirm.clone() }) }
-            ns.main_async(0, Kit.cb_ask())
+            ns.main_modal(0, Kit.cb_ask())
         }
         .Perform { choice } => perform(choice)
         .OpenSettings => if Kit.url(Kit.url_cls(), ns.text("x-apple.systempreferences:com.apple.Notifications-Settings.extension")) is .Some(u) {

@@ -48,4 +48,17 @@ open(f"{work}/ws/workspace.blood", "w").write('Workspace { members: ["state", "d
 PY
 (cd go && go build -trimpath -ldflags="-s -w" -o galaxyp2p . && go build -o server ./srv)
 (cd ws && blood pkg lock >/dev/null && blood --db "$work/store.db" build direct.main -o "$work/galaxyp2p")
+
+# A peer that joined through the signalling server but lacks the signed certificate gets nothing.
+mkdir -p go/att && cp "$here/interop/attacker.go.txt" go/att/main.go
+(cd go && go build -o attacker ./att)
+clang -O1 -DRTC_STATIC -DRTC_ENABLE_MEDIA=0 -I"$here/vendor/include" "$here/interop/victim.c" -L"$here/vendor/macos/lib" \
+  -ldatachannel-static -ljuice-static -lusrsctp -lmbedtls -lmbedx509 -lmbedcrypto -lc++ -o victim
+for cert in "" wrong; do
+  rm -rf dtls; mkdir dtls
+  (cd dtls && { ../go/attacker $cert > attacker.log 2>&1 & ../victim 2> victim.log; wait; })
+  grep -q "ICE up" dtls/attacker.log || { echo "FAIL: the attacker never connected"; cat dtls/*.log; exit 1; }
+  if grep -q "DATA CHANNEL OPEN\|received" dtls/victim.log; then echo "FAIL: unsigned DTLS peer accepted (${cert:-no} certificate)"; exit 1; fi
+  echo "refused a DTLS peer with ${cert:-no} certificate"
+done
 exec python3 -u "$here/interop/run.py" "$work" "$work/galaxyp2p"

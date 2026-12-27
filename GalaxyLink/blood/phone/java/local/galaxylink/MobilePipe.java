@@ -230,7 +230,7 @@ final class MobilePipe implements Runnable {
                 byte[] secret = sharedSecret(key);
                 try {
                     JSONObject config = new JSONObject().put("port", server.getLocalPort())
-                            .put("ips", ips).put("signal", signal).put("stun", stun)
+                            .put("net", Long.toUnsignedString(network.getNetworkHandle())).put("ips", ips).put("signal", signal).put("stun", stun)
                             .put("key", Base64.encodeToString(secret, Base64.NO_WRAP));
                     byte[] line = (config.toString() + "\n").getBytes(StandardCharsets.UTF_8);
                     try {

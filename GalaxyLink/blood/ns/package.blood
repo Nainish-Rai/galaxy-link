@@ -5,10 +5,10 @@ Package {
     ffi: Ffi {
         symbols: [
             "objc_allocateClassPair", "objc_registerClassPair", "objc_getClass", "objc_getProtocol",
-            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_retain", "objc_release",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_retain", "objc_release", "objc_autorelease",
             "class_addMethod", "class_addProtocol", "sel_registerName",
-            "NSObject", "NSString", "NSData", "new", "stringWithUTF8String:", "initWithBytes:length:encoding:",
-            "alloc", "UTF8String", "lengthOfBytesUsingEncoding:", "dataWithBytes:length:", "bytes", "length",
+            "NSObject", "NSString", "NSData", "new", "dataUsingEncoding:", "getBytes:length:", "initWithBytes:length:encoding:",
+            "alloc", "dataWithBytes:length:", "length",
             "_dispatch_main_q", "dispatch_async_f", "dispatch_after_f", "dispatch_time", "gl_cell_*",
         ]
         macos: Link { c_sources: ["cell.c"], frameworks: ["Foundation"] }

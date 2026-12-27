@@ -27,6 +27,7 @@ pub extern service Rt {
     priv fn add_proto(c: Cls, p: Proto) -> bool = "class_addProtocol"
     fn retain(o: Obj) -> Obj = "objc_retain"
     fn release(o: Obj) = "objc_release"
+    fn autorelease(o: Obj) -> Obj = "objc_autorelease"
     priv fn push() -> Pool = "objc_autoreleasePoolPush"
     priv fn pop(p: Pool) = "objc_autoreleasePoolPop"
     @objc_class("NSObject") fn object() -> Cls
@@ -34,11 +35,14 @@ pub extern service Rt {
     @objc_class("NSData") priv fn data_cls() -> Cls
     @objc("new") fn new(c: Cls) -> Obj
     @objc("alloc") fn alloc(c: Cls) -> Obj
-    @objc("stringWithUTF8String:") priv fn utf8(c: Cls, s: std.ffi.CStr) -> Option<Obj>
-    @objc("UTF8String") priv fn c_text(s: Obj) -> Option<str>
+    @objc("initWithBytes:length:encoding:") priv fn decode(s: Obj, b: [u8], e: u64) -> Option<Obj>
+    @objc("dataUsingEncoding:") priv fn encode(s: Obj, e: u64) -> Option<Obj>
+    @objc("length") priv fn data_len(d: Obj) -> u64
+    @objc("getBytes:length:") priv fn data_get(d: Obj, mut b: [u8])
     @objc("dataWithBytes:length:") priv fn data_from(c: Cls, b: [u8]) -> Obj
     fn cell_get(i: u32) -> u64 = "gl_cell_get"
     fn cell_set(i: u32, v: u64) = "gl_cell_set"
+    priv fn outside(ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "gl_cell_outside"
     @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<Queue>
     priv fn async_f(q: std.ffi.Ptr<Queue>, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
     priv fn after_f(at: u64, q: std.ffi.Ptr<Queue>, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_after_f"
@@ -52,17 +56,22 @@ pub const CELL_CALLS: u32 = 3
 pub const CELL_DIRECT: u32 = 4
 pub const CELL_APP: u32 = 5
 
-/// An autoreleased `NSString`. Text after an embedded NUL is dropped.
+/// An autoreleased `NSString`, keeping any embedded NUL.
 pub fn text(s: str) -> Obj needs { Rt } {
-    provide { std.mem.Arena } {
-        let end = s.find("\0") ?? s.len()
-        let c = try { std.ffi.CStr.from_str(s[0..end])? } catch { std.Malformed { .. } => c"" }
-        match Rt.utf8(Rt.string(), c) { .Some(o) => o, .None => Rt.new(Rt.string()) }
+    match Rt.decode(Rt.alloc(Rt.string()), std.bytes.of_str(s), UTF8) {
+        .Some(o) => Rt.autorelease(o)
+        .None => Rt.autorelease(Rt.new(Rt.string()))
     }
 }
 
-/// An owned copy of an `NSString`.
-pub fn str_of(o: Obj) -> str needs { Rt } { (Rt.c_text(o) ?? "").clone() }
+/// An owned copy of an `NSString`, or nothing for text that has no UTF-8 form.
+pub fn str_of(o: Obj) -> str needs { Rt } {
+    let .Some(d) = Rt.encode(o, UTF8) else { return "" }
+    let b: Vec<u8> = Vec.filled(Rt.data_len(d), 0u8)
+    let n = b.len()
+    Rt.data_get(d, mut b.items.slice_mut(0, n))
+    std.text.from_utf8(b) ?? ""
+}
 
 /// An autoreleased `NSData` copy of `b`.
 pub fn data(b: [u8]) -> Obj needs { Rt } { Rt.data_from(Rt.data_cls(), b) }
@@ -87,3 +96,7 @@ pub fn main_async(ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) needs { Rt } { Rt.asy
 pub fn main_after(ms: u64, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) needs { Rt } {
     Rt.after_f(Rt.time(0, ms.to_i64() * 1_000_000), Rt.main_queue(), ctx, w)
 }
+
+/// Runs `w(ctx)` soon on the main thread, outside the main queue. Use it for anything modal: a
+/// dialog opened from `main_async` would hold up every other main-queue callback.
+pub fn main_modal(ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) needs { Rt } { Rt.outside(ctx, w) }

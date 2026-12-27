@@ -74,7 +74,7 @@ if [[ "$target" == android ]]; then
 for a in "\$@"; do case "\$a" in -c|-E|-S|--version|-dumpmachine|-print-*) exec "$bin/clang" "\$@" ;; esac; done
 exec "$bin/clang" "\$@" -L"$out/lib" -Wl,--start-group -ldatachannel-static -ljuice-static -lusrsctp \\
   -lmbedtls -lmbedx509 -lmbedcrypto -Wl,--end-group -l:libc++_static.a -l:libc++abi.a \\
-  -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-s
+  -landroid -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-s
 WRAP
   chmod +x "$out/bin/clang"
 fi

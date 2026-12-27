@@ -4,6 +4,7 @@
 # By default it uses a throwaway signing key and Mac certificate, so the APK can be inspected but
 # not installed over the paired app. To build the real one:
 #   GALAXY_REAL_IDENTITY=1 bash build-phone-blood.sh
+# GALAXY_HOST=<address> seeds the Mac's address in a throwaway build, for an emulator.
 # GALAXY_P2P=/path/to/binary packages another mobile data helper, such as the Go one.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -23,7 +24,7 @@ if [[ "${GALAXY_REAL_IDENTITY:-0}" == 1 ]]; then
   host=$(ipconfig getifaddr en0 || true)
 else
   config="$out/throwaway"
-  host=
+  host="${GALAXY_HOST:-}"
   mkdir -p "$config"
   if [[ ! -f "$config/mac.der" ]]; then
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj '/CN=Throwaway' \

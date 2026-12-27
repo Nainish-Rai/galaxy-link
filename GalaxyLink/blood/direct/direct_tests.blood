@@ -23,7 +23,7 @@ test "signalling pins are numeric" {
 }
 
 priv fn phone_line(port: str, key: str, stun: str) -> str {
-    "{\"port\":$port,\"ips\":[\"203.0.113.9\"],\"signal\":[\"203.0.113.10\"],\"stun\":[$stun],\"key\":\"$key\"}"
+    "{\"net\":\"0\",\"port\":$port,\"ips\":[\"203.0.113.9\"],\"signal\":[\"203.0.113.10\"],\"stun\":[$stun],\"key\":\"$key\"}"
 }
 
 test "phone configuration" {
@@ -37,6 +37,8 @@ test "phone configuration" {
         assert phone_config(phone_line("4000", "AAEC", "")) is .None
         assert phone_config(phone_line("4000", "!!", "")) is .None
         assert phone_config("") is .None
+        // Without a network handle, sockets could follow a handover, so the attempt is refused.
+        assert phone_config(phone_line("4000", key, "").replace("\"net\":\"0\",", "")) is .None
         assert phone_config("{\"port\":4000}") is .None
     }
 }

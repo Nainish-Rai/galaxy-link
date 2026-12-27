@@ -4,7 +4,7 @@ test "text round trips through NSString" {
     provide { Rt } {
         pooled() { assert str_of(text("Galaxy 🌎 link")) == "Galaxy 🌎 link" }
         pooled() { assert str_of(text("")) == "" }
-        pooled() { assert str_of(text("a\0b")) == "a" }
+        pooled() { assert str_of(text("a\0b")) == "a\0b" }
     }
 }
 

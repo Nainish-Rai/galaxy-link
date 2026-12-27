@@ -30,6 +30,8 @@ extern service Rtc {
     fn supply_ip(ip: std.ffi.CStr) -> i32 = "gl_supply_ip"
     fn pin_signal(ip: std.ffi.CStr) -> i32 = "gl_pin_signal"
     fn supplied_only() = "gl_supplied_only"
+    /// The Android network handle that ICE sockets must stay on. 0 refuses every socket there.
+    fn use_network(handle: u64) = "gl_use_network"
     fn ecdh(cert: std.ffi.CStr, key: std.ffi.CStr, peer: [u8], mut out: [u8]) -> i32 = "gl_ecdh"
     fn ws_create(url: std.ffi.CStr) -> i32 = "gl_ws_create"
     fn pc_create(stun: std.ffi.CStr) -> i32 = "gl_pc_create"

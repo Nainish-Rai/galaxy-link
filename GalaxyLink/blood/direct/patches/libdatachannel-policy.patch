@@ -1,3 +1,38 @@
+diff --git a/src/impl/dtlstransport.cpp b/src/impl/dtlstransport.cpp
+index 04a2c7f..886b611 100644
+--- a/src/impl/dtlstransport.cpp
++++ b/src/impl/dtlstransport.cpp
+@@ -566,6 +566,10 @@ void DtlsTransport::doRecv() {
+ 						mbedtls_ssl_set_mtu(&mSsl, static_cast<unsigned int>(bufferSize + 1));
+ 					}
+ 
++					// Galaxy Link: a client may send no certificate, and then nothing was checked.
++					if (!mPeerVerified)
++						throw std::runtime_error("DTLS peer sent no certificate");
++
+ 					PLOG_INFO << "DTLS handshake finished";
+ 					changeState(State::Connected);
+ 					postHandshake();
+@@ -628,6 +632,7 @@ int DtlsTransport::CertificateCallback(void *ctx, mbedtls_x509_crt *crt, int /*d
+ 		return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+ 	}
+ 
++	this_->mPeerVerified = true;
+ 	return 0;
+ }
+ 
+diff --git a/src/impl/dtlstransport.hpp b/src/impl/dtlstransport.hpp
+index 61b65f0..af2f151 100644
+--- a/src/impl/dtlstransport.hpp
++++ b/src/impl/dtlstransport.hpp
+@@ -75,6 +75,7 @@ protected:
+ #elif USE_MBEDTLS
+ 	mbedtls_ssl_config mConf;
+ 	mbedtls_ssl_context mSsl;
++	bool mPeerVerified = false; // Galaxy Link: the fingerprint callback accepted a certificate
+ 
+ 	std::recursive_mutex mSslMutex;
+ 
 diff --git a/src/impl/tcptransport.cpp b/src/impl/tcptransport.cpp
 index 3393461..223a747 100644
 --- a/src/impl/tcptransport.cpp

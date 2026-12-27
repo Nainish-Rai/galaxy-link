@@ -50,7 +50,7 @@ class Helper:
         self.states = []
         threading.Thread(target=lambda: [self.states.append((round(time.time() - t0, 2), l.strip())) for l in self.p.stdout], daemon=True).start()
         if role == "phone":
-            self.p.stdin.write(json.dumps({"port": self.listen.getsockname()[1], "ips": [ip], "signal": ["127.0.0.1"],
+            self.p.stdin.write(json.dumps({"net": "0", "port": self.listen.getsockname()[1], "ips": [ip], "signal": ["127.0.0.1"],
                                            "stun": [], "key": base64.b64encode(secret).decode()}) + "\n")
     def names(self): return [s for _, s in self.states]
     def wait(self, name, limit):

@@ -81,18 +81,28 @@ static bool verify_leaf(SecCertificateRef leaf) {
     return ok;
 }
 
+// True when the peer's first certificate is the pinned one. This reads the raw chain and never
+// evaluates trust, because an evaluation can fetch URLs named by an unpaired peer's certificate.
+static bool peer_pinned(sec_protocol_metadata_t meta) {
+    __block bool seen = false, ok = false;
+    if (meta) {
+        sec_protocol_metadata_access_peer_certificate_chain(meta, ^(sec_certificate_t c) {
+            if (seen) return;
+            seen = true;
+            SecCertificateRef leaf = sec_certificate_copy_ref(c);
+            ok = verify_leaf(leaf);
+            if (leaf) CFRelease(leaf);
+        });
+    }
+    return ok;
+}
+
 // Runs during the handshake, before anything is delivered.
 void gl_nw_require_verify(sec_protocol_options_t options) {
     sec_protocol_options_set_verify_block(options, ^(sec_protocol_metadata_t meta, sec_trust_t peer,
                                                      sec_protocol_verify_complete_t done) {
-        (void)meta;
-        bool ok = false;
-        SecTrustRef trust = peer ? sec_trust_copy_ref(peer) : NULL;
-        CFArrayRef chain = trust ? SecTrustCopyCertificateChain(trust) : NULL;
-        if (chain && CFArrayGetCount(chain) > 0) ok = verify_leaf((SecCertificateRef)CFArrayGetValueAtIndex(chain, 0));
-        if (chain) CFRelease(chain);
-        if (trust) CFRelease(trust);
-        done(ok);
+        (void)peer;
+        done(peer_pinned(meta));
     }, dispatch_get_main_queue());
 }
 
@@ -104,16 +114,7 @@ uint32_t gl_nw_session(nw_connection_t conn) {
     nw_release(tls);
     if (!meta) return 0;
     sec_protocol_metadata_t sec = nw_tls_copy_sec_protocol_metadata(meta);
-    __block bool seen = false, ok = false;
-    if (sec) {
-        sec_protocol_metadata_access_peer_certificate_chain(sec, ^(sec_certificate_t c) {
-            if (seen) return;
-            seen = true;
-            SecCertificateRef leaf = sec_certificate_copy_ref(c);
-            ok = verify_leaf(leaf);
-            if (leaf) CFRelease(leaf);
-        });
-    }
+    bool ok = peer_pinned(sec);
     uint32_t version = sec && ok ? (uint32_t)sec_protocol_metadata_get_negotiated_tls_protocol_version(sec) : 0;
     if (sec) sec_release(sec);
     nw_release(meta);

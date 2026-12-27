@@ -21,12 +21,17 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifdef __ANDROID__
+#include <android/multinetwork.h>
+#endif
+
 #define MAX_IPS 16
 
 static struct sockaddr_storage supplied[MAX_IPS];
 static int supplied_count = -1; // -1 on the Mac: enumerate one en* interface instead
 static char pinned[MAX_IPS][INET6_ADDRSTRLEN];
 static int pinned_count = -1; // -1 on the Mac: use the system resolver
+static uint64_t network;      // the phone's cellular network, 0 when unknown
 
 // Go's IP.IsGlobalUnicast() && !IP.IsPrivate(), which the previous helper used.
 static bool public4(uint32_t ip) {
@@ -93,6 +98,8 @@ void gl_supplied_only(void) {
 	if (supplied_count < 0) supplied_count = 0;
 	if (pinned_count < 0) pinned_count = 0;
 }
+
+void gl_use_network(uint64_t handle) { network = handle; }
 
 int gl_ice_supplied(struct sockaddr_storage *out, int max) {
 	int n = supplied_count < max ? supplied_count : max;
@@ -181,7 +188,16 @@ bool gl_ice_scope_socket(int sock, int family) {
 #else
 // Android reports addresses through gl_supply_ip, so interface enumeration is never consulted.
 bool gl_ice_local_ok(const char *ifname, const struct sockaddr *sa) { (void)ifname; (void)sa; return false; }
-bool gl_ice_scope_socket(int sock, int family) { (void)sock; (void)family; return supplied_count > 0; }
+// A handover to Wi-Fi or a VPN must not move an open socket onto the new network.
+bool gl_ice_scope_socket(int sock, int family) {
+	(void)family;
+#ifdef __ANDROID__
+	return supplied_count > 0 && network != 0 && android_setsocknetwork(network, sock) == 0;
+#else
+	(void)sock;
+	return false;
+#endif
+}
 #endif
 
 // tcptransport.cpp is compiled with getaddrinfo renamed to this. TLS still verifies the hostname.

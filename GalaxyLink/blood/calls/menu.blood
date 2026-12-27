@@ -130,7 +130,11 @@ priv fn unpack(n: u64) -> state.CallChoice {
 
 priv fn choose(c: state.CallChoice) needs { ns.Rt, Hf } {
     if !is_current(c) { return }
-    if state.call_confirmation(c.action) is .Some(ask) { if !confirm(ask) { return } }
+    // The caller may be draining a queue, so the dialog must not open inside this call.
+    if state.call_confirmation(c.action) is .Some {
+        ns.main_modal(pack(c), Hf.cb_confirm())
+        return
+    }
     if uses_mac(c.action) { ns.main_async(pack(c), Hf.cb_request()) } else { send(c) }
 }
 
@@ -145,6 +149,17 @@ pub fn on_request(choice: u64) {
             }
             defer objc.block_release(move done)
             Hf.request_access(Hf.capture_cls(), ns.text("soun"), done)
+        }
+    }
+}
+
+@c_fn("gl_calls_confirm")
+pub fn on_confirm(choice: u64) {
+    provide { ns.Rt, Hf } {
+        let c = unpack(choice)
+        if !is_current(c) { return }
+        ns.pooled() {
+            if state.call_confirmation(c.action) is .Some(ask) { if confirm(ask) && is_current(c) { send(c) } }
         }
     }
 }

@@ -75,6 +75,7 @@ pub extern service Hf {
     @c_symbol("gl_calls_reconnect") priv fn cb_reconnect() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_calls_connect_timeout") priv fn cb_connect_timeout() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_calls_action_timeout") priv fn cb_action_timeout() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_calls_confirm") priv fn cb_confirm() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_calls_request") priv fn cb_request() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_calls_access") priv fn cb_access() -> std.ffi.CFn<fn(u64) -> ()>
 }

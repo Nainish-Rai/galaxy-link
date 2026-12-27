@@ -104,6 +104,8 @@ priv fn public_v4(o: [u8; 4]) -> bool {
 pub fn public_sdp(raw: str) -> str {
     let lines: Vec<str> = []
     for line in raw.split("\r\n") {
+        // A parser that also breaks on a bare CR or LF would see a line this filter did not.
+        if line.contains("\n") || line.contains("\r") { continue }
         if !line.starts_with("a=candidate:") {
             lines.push(line.clone())
             continue

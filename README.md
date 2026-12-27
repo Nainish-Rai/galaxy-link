@@ -18,5 +18,8 @@ A personal Android and macOS companion for a Samsung Galaxy and a Mac. The Mac m
 | [transport](GalaxyLink/transport/) | Pinned TLS transport and connection switching |
 | [direct](GalaxyLink/direct/) | Peer discovery and direct WebRTC data channel |
 | [tests](GalaxyLink/tests/) | Synthetic and device checks |
+| [blood](GalaxyLink/blood/) | The same app rewritten in [Blood](https://blood-lang.org), wire compatible with v1.6 |
+
+To build the Blood version, install Blood 0.0.25, CMake, Ninja and Android NDK 29, then run `build-mac-blood.sh` and `build-phone-blood.sh`. They write to `GalaxyLink/build` and install nothing. See the [design notes](GalaxyLink/blood/DESIGN.md).
 
 Run the build scripts from `GalaxyLink/`. The setup targets Apple silicon and an ARM64 Samsung. Local signing material, pairing files, personalized builds, and device diagnostics stay outside version control. A checkout alone cannot impersonate either device or sign an update for an existing installation.

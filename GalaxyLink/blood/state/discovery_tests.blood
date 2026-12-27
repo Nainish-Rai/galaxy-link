@@ -84,3 +84,10 @@ test "public address rules match Go" {
         assert !public_ip(ip)
     }
 }
+
+test "a candidate hidden behind a bare line break is dropped" {
+    let clean = "v=0\r\na=mid:0"
+    assert public_sdp(clean) == clean
+    assert public_sdp("v=0\r\na=x\na=candidate:1 1 udp 1 10.0.0.1 9 typ host\r\na=mid:0") == clean
+    assert public_sdp("v=0\r\na=x\ra=candidate:1 1 udp 1 evil.example 9 typ host\r\na=mid:0") == clean
+}
