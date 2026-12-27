@@ -90,7 +90,8 @@ pub fn on_accept(listener: u64, conn: Conn) {
         let held: u64 = 0
         for p in l.peers { if p.medium.index() == at { held += 1 } }
         // The local address is only known once the connection is up. It is checked again then.
-        if at == 3 || l.disabled[at] || held >= SLOTS || !plausible(medium(at), Nw.remote(conn)) {
+        // Before "ready" the app would not learn of the session, so the phone has to try again.
+        if at == 3 || !l.announced || l.disabled[at] || held >= SLOTS || !plausible(medium(at), Nw.remote(conn)) {
             Nw.refuse(conn)
             put(move l)
             return

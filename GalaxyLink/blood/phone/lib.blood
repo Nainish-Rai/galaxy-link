@@ -33,6 +33,14 @@ pub fn open(env: u64, cls: u64) -> u64 {
     std.hot.box_new_shared<App>(App {})
 }
 
+/// Whether the state survived. A trap inside `run` leaves it checked out for good.
+@export("Java_local_galaxylink_Core_usable")
+pub fn is_usable(env: u64, cls: u64, state: u64) -> u8 {
+    let _ = env
+    let _ = cls
+    if (std.hot.try_with_box<App, bool>(state) { s => true }) is .Some { 1 } else { 0 }
+}
+
 /// Stateful operations. Java holds a lock around it.
 @export("Java_local_galaxylink_Core_run")
 pub fn run_op(env: u64, cls: u64, state: u64, op: i32, input: u64) -> u64 {

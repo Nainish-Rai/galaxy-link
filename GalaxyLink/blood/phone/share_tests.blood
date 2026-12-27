@@ -388,3 +388,16 @@ test "operations refuse truncated input and unknown numbers" {
     try { run_share(mut s, 299, mut Args.new(std.bytes.Bytes.new()), mut r)? } catch { std.Malformed { .. } => assert false }
     assert r.view_of().len() == 0
 }
+
+test "half a surrogate pair is refused, a whole one is not" {
+    assert !broken_escape(std.bytes.of_str(r#"{"text":"plain \n \\ud800 text"}"#))
+    assert !broken_escape(std.bytes.of_str(r#"{"text":"\ud83c\udf0e"}"#))
+    for bad in [r#""\ud800""#, r#""\ud800x""#, r#""\udc00""#, r#""\ud800\ud800""#, r#""\ud800\n""#, r#""\uD800"#] {
+        assert broken_escape(std.bytes.of_str(bad))
+    }
+}
+
+test "a webcam session that vanished ends" {
+    let w = Webcam {}
+    assert w.check(true, true, 5) == "stopped"
+}

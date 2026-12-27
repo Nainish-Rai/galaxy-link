@@ -102,7 +102,7 @@ struct Target { folder: Folder, pinned: bool, fd: i32, hash: u64, partial: str }
 enum Open { Source(Source), Target(Target) }
 
 /// A job, and where its files belong: the approved folder for a photo, else `downloads`.
-struct Work { job: DiskJob, downloads: str = "", folder: Option<Folder> = .None }
+struct Work { job: DiskJob, downloads: str = "", folder: Option<Folder> = .None, lost: bool = false }
 
 priv fn keep(move o: Open) -> u64 { std.hot.box_new_shared<Open>(move o) }
 
@@ -214,6 +214,8 @@ fn perform(move w: Work) -> Option<Answer> needs { Disk, ns.Rt } {
             .Some(match hex { .Some(sha256) => Answer.Digest { serial, sha256 }, .None => .Failed { serial, reason: .Changed } })
         }
         .Create { serial, photo } => {
+            // The chosen folder could not be handed over. Never save the photo somewhere else.
+            if w.lost { return .Some(.Failed { serial, reason: .Storage }) }
             let folder = if photo && w.folder.is_some() { w.folder } else { own_folder(w.downloads) }
             let pinned = photo && w.folder.is_some()
             let .Some(f) = folder else { return .Some(.Failed { serial, reason: .Storage }) }

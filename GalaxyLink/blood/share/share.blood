@@ -96,7 +96,9 @@ priv fn start_work(move job: DiskJob) needs { Mac } {
     } else {
         .None
     }
-    let work = Work { downloads: if job is .Create { read("") { s => s.downloads.clone() } } else { "" }, job: move job, folder }
+    let granted = job is .Create { photo: true, .. } && read(false) { s => s.folder.is_some() }
+    let lost = granted && folder.is_none()
+    let work = Work { lost, downloads: if job is .Create { read("") { s => s.downloads.clone() } } else { "" }, job: move job, folder }
     let .Some(q) = read(Option<ns.Obj>.None) { s => .Some(s.disk) } else { return }
     Kit.on_queue(q, std.hot.box_new_shared<Work>(move work), Kit.cb_work())
 }

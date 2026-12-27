@@ -76,6 +76,13 @@ class LinkChecks {
         if (c == null ? d != null : d == null || !c.url.equals(d.url)) throw new AssertionError("shared: " + raw);
     }
     public static void main(String[] args) {
+        // Text is refused or kept, never repaired into another address.
+        for (String bad : new String[]{"https://\u212Aexample.com/x", "https://a.com/\uD800x", "See https://\u212Aexample.com/x",
+                "{\"url\":\"https:\\/\\/\u212Aexample.com\"}"})
+            if (!HandoffLink.normal(bad).isEmpty()) throw new AssertionError(bad);
+        for (String good : new String[]{"https://a.com/caf\u00e9", "Title \uD83C\uDF0E https://a.com/#https://\u00e9"})
+            if (!HandoffLink.normal(good).equals(good)) throw new AssertionError(good);
+
         String[] parts = {"http://","https://","HTTPS://","ftp://","https:/","a","example.org","EXAMPLE.org","sub.a-b.co","a_b","-a","a-","1.2.3.4","1.2.3","1.2.3.400",
                 "01.2.3.4","a.1","a.1b","a..b","a.","[::1]","[1::2::3]","[fe80::1%25en0]","[::ffff:1.2.3.4]",":80",":",":0",":65535",":65536",":0443",":8a","@","u@","u:p@","/","//","/read","?q=a","&b=[1]","?","#","#x",
                 "%20","%2","%zz","%00","%0a","%7F","%e2%80%ae","é","e\u0301","🍋","日本","\u202e","\u200b","\u00a0","\u3000","\u2028"," ","\t","\n","\\","\"","<",">","{","|","^","`","'","(",")","*","!","~",";",",","+","$","=","[","]","."};

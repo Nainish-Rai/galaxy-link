@@ -89,6 +89,19 @@ final class Link implements Runnable {
         }
     }
 
+    // Old sessions, tokens and requests mean nothing to the new state, so begin again without them.
+    static {
+        Core.lost = () -> {
+            android.util.Log.w("GalaxyLink", "Restarting the link after an internal failure");
+            MAIN.post(() -> {
+                Link old = active;
+                if (old == null) return;
+                stop();
+                start(old.app);
+            });
+        };
+    }
+
     static synchronized void stop() {
         Link old = active;
         active = null;
@@ -477,7 +490,12 @@ final class Link implements Runnable {
     // The sockets preserve order independently. Blood picks the route, so a delayed demotion or
     // disconnect cannot clear a newer or higher-priority session.
     private final Channel[] primary = new Channel[Medium.values().length];
-    private synchronized void route(Channel source, boolean enabled) {
+    private void route(Channel source, boolean enabled) {
+        // The class lock comes first, as in start and stop, so that no link can replace this one
+        // between the check and Blood's answer.
+        synchronized (Link.class) { synchronized (this) { choose(source, enabled); } }
+    }
+    private void choose(Channel source, boolean enabled) {
         // Always tell Blood, whose routes outlive this link, that a closed channel is gone.
         long chosen = Core.call(Core.ROUTE, source.id, source.medium.ordinal() + 1, enabled && active == this).number();
         if (active != this) return;

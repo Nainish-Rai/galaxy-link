@@ -39,8 +39,8 @@ final class PhoneWebcam {
         void check() {
             if (this != current) return;
             String over = Core.call(CoreShare.WEBCAM_CHECK, valid(), present(), SystemClock.elapsedRealtime()).text();
-            if (over.isEmpty()) MAIN.postDelayed(watch, 500);
-            else end(over);
+            if (over.equals("go")) MAIN.postDelayed(watch, 500);
+            else end(over.isEmpty() ? "stopped" : over);
         }
         void end(String state) {
             if (current != this) return;

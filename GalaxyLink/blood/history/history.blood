@@ -151,6 +151,8 @@ pub fn on_session(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
         ns.pooled() {
             let name = ns.str_of(Mac.note_name(note))
             if (edit(false) { mut h => h.core.session_changed(name) && h.core.enabled }) { clear() }
+            // `polls` may have changed, and the app runs its clipboard timer by it.
+            Mac.changed()
         }
     }
 }

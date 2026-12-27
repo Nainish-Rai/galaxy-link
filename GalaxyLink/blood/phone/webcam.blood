@@ -27,7 +27,7 @@ pub enum CamStep {
 pub struct CamArrival { pub ended: str = "", pub step: CamStep = .None }
 
 priv fn Session.expired(s: Session, elapsed: u64) -> bool {
-    if s.live { elapsed - s.acked >= FRAME_LIFE } else { elapsed - s.asked >= ASK_LIFE }
+    if s.live { elapsed.saturating_sub(s.acked) >= FRAME_LIFE } else { elapsed.saturating_sub(s.asked) >= ASK_LIFE }
 }
 
 pub fn Webcam.receive(mut w: Webcam, line: [u8], g: CamGate, now: i64, elapsed: u64) -> CamArrival {
@@ -102,7 +102,7 @@ pub fn Webcam.publish(mut w: Webcam, ours: bool, present: bool, size: i64, elaps
 }
 /// The periodic check: empty to keep going, or the state to end with.
 pub fn Webcam.check(w: Webcam, ours: bool, present: bool, elapsed: u64) -> str {
-    if w.now.id.is_empty() { return "" }
+    if w.now.id.is_empty() { return "stopped" }
     if !ours || (w.now.live && !present) { return "stopped" }
     if w.now.expired(elapsed) { "expired" } else { "" }
 }

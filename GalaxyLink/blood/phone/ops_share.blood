@@ -197,7 +197,9 @@ pub fn run_share(mut s: Share, op: i32, mut a: Args, mut r: Reply) fails { std.M
         268 => {
             let ours = a.flag()?
             let present = a.flag()?
-            r.text(s.webcam.check(ours, present, a.int()?.to_u64()))
+            // "go" is explicit, because a failure answers empty text.
+            let over = s.webcam.check(ours, present, a.int()?.to_u64())
+            r.text(if over.is_empty() { "go" } else { over })
         }
         269 => {
             s.webcam.end()

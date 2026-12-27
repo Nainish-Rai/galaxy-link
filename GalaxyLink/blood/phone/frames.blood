@@ -148,3 +148,37 @@ pub fn image_chunk(id: str, diagnostic: bool, offset: u64, size: u64, part: [u8]
     f.b.push_byte('"')
     f.done()
 }
+
+/// Whether a JSON line escapes half of a surrogate pair. The parser repairs that, but text that the
+/// Mac wrote wrongly is refused, never repaired.
+pub fn broken_escape(line: [u8]) -> bool {
+    let i: u64 = 0
+    let high = false
+    while i < line.len() {
+        if line[i] != '\\' {
+            if high { return true }
+            i += 1
+            continue
+        }
+        if i + 5 < line.len() && line[i + 1] == 'u' {
+            let unit = hex_unit(line[i + 2..i + 6])
+            let low = unit >= 0xDC00 && unit < 0xE000
+            if low != high { return true }
+            high = unit >= 0xD800 && unit < 0xDC00
+            i += 6
+        } else {
+            if high { return true }
+            i += 2
+        }
+    }
+    high
+}
+
+priv fn hex_unit(b: [u8]) -> u32 {
+    let n: u32 = 0
+    for c in b {
+        let d: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if (c | 32) >= 'a' && (c | 32) <= 'f' { ((c | 32) - 'a').to_u32() + 10 } else { return 0 }
+        n = n * 16 + d
+    }
+    n
+}

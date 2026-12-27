@@ -186,7 +186,7 @@ pub fn Handoff.receive(mut h: Handoff, line: [u8], available: bool, now: i64, el
     }
     if kind != "handoff" { return .Ignore }
     let accepted = match int_at(v, "at") {
-        .Some(at) => available && v.len() == 4 && h.offer(id, text_at(v, "url") ?? "", at, now, elapsed)
+        .Some(at) => available && v.len() == 4 && !broken_escape(line) && h.offer(id, text_at(v, "url") ?? "", at, now, elapsed)
         .None => false
     }
     let f = Frame.new("handoffResult")

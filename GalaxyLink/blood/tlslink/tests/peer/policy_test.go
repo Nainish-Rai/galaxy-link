@@ -361,3 +361,61 @@ func TestBusyPorts(t *testing.T) {
 		}
 	}
 }
+
+// While one local port is still being retried, a phone on another must not get a session the app
+// has not heard of.
+func TestEarlyPhone(t *testing.T) {
+	r := launch(t, "PRIVATE KEY")
+	next(t, r.events(), ready, 5*time.Second)
+	args := append([]string{}, r.cmd.Args[1:]...)
+	wifi, held := freePort(t), freePort(t)
+	args[1], args[2], args[3] = wifi, held, freePort(t)
+	block, err := net.Listen("tcp4", "127.0.0.1:"+held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := exec.Command(r.cmd.Path, args...)
+	in, _ := second.StdinPipe()
+	defer in.Close()
+	out, _ := second.StdoutPipe()
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(900*time.Millisecond, func() { block.Close() })
+	lines := make(chan string, 16)
+	go func() {
+		for s := bufio.NewScanner(out); s.Scan(); {
+			lines <- s.Text()
+		}
+	}()
+	host, _, _ := net.SplitHostPort(r.wifi)
+	early := false
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		c, err := dial(net.JoinHostPort(host, wifi), client(r.phone))
+		if err != nil {
+			continue
+		}
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := c.Read(make([]byte, 1)); err != nil {
+			c.Close()
+			continue
+		}
+		defer c.Close()
+		select {
+		case first := <-lines:
+			if first != ready {
+				t.Fatalf("a session before ready: %q", first)
+			}
+		default:
+			early = true
+		}
+		if early {
+			t.Fatal("the phone got a session before the app was ready")
+		}
+		if up := <-lines; !strings.Contains(up, `"connected"`) {
+			t.Fatalf("got %q", up)
+		}
+		return
+	}
+	t.Fatal("never connected")
+}

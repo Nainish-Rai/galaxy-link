@@ -25,10 +25,13 @@ final class Core {
     static final int SHARE = 200;
 
     private static final byte[] NONE = {};
-    private static final long STATE;
-    static { System.loadLibrary("galaxy"); STATE = open(); }
+    /** Restarts everything that shares the state, after a trap destroyed it. Set by {@link Link}. */
+    static volatile Runnable lost;
+    private static long state;
+    static { System.loadLibrary("galaxy"); state = open(); }
 
     private static native long open();
+    private static native boolean usable(long state);
     private static native byte[] run(long state, int op, byte[] input);
     private static native byte[] ask(int op, byte[] input);
     private static native boolean allowed(byte[] text);
@@ -37,7 +40,16 @@ final class Core {
     static Reply call(int op, Object... args) {
         byte[] input = pack(args), out;
         if (op >= 100 && op < SHARE) out = ask(op, input);
-        else synchronized (Core.class) { out = run(STATE, op, input); }
+        else {
+            boolean trapped;
+            synchronized (Core.class) {
+                out = run(state, op, input);
+                trapped = out == null && !usable(state);
+                if (trapped) state = open();
+            }
+            Runnable restart = lost;
+            if (trapped && restart != null) restart.run();
+        }
         return new Reply(out);
     }
     static boolean allowed(String text) { return text != null && text.length() <= 16384 && allowed(utf8(text)); }

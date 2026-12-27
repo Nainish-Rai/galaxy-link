@@ -403,7 +403,7 @@ pub fn Alerts.reply_request(mut a: Alerts, n: Now, line: [u8], now: i64) -> Requ
     let token = text_at(v, "token") ?? ""
     let text = text_at(v, "text") ?? ""
     let .Some(at) = int_at(v, "at") else { return .Answer { id, reason: "invalid" } }
-    if v.len() != 5 || (text_at(v, "kind") ?? "") != "reply" || !lower_uuid(token) || !reply_text(text) {
+    if v.len() != 5 || (text_at(v, "kind") ?? "") != "reply" || !lower_uuid(token) || !reply_text(text) || broken_escape(line) {
         return .Answer { id, reason: "invalid" }
     }
     match turn(mut a.replied, id, at, now, n.elapsed) {

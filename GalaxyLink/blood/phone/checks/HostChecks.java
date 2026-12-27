@@ -12,6 +12,18 @@ final class HostChecks {
         check(Core.allowed("hello 🌎") && !Core.allowed("password: x") && !Core.allowed("") && !Core.allowed(null));
         check(!Core.allowed("★".repeat(6000)) && Core.allowed("a b ".repeat(4096)) && !Core.allowed("a b ".repeat(4097)));
 
+        // A destroyed state is replaced, and the link is told to start over, exactly once.
+        java.lang.reflect.Field state = Core.class.getDeclaredField("state");
+        state.setAccessible(true);
+        int[] restarts = {0};
+        Core.lost = () -> restarts[0]++;
+        state.setLong(null, 0);
+        check(Core.call(Core.ROUTE, 7L, 1, true).number() == 0 && restarts[0] == 1);
+        check(Core.call(Core.ROUTE, 7L, 1, true).number() == 7 && restarts[0] == 1);
+        Core.call(Core.ROUTES_CLEAR);
+        // A refused argument is not a trap.
+        check(Core.call(Core.ROUTE).number() == 0 && restarts[0] == 1);
+
         long now = 1800000000000L;
         byte[] line = Core.utf8("{\"kind\":\"control\",\"id\":\"" + b + "\",\"action\":\"ring\",\"target\":\"" + a + "\",\"at\":" + now + "}");
         Core.Reply r = Core.call(Core.COMMAND, now, 5L, line);

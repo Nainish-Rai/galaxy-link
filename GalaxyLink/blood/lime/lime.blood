@@ -179,7 +179,10 @@ priv fn load_family() -> Option<ns.Obj> needs { Ui } {
         .None => if Kit.bundle_id(main) is .None { .Some(Kit.file_url(Kit.url_cls(), ns.text("brand/HankenGrotesk.ttf"))) } else { .None }
     }
     let .Some(u) = url else { return .None }
-    let _ = Kit.register_fonts(u, 1, .None)
+    // Blood's own tests run one level deeper.
+    if !Kit.register_fonts(u, 1, .None) && Kit.bundle_id(main) is .None {
+        let _ = Kit.register_fonts(Kit.file_url(Kit.url_cls(), ns.text("../brand/HankenGrotesk.ttf")), 1, .None)
+    }
     match Kit.font_named(Kit.font_cls(), ns.text("HankenGrotesk-Regular"), 14.0) {
         .Some(f) => .Some(Kit.descriptor(f))
         .None => .None

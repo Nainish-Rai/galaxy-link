@@ -70,6 +70,7 @@ pub fn hear_change() {
         }
     }
 }
+priv fn changes() -> u64 needs { ns.Rt } { std.hot.try_with_box<Heard, u64>(ns.Rt.cell_get(HEARD)) { h => h.changes } ?? 0 }
 priv fn restored() -> str needs { ns.Rt } { std.hot.try_with_box<Heard, str>(ns.Rt.cell_get(HEARD)) { h => h.restored.clone() } ?? "" }
 
 /// Fresh state over a new pasteboard, with the shortcut left alone and a clock at 100 s.
@@ -340,7 +341,11 @@ test "stale copies, limits, age, sleep and clearing during a decode" {
             copy(b, "Before screen sleep")
             Probe.session(answerer(), Probe.note(Probe.note_cls(), ns.text("NSWorkspaceScreensDidSleepNotification"), .None))
             copy(b, "While sleeping")
+            // The app runs its clipboard timer by `polls`, so it has to hear about the wake.
+            assert !polls()
+            let heard = changes()
             Probe.session(answerer(), Probe.note(Probe.note_cls(), ns.text("NSWorkspaceScreensDidWakeNotification"), .None))
+            assert polls() && changes() > heard
             poll()
             assert titles_now().is_empty()
             copy(b, "After wake")
