@@ -1,0 +1,89 @@
+/// Objective-C handles and Foundation conversions for the Mac app. Everything here runs on the
+/// main thread. `Obj` is borrowed: it stays valid only while an owner or the current autorelease
+/// pool keeps it alive, so anything stored beyond the current callback must be `retain`ed first.
+namespace ns
+
+@derive(Copy, Eq)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+@derive(Copy, Eq)
+@repr(transparent) pub struct Cls { priv raw: u64 }
+@derive(Copy, Eq)
+@repr(transparent) pub struct Sel { priv raw: u64 }
+@derive(Copy, Eq)
+@repr(transparent) pub struct Proto { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) priv struct Pool { priv raw: u64 }
+@derive(Copy)
+@repr(C) pub struct Queue { priv opaque: u8 }
+
+priv const UTF8: u64 = 4
+
+pub extern service Rt {
+    priv fn sel_c(n: std.ffi.CStr) -> Sel = "sel_registerName"
+    priv fn cls_c(n: std.ffi.CStr) -> Option<Cls> = "objc_getClass"
+    priv fn proto_c(n: std.ffi.CStr) -> Option<Proto> = "objc_getProtocol"
+    priv fn alloc_cls(s: Cls, n: std.ffi.CStr, x: u64) -> Option<Cls> = "objc_allocateClassPair"
+    priv fn reg_cls(c: Cls) = "objc_registerClassPair"
+    priv fn add_proto(c: Cls, p: Proto) -> bool = "class_addProtocol"
+    fn retain(o: Obj) -> Obj = "objc_retain"
+    fn release(o: Obj) = "objc_release"
+    priv fn push() -> Pool = "objc_autoreleasePoolPush"
+    priv fn pop(p: Pool) = "objc_autoreleasePoolPop"
+    @objc_class("NSObject") fn object() -> Cls
+    @objc_class("NSString") priv fn string() -> Cls
+    @objc_class("NSData") priv fn data_cls() -> Cls
+    @objc("new") fn new(c: Cls) -> Obj
+    @objc("alloc") fn alloc(c: Cls) -> Obj
+    @objc("stringWithUTF8String:") priv fn utf8(c: Cls, s: std.ffi.CStr) -> Option<Obj>
+    @objc("UTF8String") priv fn c_text(s: Obj) -> Option<str>
+    @objc("dataWithBytes:length:") priv fn data_from(c: Cls, b: [u8]) -> Obj
+    fn cell_get(i: u32) -> u64 = "gl_cell_get"
+    fn cell_set(i: u32, v: u64) = "gl_cell_set"
+    @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<Queue>
+    priv fn async_f(q: std.ffi.Ptr<Queue>, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    priv fn after_f(at: u64, q: std.ffi.Ptr<Queue>, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_after_f"
+    priv fn time(base: u64, delta: i64) -> u64 = "dispatch_time"
+}
+
+/// `std.hot` state slots, one per package. Keep these unique.
+pub const CELL_LINK: u32 = 1
+pub const CELL_BLE: u32 = 2
+pub const CELL_CALLS: u32 = 3
+pub const CELL_DIRECT: u32 = 4
+pub const CELL_APP: u32 = 5
+
+/// An autoreleased `NSString`. Text after an embedded NUL is dropped.
+pub fn text(s: str) -> Obj needs { Rt } {
+    provide { std.mem.Arena } {
+        let end = s.find("\0") ?? s.len()
+        let c = try { std.ffi.CStr.from_str(s[0..end])? } catch { std.Malformed { .. } => c"" }
+        match Rt.utf8(Rt.string(), c) { .Some(o) => o, .None => Rt.new(Rt.string()) }
+    }
+}
+
+/// An owned copy of an `NSString`.
+pub fn str_of(o: Obj) -> str needs { Rt } { (Rt.c_text(o) ?? "").clone() }
+
+/// An autoreleased `NSData` copy of `b`.
+pub fn data(b: [u8]) -> Obj needs { Rt } { Rt.data_from(Rt.data_cls(), b) }
+
+pub fn sel(name: str) -> Sel needs { Rt } {
+    provide { std.mem.Arena } {
+        Rt.sel_c(try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => c"" })
+    }
+}
+
+/// Runs `f` inside its own autorelease pool.
+pub fn pooled<R: ?Discard>(f: || -> R from { f } fails E) -> R needs { Rt } fails E {
+    let p = Rt.push()
+    defer Rt.pop(p)
+    f()?
+}
+
+/// Queues `w(ctx)` on the main queue, from any thread.
+pub fn main_async(ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) needs { Rt } { Rt.async_f(Rt.main_queue(), ctx, w) }
+
+/// Queues `w(ctx)` on the main queue after `ms` milliseconds.
+pub fn main_after(ms: u64, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) needs { Rt } {
+    Rt.after_f(Rt.time(0, ms.to_i64() * 1_000_000), Rt.main_queue(), ctx, w)
+}

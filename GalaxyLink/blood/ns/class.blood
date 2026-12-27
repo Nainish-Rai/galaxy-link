@@ -1,0 +1,26 @@
+/// Registering delegate and target classes whose methods are `@c_fn`s.
+namespace ns
+
+/// Starts an `NSObject` subclass. Add methods with your own `class_addMethod` binding (its `CFn`
+/// type must match the method), then call `finish`.
+pub fn begin(name: str) -> Option<Cls> needs { Rt } {
+    provide { std.mem.Arena } {
+        Rt.alloc_cls(Rt.object(), try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => return .None }, 0)
+    }
+}
+
+/// Declares conformance; false when the runtime does not know the protocol.
+pub fn conform(c: Cls, name: str) -> bool needs { Rt } {
+    provide { std.mem.Arena } {
+        match Rt.proto_c(try { std.ffi.CStr.from_str(name)? } catch { std.Malformed { .. } => return false }) {
+            .Some(p) => Rt.add_proto(c, p)
+            .None => false
+        }
+    }
+}
+
+/// Registers the class and returns one retained instance.
+pub fn finish(c: Cls) -> Obj needs { Rt } {
+    Rt.reg_cls(c)
+    Rt.new(c)
+}

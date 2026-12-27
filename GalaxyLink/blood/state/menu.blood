@@ -1,0 +1,26 @@
+/// The menu as plain data. `state` and `calls` build it, `app` draws it, and tests read it.
+namespace state
+
+@derive(Eq, Show)
+pub struct Row {
+    pub title: str = ""
+    pub subtitle: str = ""
+    /// An SF Symbol name, or empty.
+    pub symbol: str = ""
+    /// 0 for an information row. Disabled rows keep their action.
+    pub action: u64 = 0
+    pub enabled: bool = false
+    pub checked: bool = false
+    pub kind: RowKind = .Item
+    /// Submenu items, or the segments of a `.Segments` row.
+    pub children: Vec<Row> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum RowKind { Item, Header, Separator, Submenu, Segments }
+
+pub fn info(title: str) -> Row { Row { title: title.clone() } }
+pub fn item(title: str, action: u64) -> Row { Row { title: title.clone(), action, enabled: true } }
+pub fn toggle(title: str, action: u64, on: bool) -> Row { Row { title: title.clone(), action, enabled: true, checked: on } }
+pub fn separator() -> Row { Row { kind: .Separator } }
+pub fn header(title: str) -> Row { Row { title: title.clone(), kind: .Header } }

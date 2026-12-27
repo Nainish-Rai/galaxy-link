@@ -1,0 +1,26 @@
+namespace ns
+
+test "text round trips through NSString" {
+    provide { Rt } {
+        pooled() { assert str_of(text("Galaxy 🌎 link")) == "Galaxy 🌎 link" }
+        pooled() { assert str_of(text("")) == "" }
+        pooled() { assert str_of(text("a\0b")) == "a" }
+    }
+}
+
+test "cells hold a state handle" {
+    provide { Rt } {
+        Rt.cell_set(15, 42)
+        assert Rt.cell_get(15) == 42
+        assert Rt.cell_get(16) == 0
+    }
+}
+
+test "a class registers once" {
+    provide { Rt } {
+        let .Some(c) = begin("GLNsProbe") else { assert false; return }
+        assert conform(c, "NSObject")
+        let _ = finish(c)
+        assert begin("GLNsProbe") is .None
+    }
+}
