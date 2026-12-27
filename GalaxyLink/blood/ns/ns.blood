@@ -42,6 +42,7 @@ pub extern service Rt {
     @objc("dataWithBytes:length:") priv fn data_from(c: Cls, b: [u8]) -> Obj
     fn cell_get(i: u32) -> u64 = "gl_cell_get"
     fn cell_set(i: u32, v: u64) = "gl_cell_set"
+    priv fn block0(b: Obj) = "gl_cell_block0"
     priv fn outside(ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "gl_cell_outside"
     @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<Queue>
     priv fn async_f(q: std.ffi.Ptr<Queue>, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
@@ -55,6 +56,13 @@ pub const CELL_BLE: u32 = 2
 pub const CELL_CALLS: u32 = 3
 pub const CELL_DIRECT: u32 = 4
 pub const CELL_APP: u32 = 5
+pub const CELL_SHARE: u32 = 6
+pub const CELL_NOTICES: u32 = 7
+pub const CELL_PHOTOS: u32 = 8
+pub const CELL_HISTORY: u32 = 9
+pub const CELL_AUTO: u32 = 10
+pub const CELL_LIME: u32 = 11
+pub const CELL_PANEL: u32 = 12
 
 /// An autoreleased `NSString`, keeping any embedded NUL.
 pub fn text(s: str) -> Obj needs { Rt } {

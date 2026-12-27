@@ -1,0 +1,16 @@
+/// Geometry and block helpers with the C layout AppKit expects. Pass them by value with `move`.
+namespace ns
+
+@derive(Copy, Eq, Show)
+@repr(C) pub struct Point { pub x: f64, pub y: f64 }
+@derive(Copy, Eq, Show)
+@repr(C) pub struct Size { pub w: f64, pub h: f64 }
+@derive(Copy, Eq, Show)
+@repr(C) pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.inset(r: Rect, dx: f64, dy: f64) -> Rect { rect(r.x + dx, r.y + dy, r.w - 2.0 * dx, r.h - 2.0 * dy) }
+
+/// Calls an Objective-C block that takes nothing, such as a completion handler AppKit hands over.
+pub fn call_block(b: Obj) needs { Rt } { Rt.block0(b) }

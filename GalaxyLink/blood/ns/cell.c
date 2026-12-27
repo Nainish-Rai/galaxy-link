@@ -11,3 +11,6 @@ void gl_cell_outside(uint64_t ctx, void (*work)(uint64_t)) {
     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ work(ctx); });
     CFRunLoopWakeUp(CFRunLoopGetMain());
 }
+
+// Blood cannot call a block it is handed.
+void gl_cell_block0(void (^block)(void)) { block(); }

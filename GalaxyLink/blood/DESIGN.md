@@ -1,7 +1,7 @@
 # Galaxy Link in Blood
 
-A rewrite of the Swift, Go and most of the Java code. It must behave like v1.6 and speak the same
-wire protocol, so a Blood Mac works with a v1.6 phone and the other way round. The old sources in
+A rewrite of the Swift, Go and most of the Java code. It must behave like 2.0 (build 12) and speak
+the same wire protocol, so either side also works with a 1.6, 1.7 or 2.0 peer. The old sources in
 `../mac`, `../transport`, `../direct` and `../android` are the specification. When this file and
 the old code disagree on behaviour, the old code wins.
 
@@ -74,7 +74,59 @@ calls.row() -> state.Row   calls.act(id: u64)
 
 `state.Row` in `state/menu.blood` is the only thing the menu renderer understands. `state` and
 `calls` produce rows, and `app` turns them into `NSMenuItem`s. Action IDs: `app` 1–99, phone
-controls 100–199, calls 200 and up.
+controls 100–199, calls 200–399 and 1000 up, and the 2.0 packages below.
+
+## The 2.0 feature packages
+
+| Package | Ports | Cell | Row actions |
+| --- | --- | --- | --- |
+| `share` | `UniversalDrop`, `FinderService` | `CELL_SHARE` | 400–499 |
+| `notices` | `NotificationReplies`, `NotificationSync`, `WebHandoff` | `CELL_NOTICES` | 500–599 |
+| `photos` | `GalaxyPhotos`, `GalaxyWebcam`, `CameraBridge` | `CELL_PHOTOS` | 600–699 |
+| `auto` | `CallPause`, `ProximityLock`, `GalaxyHotspot` | `CELL_AUTO` | 700–799 |
+| `history` | `SmartClipboard` | `CELL_HISTORY` | 800–899 |
+| `lime` | `Lime`: colors, font, `LimeSurface`, `LimeButton` | `CELL_LIME` | |
+| `panel` | `LinkPanel` | `CELL_PANEL` | |
+
+Each keeps its decisions in a pure state machine (events in, effects out, clock and IDs as
+arguments) with thin glue over it, and offers the same calls. A package with several features
+prefixes them, such as `auto.pause_rows()`.
+
+```
+start()  stop()  clear()               // clear: the authenticated session ended
+configure(enabled: bool, medium: str)  // from the phone's status; extra arguments where Swift has them
+receive(line: [u8])                    // a frame `wire` accepted, only for this package's kinds
+rows() -> Vec<state.Row>   act(id: u64)
+status() -> Vec<(str, str)>            // `status.json` keys as in Swift, with JSON values
+```
+
+`app` exports these hooks. A package's own tests export stand-ins:
+
+```
+gl_app_send(line: [u8]) -> bool        // no newline; false when not connected or the queue is full
+gl_app_changed()                       // rows, status or panel state changed
+gl_app_notify(id: [u8], title: [u8], body: [u8], category: [u8])   // honours the alert settings
+gl_app_unnotify(id: [u8])
+gl_app_event(kind: u32, text: [u8])    // the cross-feature callbacks below
+```
+
+`gl_app_event` kinds: 1 file saved (path), 2 document saved (path), 3 a dropped web address (URL),
+4 reply feedback (message), 5 history put a clip back (change count), 6 panel command
+(`PanelAction` name), 7 panel resized, 8 Finder asked for a photo (folder path).
+
+Cross-package calls go one way: `photos` and `panel` use `share`, `lime` and `state`; `history`
+uses `lime`. `notices.decorate(content: ns.Obj, id, reply_token, dismiss_token)` and
+`auto.hotspot_respond`, `notices.respond` take the `UNNotificationResponse` object and answer
+whether they handled it. `photos` hands a photo download to `share.expect_photo`.
+
+The optional camera system extension stays in Swift: Apple requires it to be separately signed.
+
+## Android 2.0
+
+`phone` is shared by two owners. The link owner holds `ops.blood`, `Core.java`, `Link`, `BlePipe`,
+`MobilePipe`, `Bridge`, alerts, replies, dismissal, commands and hotspot, with operations below 200.
+The sharing owner holds operations from 200 in `ops_share.blood` (`run_share`, called by `run`) and
+`CoreShare.java`, plus drop, Handoff, photos, webcam and the redesigned home screen.
 
 ## Security rules (unchanged from v1.6)
 
