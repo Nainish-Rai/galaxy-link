@@ -4,11 +4,12 @@
 namespace phone
 
 /// Package names and the names to show.
-priv const SHOPS: [(str, str); 12] = [
+priv const SHOPS: [(str, str); 15] = [
     ("com.application.zomato", "Zomato"), ("in.swiggy.android", "Swiggy"), ("in.swiggy.android.instamart", "Instamart"),
     ("com.grofers.customerapp", "Blinkit"), ("com.zeptoconsumerapp", "Zepto"), ("com.bigbasket.mobileapp", "bigbasket"),
     ("com.bigbasket.bbinstant", "bbnow"), ("com.Dominos", "Domino’s"), ("com.done.faasos", "EatSure"),
     ("com.ubercab.eats", "Uber Eats"), ("com.dd.doordash", "DoorDash"), ("com.dunzo.user", "Dunzo"),
+    ("in.swiggy.android.toing", "Toing"), ("com.poncho.eatclub", "EatClub"), ("com.jpl.jiomart", "JioMart"),
 ]
 pub fn shop(pkg: str) -> str {
     for s in SHOPS { if s.0 == pkg { return s.1.clone() } }

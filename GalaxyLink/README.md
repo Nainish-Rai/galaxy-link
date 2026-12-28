@@ -64,7 +64,7 @@ This sends the macOS Lock Screen shortcut. It never unlocks the computer. Signal
 
 ### Delivery times
 
-When an order from Zomato, Swiggy, Instamart, Blinkit, Zepto, bigbasket, bbnow, Domino’s, EatSure or Uber Eats is on its way, the Mac shows the minutes left beside the menu bar icon. The panel and the full menu list every order. A notification appears once when an order is about five minutes away.
+When an order from Zomato, Swiggy, Instamart, Blinkit, Zepto, bigbasket, bbnow, Domino’s, EatSure, EatClub, JioMart, Toing or Uber Eats is on its way, the Mac shows the minutes left beside the menu bar icon. The panel and the full menu list every order. A notification appears once when an order is about five minutes away.
 
 The phone reads the notifications these apps already show, so their order notifications must be on and Galaxy Link needs notification access. It sends the app’s name, the stage and the arrival time. What you ordered and from where stays on the phone. Turn it off with **Delivery times on Mac** in the phone helper’s settings. The apps can change their wording at any time, and an order whose notification has no time shows its stage only. The countdown keeps running if the phone disconnects, but cannot learn about delays until it returns.
 
