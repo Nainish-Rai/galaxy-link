@@ -26,6 +26,7 @@ priv extern service Look {
     fn flags(e: ns.Obj) -> u64 = "CGEventGetFlags"
     fn field(e: ns.Obj, f: u32) -> i64 = "CGEventGetIntegerValueField"
     fn kind(e: ns.Obj) -> u32 = "CGEventGetType"
+    fn characters(e: ns.Obj, most: u64, @ptr mut count: [u64], @ptr mut units: [u16]) = "CGEventKeyboardGetUnicodeString"
     @objc("contentView") fn content(p: ns.Obj) -> ns.Obj
     @objc("bounds") fn bounds(v: ns.Obj) -> ns.Rect
     @objc("bitmapImageRepForCachingDisplayInRect:") fn rep(v: ns.Obj, move r: ns.Rect) -> Option<ns.Obj>
@@ -440,6 +441,25 @@ test "the lock warning draws offscreen in both appearances" {
                 // Set this to look at the result.
                 if std.sys.Env.var("GL_AUTO_SHOTS") is .Some(dir) { assert Look.write(png, ns.text("$dir/lock-$name.png"), true) }
             }
+        }
+    }
+}
+
+test "a typed code is the digits themselves, without modifiers" {
+    provide { Mac, Look } {
+        ns.pooled() {
+            let .Some(source) = Os.event_source(-1) else { assert false; return }
+            defer Os.cf_release(source)
+            for d in std.bytes.of_str("0482913") {
+                let unit: [u16; 1] = [d.to_u16()]
+                let .Some(e) = digit_key(source, unit, true) else { assert false; return }
+                let count: Vec<u64> = [0]
+                let units: Vec<u16> = [0, 0, 0, 0]
+                Look.characters(e, 4, mut count.items.slice_mut(0, 1), mut units.items.slice_mut(0, 4))
+                assert count[0] == 1 && units[0] == d.to_u16() && Look.flags(e) & MODIFIERS == 0 && Look.kind(e) == 10
+                Os.cf_release(e)
+            }
+            assert Os.identifier(code_category()) != ns.text("") && Ax.count(Look.actions(code_category())) == 2
         }
     }
 }

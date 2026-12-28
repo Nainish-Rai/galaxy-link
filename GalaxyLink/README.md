@@ -62,11 +62,27 @@ To lock at once, choose **Automations → Lock Mac Now** or tap **Lock Mac** in 
 
 This locks the screen the way the Apple menu does, checks that it worked and tries the keyboard shortcut if it did not. The shortcut needs macOS Accessibility access. Galaxy Link never unlocks the computer. `lockLog` in the status file lists the last changes, for finding out why the Mac did or did not lock. Signal loss or turning off Bluetooth on the phone can look like walking away. Wi-Fi and mobile data alone cannot arm it. Keep your usual macOS lock and password settings.
 
-### Delivery times
+### Deliveries and rides
 
-When an order from Zomato, Swiggy, Instamart, Blinkit, Zepto, bigbasket, bbnow, Domino’s, EatSure, EatClub, JioMart, Toing or Uber Eats is on its way, the Mac shows the minutes left beside the menu bar icon. The panel and the full menu list every order. A notification appears once when an order is about five minutes away.
+When a ride from Uber, Ola, Rapido, Namma Yatri, inDrive or BluSmart or an order from Zomato, Swiggy, Instamart, Blinkit, Zepto, bigbasket, bbnow, Domino’s, EatSure, EatClub, JioMart, Toing or Uber Eats is on its way, the Mac shows the minutes left beside the menu bar icon. The panel and the full menu list every order. A notification appears once when an order is about five minutes away, when a ride is about two minutes away and when it is at the pickup point.
 
-The phone reads the notifications these apps already show, so their order notifications must be on and Galaxy Link needs notification access. It sends the app’s name, the stage and the arrival time. What you ordered and from where stays on the phone. Turn it off with **Delivery times on Mac** in the phone helper’s settings. The apps can change their wording at any time, and an order whose notification has no time shows its stage only. The countdown keeps running if the phone disconnects, but cannot learn about delays until it returns.
+The phone reads the notifications these apps already show, so their order notifications must be on and Galaxy Link needs notification access. It sends the app’s name, the stage and the arrival time. What you ordered, where you go, the driver, the plate and the ride PIN stay on the phone. Turn it off with **Deliveries and rides on Mac** in the phone helper’s settings. The apps can change their wording at any time, and an order whose notification has no time shows its stage only. The countdown keeps running if the phone disconnects, but cannot learn about delays until it returns.
+
+### Login codes
+
+Turn on **Login codes on Mac** in the phone helper’s settings. It starts off. When a new message contains a login code, the Mac shows it for two minutes. Click **Type Code** to enter it into the field you clicked last, or **Copy Code**. Typing needs Accessibility access and never presses Return. A copied code leaves the clipboard after a minute, and stays out of clipboard history and sync. Only the code and its sender leave the phone, over the paired connection. The code is never written to disk.
+
+Since Android 15 the system hides codes from ordinary notification listeners, to stop malicious apps from stealing them. Lift that for this one app with the phone connected over USB:
+
+```sh
+adb shell appops set local.galaxylink RECEIVE_SENSITIVE_NOTIFICATIONS allow
+```
+
+Set it back with `default` instead of `allow`. Reinstalling the phone helper also resets it.
+
+### Quick settings
+
+Rest the pointer on **Quick settings** in the Mac panel, or use **Phone Quick Settings** in the menu, to change Do Not Disturb, the sound mode, media volume and the flashlight. Do Not Disturb and silent mode need **Allow Do Not Disturb control** in the phone helper. Turn the feature off with **Quick settings** there. Each request works once and expires after ten seconds.
 
 ### Instant Hotspot
 

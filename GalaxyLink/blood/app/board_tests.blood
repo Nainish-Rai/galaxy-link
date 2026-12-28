@@ -46,3 +46,15 @@ test "the poll reads each change once and only while it could be sent" {
     c.m.connected = false
     assert !c.poll(0, 7)
 }
+
+test "a copied login code is readable but never sent, kept or synced" {
+    provide { ns.Rt, Pb } {
+        ns.pooled() {
+            let b = Pb.unique(Pb.cls())
+            defer Pb.forget(b)
+            let .Some(v) = put_secret(b, "482913") else { assert false; return }
+            assert ns.str_of(Pb.text(b, ns.text(TEXT)) ?? ns.text("")) == "482913" && Pb.version(b) == v
+            assert !sendable(types_of(b)) && outgoing(b, v) is .None
+        }
+    }
+}

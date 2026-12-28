@@ -35,6 +35,7 @@ public final class Alerts extends NotificationListenerService {
     public void onNotificationPosted(StatusBarNotification sbn) {
         PhoneCalls.posted(sbn);
         PhoneDeliveries.posted(this,sbn);
+        PhoneCodes.posted(this,sbn);
         Notification n=sbn.getNotification();
         if (Notification.CATEGORY_CALL.equals(n.category) && sbn.getUser().equals(Process.myUserHandle()) &&
                 (n.flags & Notification.FLAG_GROUP_SUMMARY)==0) PhoneFinder.stop(this);

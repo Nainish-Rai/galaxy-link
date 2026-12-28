@@ -172,6 +172,19 @@ test "the panel shows, updates and reports like the Swift one" {
         refresh(s)
         assert shot(window, root, folder, "order")
         assert press(root, "Zomato + 1 more") == "orders" && press(root, "Recent photos") == "photos"
+        s.code = "482 913"
+        s.toggles = true
+        s.toggles_hint = "Vibrate"
+        s.media = true
+        refresh(s)
+        assert shot(window, root, folder, "extras")
+        assert press(root, "Copy login code") == "code" && press(root, "Quick settings") == "toggles"
+        let .Some(quick) = button(root, "Quick settings") else { assert false; return }
+        Probe.enter(quick, quick)
+        assert last() == "over toggles"
+        s.code = ""
+        s.toggles = false
+        s.media = false
         s.order = ""
         refresh(s)
         assert button(root, "Zomato + 1 more") is .None

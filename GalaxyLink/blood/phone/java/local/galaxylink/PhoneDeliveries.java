@@ -9,7 +9,7 @@ import android.widget.*;
 import java.util.TimeZone;
 
 /**
- * Collects the text that delivery apps show in their notifications. `delivery.blood` reads the
+ * Collects the text that delivery and ride apps show in their notifications. `delivery.blood` reads the
  * order's stage and arrival from it, and only those leave the phone. Main thread only.
  */
 final class PhoneDeliveries {
@@ -58,8 +58,10 @@ final class PhoneDeliveries {
             try { read(layout.apply(c.getApplicationContext(),new FrameLayout(c)),text,now,countdown); }
             catch (RuntimeException | LinkageError unusable) { /* The plain text may still say enough. */ }
         }
-        send(c,Core.call(Core.DELIVERY,event.getKey(),event.getPackageName(),event.isOngoing(),text.toString(),countdown[0],now,
-                (long)TimeZone.getDefault().getOffset(now),Bridge.fresh()).bytes());
+        boolean ride = Core.call(Core.IS_RIDE,event.getPackageName()).flag();
+        byte[] frame = Core.call(Core.DELIVERY,event.getKey(),event.getPackageName(),ride,event.isOngoing(),text.toString(),countdown[0],now,
+                (long)TimeZone.getDefault().getOffset(now),Bridge.fresh()).bytes();
+        if (!ride || Link.supportsExtras()) send(c,frame);
     }
     static void removed(Context c, StatusBarNotification event) {
         send(c,Core.call(Core.DELIVERY_REMOVED,event.getKey()).bytes());
@@ -67,7 +69,7 @@ final class PhoneDeliveries {
     /** Tells a Mac that just connected about every order. */
     static void publish(Context c) {
         if (!ready(c)) return;
-        Core.Reply all = Core.call(Core.DELIVERIES,Bridge.fresh());
+        Core.Reply all = Core.call(Core.DELIVERIES,Bridge.fresh(),Link.supportsExtras());
         for (long n = all.number(); n > 0; n--) if (!Link.send(all.bytes(),"deliveries")) return;
     }
 

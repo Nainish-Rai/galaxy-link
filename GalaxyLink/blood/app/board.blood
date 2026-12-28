@@ -64,6 +64,13 @@ fn put_text(b: ns.Obj, s: str) -> Option<i64> needs { Pb, ns.Rt } {
     if Pb.put_text(b, ns.text(s), ns.text(TEXT)) { .Some(Pb.version(b)) } else { .None }
 }
 
+/// Like `put_text`, marked so that clipboard managers, our own history and sync leave it alone.
+fn put_secret(b: ns.Obj, s: str) -> Option<i64> needs { Pb, ns.Rt } {
+    let .Some(_) = put_text(b, s) else { return .None }
+    for mark in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] { let _ = Pb.put_text(b, ns.text(""), ns.text(mark)) }
+    .Some(Pb.version(b))
+}
+
 priv fn put_formats(b: ns.Obj, f: Formats) -> bool needs { Pb, ns.Rt } {
     let item = ns.Rt.new(Pb.item_cls())
     defer ns.Rt.release(item)

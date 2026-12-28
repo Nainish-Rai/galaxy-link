@@ -57,9 +57,15 @@ pub fn settings(sdk: i64) -> Vec<Row> {
         row_note("Notification access keeps Galaxy Link running in the background."),
         row_action("LISTENER", "Allow notification access"),
         row_action("TEST", "Send a test alert"),
-        row_option("deliveries", "Delivery times on Mac"),
-        row_note("Shows when Zomato, Swiggy, Blinkit and similar orders arrive. Your Mac gets the app, stage and time, never what you ordered."),
+        row_option("deliveries", "Deliveries and rides on Mac"),
+        row_note("Shows when Zomato, Swiggy, Blinkit, Uber, Ola and similar arrive. Your Mac gets the app, stage and time, never what you ordered or where you go."),
+        row_option("codes", "Login codes on Mac"),
+        row_note("Sends a code from a new message to your Mac, where it disappears after two minutes. Only the code and its sender are sent."),
+        row_live("codeState"),
         row_section("control", "Control from Mac"),
+        row_option("toggles", "Quick settings"),
+        row_note("Do Not Disturb, sound mode, media volume and flashlight."),
+        row_action("POLICY", "Allow Do Not Disturb control"),
         row_option("media", "Media controls"),
         row_note("Turn off alert previews to hide the track and artist."),
         row_option("find", "Find my phone"),
@@ -99,6 +105,11 @@ pub struct HomeFacts {
     pub lockable: bool = false
     /// Android lets the app open a browser from the background.
     pub can_open: bool = true
+    /// Login codes are on, and Android shows them to this app.
+    pub codes: bool = false
+    pub sees_codes: bool = false
+    pub toggles: bool = true
+    pub policy: bool = true
     pub open_pages: bool = true
     pub listening: bool = false
     pub detecting: bool = false
@@ -173,6 +184,9 @@ pub fn home(f: HomeFacts) -> Home {
         usable("openPages", f.handoff),
         shown("OVERLAY", f.handoff && f.open_pages && !f.can_open),
         usable("deliveries", f.listening),
+        usable("codes", f.listening),
+        Slot { shown: f.codes, ..words("codeState", if f.sees_codes { "Ready. New codes appear on your Mac." } else { "Android hides codes from this app until you allow it once from your Mac over USB." }) },
+        shown("POLICY", f.toggles && !f.policy),
         usable("callActions", f.calls),
         shown("REQUEST_NOTICES", notices),
         words("radio", f.radio),

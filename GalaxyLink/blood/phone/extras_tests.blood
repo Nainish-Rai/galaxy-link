@@ -1,0 +1,88 @@
+namespace phone
+
+priv const XID1: str = "11111111-1111-4111-8111-111111111111"
+priv const XID2: str = "22222222-2222-4222-8222-222222222222"
+priv const XT0: i64 = 1_798_468_200_000
+
+test "codes in the messages Indian and foreign services send" {
+    for (text, want) in [
+        ("482913 is your OTP for login. Do not share it with anyone.", "482913"),
+        ("Your OTP is 4821. Valid for 10 mins.", "4821"),
+        ("OTP for txn of Rs 2,500.00 at AMAZON on card XX1234 is 739201. Not you? Call 18002586161", "739201"),
+        ("Dear Customer, 551204 is the One Time Password for A/c XX9921, INR 12500 to Ravi. -SBI", "551204"),
+        ("G-482913 is your Google verification code.", "482913"),
+        ("Your WhatsApp code is 123-456\nDon't share it", "123456"),
+        ("Your Instagram security code: 083 412", "083412"),
+        ("Use 90817263 as your passcode", "90817263"),
+        ("INR 4500 spent. OTP: 118822", "118822"),
+    ] { std.test.assert_eq(text, code_in(text), want) }
+}
+
+test "numbers that are not codes" {
+    for text in [
+        "Your order #48213 is on the way", "Rs 4500 debited from A/c XX1234", "Use code SAVE5000 for 50% off", "Meeting at 1530 in room 4021",
+        "Your OTP has expired", "Never share your OTP with anyone", "OTP sent to +919876543210", "OTP for Rs 2500", "Your verification code will arrive in 2-3 minutes",
+        "Call 18001234 for your OTP", "OTP valid till 12:3045", "", "code is poetry",
+    ] { std.test.assert_eq(text, code_in(text), "") }
+}
+
+test "a code is sent once, with a short sender" {
+    let c = Codes {}
+    let first = c.heard("AX-HDFCBK", "482913 is your OTP", XT0, XID1).to_str() ?? ""
+    assert first == "{\"kind\":\"code\",\"id\":\"$XID1\",\"from\":\"AX-HDFCBK\",\"code\":\"482913\",\"at\":$XT0}\n"
+    assert c.heard("AX-HDFCBK", "482913 is your OTP", XT0 + 60_000, XID2).len() == 0
+    assert c.heard("AX-HDFCBK", "118822 is your OTP", XT0 + 60_000, XID2).len() != 0
+    assert c.heard("AX-HDFCBK", "482913 is your OTP", XT0 + 400_000, XID2).len() != 0
+    assert short_name("  ") == "Phone" && short_name("é".repeat(30)).len() == 40
+    let long = Codes {}
+    let f = long.heard("é".repeat(30), "OTP 4821", XT0, XID1)
+    assert wire.frame(f.view_of()[0..f.len() - 1], true).is_some()
+}
+
+priv fn toggle_line(id: str, what: str, value: i64, at: i64) -> str { "{\"at\":$at,\"id\":\"$id\",\"kind\":\"toggle\",\"value\":$value,\"what\":\"$what\"}" }
+priv fn took(mut t: Toggles, line: str, on: bool) -> str {
+    match t.receive(std.bytes.of_str(line), on, XT0, 1000) { .Ignore => "ignored", .Refuse { reason, .. } => reason, .Set { what, value, .. } => "$what $value" }
+}
+
+test "toggles are fresh, known, bounded and used once" {
+    let t = Toggles {}
+    assert took(mut t, toggle_line(XID1, "dnd", 1, XT0), true) == "dnd 1" && took(mut t, toggle_line(XID1, "dnd", 1, XT0), true) == "expired"
+    assert took(mut t, toggle_line(XID2, "volume", 100, XT0), true) == "volume 100"
+    let n: u64 = 0
+    for (what, value, at, want) in [
+        ("dnd", 2i64, XT0, "failed"), ("ringer", 3, XT0, "failed"), ("volume", 101, XT0, "failed"), ("volume", -1, XT0, "failed"), ("reboot", 0, XT0, "failed"),
+        ("torch", 1, XT0 - 11_000, "expired"), ("torch", 1, XT0 + 6_000, "expired"),
+    ] {
+        n += 1
+        assert took(mut t, toggle_line("33333333-3333-4333-8333-33333333333$n", what, value, at), true) == want
+    }
+    assert took(mut t, toggle_line("44444444-4444-4444-8444-444444444444", "torch", 1, XT0), false) == "denied"
+    assert took(mut t, "{}", true) == "ignored" && took(mut t, toggle_line("x", "dnd", 1, XT0), true) == "ignored"
+    let f = toggles_frame(XID1, PhoneState { dnd: true, policy: true, ringer: 1, volume: 40, torch: false, has_torch: true })
+    assert wire.frame(f.view_of()[0..f.len() - 1], true).is_some()
+    let r = toggle_result(XID1, "done")
+    assert wire.frame(r.view_of()[0..r.len() - 1], true).is_some()
+}
+
+priv fn trip(text: str, now: i64) -> Update { Update { key: "trip", shop: "Uber", ride: true, ongoing: true, text: text.clone(), now } }
+
+test "a ride from the wait to the drop" {
+    let d = Deliveries {}
+    let one = d.posted(trip("Arriving in 3 min\nRavi · KA01AB1234 · PIN 4821", XT0), XID1).to_str() ?? ""
+    assert one == "{\"kind\":\"ride\",\"id\":\"$XID1\",\"app\":\"Uber\",\"state\":\"coming\",\"eta\":${XT0 + 3 * MINUTE}}\n"
+    // Neither the driver, the plate nor the PIN leaves the phone.
+    for private in ["Ravi", "KA01", "4821"] { assert !one.contains(private) }
+    assert (d.posted(trip("Your driver has arrived", XT0 + 3 * MINUTE), XID2).to_str() ?? "").contains("\"arrived\"")
+    let going = d.posted(trip("Heading to your destination\nDrop-off in 22 min", XT0 + 5 * MINUTE), XID2).to_str() ?? ""
+    assert going.contains("\"trip\"") && going.contains("${XT0 + 27 * MINUTE}")
+    assert d.snapshot(XID2, false).len() == 1 && d.snapshot(XID2, true).len() == 2
+    assert (d.posted(trip("Trip completed. Rate your driver", XT0 + 27 * MINUTE), XID2).to_str() ?? "").contains("\"delivered\"")
+    assert is_ride("com.ubercab") && is_ride("com.rapido.passenger") && !is_ride("com.application.zomato") && shop("com.olacabs.customer") == "Ola"
+}
+
+test "ride ads are not rides" {
+    let d = Deliveries {}
+    for text in ["Rides from ₹49! Book now", "Flat 50% off on your next ride", "Your cab is 5 min away from saving money", "Rate your last trip"] {
+        assert d.posted(Update { ongoing: false, ..trip(text, XT0) }, XID1).len() == 0
+    }
+}

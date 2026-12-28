@@ -1,0 +1,45 @@
+namespace app
+
+priv const NOW: i64 = 1_798_468_200_000
+priv const ANY: str = "11111111-1111-4111-8111-111111111111"
+
+priv fn code_line(code: str, at: i64) -> str { "{\"at\":$at,\"code\":\"$code\",\"from\":\"AX-HDFCBK\",\"id\":\"$ANY\",\"kind\":\"code\"}" }
+
+test "a code lives two minutes, and a newer one replaces it" {
+    let c = Codes {}
+    assert c.rows(NOW).is_empty()
+    assert c.hear(std.bytes.of_str(code_line("482913", NOW)), NOW) == .Some(1)
+    assert c.rows(NOW)[0].title == "Code from AX-HDFCBK" && c.rows(NOW)[1].title == "Type 482 913"
+    assert (c.current(NOW + 119_999) ?? Code { from: "", code: "", until: 0, number: 0 }).code == "482913" && c.current(NOW + 120_000).is_none()
+    assert c.hear(std.bytes.of_str(code_line("4821", NOW)), NOW) == .Some(2) && !c.expire(1) && c.expire(2) && c.rows(NOW).is_empty()
+    assert c.hear(std.bytes.of_str(code_line("4821", NOW - 61_000)), NOW).is_none()
+    assert spaced("90817263") == "9081 7263" && spaced("4821") == "4821"
+}
+
+priv const STATE: str = "{\"dnd\":false,\"hasTorch\":true,\"id\":\"11111111-1111-4111-8111-111111111111\",\"kind\":\"toggles\",\"policy\":true,\"ringer\":2,\"torch\":false,\"volume\":40}"
+
+test "quick settings show the phone's state and ask for the opposite" {
+    let t = Toggles {}
+    assert !t.rows()[0].enabled && t.wants(900).is_none() && t.hint() == ""
+    t.hear(std.bytes.of_str(STATE))
+    let rows = t.rows()
+    assert rows.len() == 4 && rows[1].title == "Sound: Ring" && rows[2].title == "Media Volume: 40%" && rows[2].children[2].checked
+    assert t.wants(900) == .Some(("dnd", 1i64)) && t.wants(901) == .Some(("torch", 1i64)) && t.wants(903) == .Some(("ringer", 1i64)) && t.wants(914) == .Some(("volume", 100i64))
+    assert t.wants(905).is_none() && t.wants(915).is_none()
+    t.hear(std.bytes.of_str(STATE.replace("\"dnd\":false", "\"dnd\":true")))
+    assert t.wants(900) == .Some(("dnd", 0i64)) && t.hint() == "Do Not Disturb"
+    // Without the owner's permission nothing that touches Do Not Disturb is offered.
+    t.hear(std.bytes.of_str(STATE.replace("\"policy\":true", "\"policy\":false").replace("\"hasTorch\":true", "\"hasTorch\":false")))
+    let limited = t.rows()
+    assert limited.len() == 3 && !limited[0].enabled && limited[1].children[0].enabled && limited[1].children[1].enabled && !limited[1].children[2].enabled
+    assert wire.frame(std.bytes.of_str(toggle_frame(ANY, "volume", 50, NOW)), false).is_some()
+}
+
+test "only the answer to the last request is shown" {
+    let t = Toggles { asked: ANY.clone() }
+    let no = "{\"id\":\"$ANY\",\"kind\":\"toggleResult\",\"reason\":\"denied\"}"
+    t.hear(std.bytes.of_str(no.replace("1111-4", "2222-4")))
+    assert t.said == "" && t.asked == ANY
+    t.hear(std.bytes.of_str(no))
+    assert t.said.contains("on your phone") && t.asked == ""
+}

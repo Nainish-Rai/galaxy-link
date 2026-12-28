@@ -376,7 +376,7 @@ priv fn input_seen() -> bool needs { Os } {
     false
 }
 
-priv fn session_says(key: str) -> bool needs { ns.Rt, Os } {
+fn session_says(key: str) -> bool needs { ns.Rt, Os } {
     let .Some(s) = Os.session() else { return false }
     defer Os.cf_release(s)
     match Os.get_any(s, ns.text(key)) { .Some(v) => Os.truth(v), .None => false }

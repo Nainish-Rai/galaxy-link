@@ -1,0 +1,38 @@
+/// Typing a login code into whatever has the keyboard, and the notification that offers it.
+namespace auto
+
+pub const CODE_CATEGORY: str = "local.galaxylink.code"
+pub const TYPE_ACTION: str = "typeCode"
+
+/// Types digits without Return, so a wrong field costs nothing. False without Accessibility access or
+/// while the screen is locked.
+pub fn type_code(code: str) -> bool needs { ns.Rt, Os } {
+    if !Os.may_post() || session_says("CGSSessionScreenIsLocked") || code.len() > 8 { return false }
+    let .Some(source) = Os.event_source(-1) else { return false }
+    defer Os.cf_release(source)
+    for i in 0..code.len() {
+        let unit: [u16; 1] = [code.byte(i).to_u16()]
+        for down in [true, false] {
+            let .Some(e) = digit_key(source, unit, down) else { return false }
+            Os.post(0, e)
+            Os.cf_release(e)
+        }
+    }
+    true
+}
+
+/// The character itself, whatever the keyboard layout, with no modifiers.
+fn digit_key(source: ns.Obj, unit: [u16], down: bool) -> Option<ns.Obj> needs { Os } {
+    let .Some(e) = Os.key_event(source, 0, down) else { return .None }
+    Os.set_characters(e, 1, unit)
+    Os.set_modifiers(e, 0)
+    .Some(e)
+}
+
+/// Both actions need an unlocked Mac.
+pub fn code_category() -> ns.Obj needs { ns.Rt, Os } {
+    let enter = Os.action(Os.action_cls(), ns.text(TYPE_ACTION), ns.text("Type Code"), 1)
+    let copy = Os.action(Os.action_cls(), ns.text("copyCode"), ns.text("Copy Code"), 1)
+    let both = Os.also(Os.one(Os.array_cls(), enter), copy)
+    Os.category(Os.category_cls(), ns.text(CODE_CATEGORY), both, Os.empty(Os.array_cls()), 0)
+}

@@ -102,6 +102,8 @@ pub fn Model.end_sharing(mut m: Model) {
 /// Rows the other packages contribute.
 pub struct Parts {
     pub orders: Vec<state.Row> = []
+    pub codes: Vec<state.Row> = []
+    pub toggles: Vec<state.Row> = []
     pub controls: Vec<state.Row> = []
     pub calls: state.Row = state.Row {}
     pub share: Vec<state.Row> = []
@@ -160,12 +162,14 @@ pub fn rows(m: Model, p: Parts) -> Vec<state.Row> {
     if m.bluetooth_on {
         out.push(state.info(if m.nearby { "Galaxy nearby" } else if m.radio == "Bluetooth ready" { "Looking for Galaxy nearby" } else { m.radio }))
     }
+    out.append_cloned(p.codes)
     if !p.orders.is_empty() {
-        out.push(state.header("Deliveries"))
+        out.push(state.header("On the Way"))
         out.append_cloned(p.orders)
         out.push(state.separator())
     }
     if m.connected { out.append_cloned(p.controls) }
+    if m.connected && !p.toggles.is_empty() { out.push(group("Phone Quick Settings", "slider.horizontal.3", p.toggles.clone())) }
     out.push(p.calls.clone())
     out.push(state.separator())
     if m.connected && m.legacy {

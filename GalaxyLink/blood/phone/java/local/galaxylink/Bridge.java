@@ -18,7 +18,7 @@ final class Bridge {
     static String pairingAddress = "";
     static volatile boolean continuity, v2, presence;
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("options", 0); }
-    static boolean enabled(Context c, String key) { return prefs(c).getBoolean(key, true); }
+    static boolean enabled(Context c, String key) { return prefs(c).getBoolean(key, !"codes".equals(key)); }
     static String fresh() { return UUID.randomUUID().toString(); }
     static boolean unlocked(Context c) {
         return !c.getSystemService(KeyguardManager.class).isDeviceLocked() &&
@@ -87,7 +87,7 @@ final class Bridge {
     private static int delay = 1000;
     static void retrySnapshot(Context c, String kind) {
         switch (kind) {
-            case "status": case "media": case "call": case "finder": case "alerts": case "deliveries": break;
+            case "status": case "media": case "call": case "finder": case "alerts": case "deliveries": case "toggles": break;
             default: return;
         }
         if (session == null || session != Link.sessionKey()) return;
@@ -106,6 +106,7 @@ final class Bridge {
                     case "call": PhoneCalls.publish(app); break;
                     case "finder": PhoneFinder.publish(app); break;
                     case "deliveries": PhoneDeliveries.publish(app); break;
+                    case "toggles": PhoneToggles.publish(app); break;
                     case "alerts": AlertActions.stateChanged(app); break;
                 }
             }
@@ -141,6 +142,7 @@ final class Bridge {
         }
         AlertActions.stateChanged(c);
         PhoneDeliveries.publish(c);
+        PhoneToggles.stateChanged(c);
         PhonePhotos.stateChanged(c);
         PhoneWebcam.stateChanged(c);
         PhoneHotspot.stateChanged(c);
@@ -191,6 +193,7 @@ final class Bridge {
             case "webcam": if (two) PhoneWebcam.receive(c, line); break;
             case "hotspot": if (two) PhoneHotspot.receive(c, line); break;
             case "presence": if (two) PhoneLock.answer(line); break;
+            case "toggle": if (two) PhoneToggles.receive(c, line); break;
             case "lockResult": if (two) PhoneLock.finished(line); break;
             case "dismiss": if (two) AlertActions.dismiss(c, line); break;
             case "reply": if (continuity) AlertActions.reply(c, line); break;

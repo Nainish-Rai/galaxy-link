@@ -10,6 +10,8 @@ pub struct App {
     priv hotspot: Hotspot = Hotspot {}
     priv share: Share = Share {}
     priv deliveries: Deliveries = Deliveries {}
+    priv codes: Codes = Codes {}
+    priv toggles: Toggles = Toggles {}
     priv routes: wire.Routes = wire.Routes.new()
 }
 
@@ -204,17 +206,34 @@ pub fn run(mut s: App, op: i32, mut a: Args, mut r: Reply) fails { std.Malformed
         }
         60 => {
             let u = Update {
-                key: a.text()?, shop: shop(a.text()?), ongoing: a.flag()?, text: a.text()?, countdown: a.int()?, now: a.int()?, offset: a.int()?,
+                key: a.text()?, shop: shop(a.text()?), ride: a.flag()?, ongoing: a.flag()?, text: a.text()?, countdown: a.int()?, now: a.int()?, offset: a.int()?,
             }
             r.bytes(s.deliveries.posted(u, a.text()?).view_of())
         }
         61 => r.bytes(s.deliveries.removed(a.text()?).view_of())
         62 => {
-            let all = s.deliveries.snapshot(a.text()?)
+            let fresh = a.text()?
+            let all = s.deliveries.snapshot(fresh, a.flag()?)
             r.int(all.len().to_i64())
             for f in all { r.bytes(f.view_of()) }
         }
         63 => s.deliveries.clear()
+        64 => {
+            let from = a.text()?
+            let text = a.text()?
+            let now = a.int()?
+            r.bytes(s.codes.heard(from, text, now, a.text()?).view_of())
+        }
+        65 => {
+            let line = a.text()?
+            let on = a.flag()?
+            let now = a.int()?
+            match s.toggles.receive(std.bytes.of_str(line), on, now, a.int()?.to_u64()) {
+                .Ignore => r.int(0)
+                .Refuse { id, reason } => { r.int(1); r.text(id); r.text(reason) }
+                .Set { id, what, value } => { r.int(2); r.text(id); r.text(what); r.int(value) }
+            }
+        }
         _ => if op >= 200 { run_share(mut s.share, op, mut a, mut r)? }
     }
 }
@@ -232,7 +251,7 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
                 .Ping => r.int(2)
                 .Route { active } => { r.int(3); r.flag(active) }
                 .Control => r.int(4)
-                .Probe { address, continuity, v2, image, presence, deliveries } => {
+                .Probe { address, continuity, v2, image, presence, deliveries, extras } => {
                     r.int(5)
                     r.flag(image)
                     r.int(choice(continuity))
@@ -241,6 +260,7 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
                     r.text(address ?? "")
                     r.flag(presence)
                     r.flag(deliveries)
+                    r.flag(extras)
                 }
                 .Feature { kind } => { r.int(8); r.text(kind) }
                 .Ack { job, progress, diagnostic, offset } => { r.int(6); r.text(job); r.flag(progress); r.flag(diagnostic); r.int(offset) }
@@ -322,6 +342,17 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
             r.text(lock_answer(std.bytes.of_str(line), a.text()?))
         }
         129 => r.flag(!shop(a.text()?).is_empty())
+        134 => {
+            let id = a.text()?
+            r.bytes(toggles_frame(id, PhoneState {
+                dnd: a.flag()?, policy: a.flag()?, ringer: a.int()?, volume: a.int()?, torch: a.flag()?, has_torch: a.flag()?,
+            }).view_of())
+        }
+        135 => {
+            let id = a.text()?
+            r.bytes(toggle_result(id, a.text()?).view_of())
+        }
+        136 => r.flag(is_ride(a.text()?))
         130 => {
             let which: Retry = match a.int()? { 1 => .Wifi, 2 => .Bluetooth, _ => .Mobile }
             r.int(backoff(which, a.int()?))

@@ -425,7 +425,7 @@ pub fn on_choose(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) {
 pub fn on_entered(this: ns.Obj, cmd: ns.Sel, event: ns.Obj) {
     provide { Draw } {
         lime.hover(this, true)
-        if action_of(this) == .Some(PanelAction.Handoff) { Entry.event(9, std.bytes.of_str(PanelAction.Handoff.name())) }
+        if action_of(this) is .Some(a) { if a == .Handoff || a == .Toggles { Entry.event(9, std.bytes.of_str(a.name())) } }
     }
 }
 

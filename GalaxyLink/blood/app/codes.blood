@@ -1,0 +1,48 @@
+/// The newest login code from the phone. It lives in memory for two minutes and is never logged,
+/// saved or synced back.
+namespace app
+
+pub const COPY_CODE: u64 = 960
+pub const TYPE_CODE: u64 = 961
+priv const CODE_LIFE: i64 = 120_000
+
+struct Code { from: str, code: str, until: i64, number: u64 }
+struct Codes { latest: Option<Code> = .None, count: u64 = 0 }
+
+/// Takes a frame `wire` accepted, answering the code's number for its timer.
+fn Codes.hear(mut c: Codes, line: [u8], now: i64) -> Option<u64> {
+    let j = std.json.Cursor.new(line)
+    let at = j_int(j, "at") ?? 0
+    // One that waited for a connection has no use any more.
+    if at < now - 60_000 || at > now + 30_000 { return .None }
+    let .Some(code) = j_str(j, "code") else { return .None }
+    c.count += 1
+    c.latest = .Some(Code { from: j_str(j, "from") ?? "Phone", code, until: now + CODE_LIFE, number: c.count })
+    .Some(c.count)
+}
+
+/// Forgets code `number`. False if a newer one came.
+fn Codes.expire(mut c: Codes, number: u64) -> bool {
+    let mine = match c.latest { .Some(x) => x.number == number, .None => false }
+    if mine { c.latest = .None }
+    mine
+}
+
+fn Codes.current(c: Codes, now: i64) -> Option<Code> {
+    match c.latest { .Some(x) => if now < x.until { .Some(x.clone()) } else { .None }, .None => .None }
+}
+
+/// "482 913": easier to read across a room. Copying and typing use the plain code.
+fn spaced(code: str) -> str {
+    if code.len() == 6 { "${code[0..3]} ${code[3..6]}" } else if code.len() == 8 { "${code[0..4]} ${code[4..8]}" } else { code.clone() }
+}
+
+fn Codes.rows(c: Codes, now: i64) -> Vec<state.Row> {
+    let .Some(x) = c.current(now) else { return [] }
+    [
+        state.header("Code from ${x.from}"),
+        state.Row { title: "Type ${spaced(x.code)}", subtitle: "Into the field you clicked last", symbol: "keyboard", action: TYPE_CODE, enabled: true },
+        state.Row { title: "Copy Code", symbol: "doc.on.doc", action: COPY_CODE, enabled: true },
+        state.separator(),
+    ]
+}

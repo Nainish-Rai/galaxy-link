@@ -100,7 +100,7 @@ priv fn Kind.of(name: [u8]) -> Option<Kind> {
         "controlResult" => .Phone
         "dropStart" | "dropChunk" | "dropEnd" | "dropAck" | "dropCancel" | "handoff" | "handoffResult" | "reply"
         | "replyResult" | "replyRefresh" | "photoRequest" | "photoThumb" | "photoResult" | "webcam" | "webcamState"
-        | "webcamFrame" | "hotspot" | "hotspotResult" | "presence" | "lockMac" | "lockResult" | "delivery" | "deliveryEnd" | "deliveryReset" | "dismiss" | "dismissResult" | "dismissRefresh" => .Exact
+        | "webcamFrame" | "hotspot" | "hotspotResult" | "presence" | "lockMac" | "lockResult" | "delivery" | "deliveryEnd" | "deliveryReset" | "ride" | "code" | "toggles" | "toggle" | "toggleResult" | "dismiss" | "dismissResult" | "dismissRefresh" => .Exact
         _ => return .None
     }
     .Some(Kind { name: text, sender })

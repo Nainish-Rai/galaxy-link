@@ -14,6 +14,7 @@ class Link {
     static boolean supportsV2(){return connected();}
     static boolean supportsPresence(){return false;}
     static boolean supportsDeliveries(){return false;}
+    static boolean supportsExtras(){return false;}
     static boolean send(byte[] frame,String kind){
         assert connected() && frame.length>0;
         if(blocked){Bridge.retrySnapshot(Context.APP,kind);return false;}
@@ -28,3 +29,5 @@ class AlertActions extends Feature {
     static boolean dismissals(Context c){return true;}
 }
 class PhoneDeliveries { static void publish(Context c) {} static void start(Alerts a) {} static void stop() {} static void posted(Alerts a, Object s) {} static void removed(Alerts a, Object s) {} }
+class PhoneToggles { static void publish(Context c) {} static void stateChanged(Context c) {} static void receive(Context c, byte[] line) {} }
+class PhoneCodes { static void posted(Alerts a, Object s) {} }

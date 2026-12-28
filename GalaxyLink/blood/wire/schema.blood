@@ -109,7 +109,7 @@ priv fn one_of(d: [u8], words: [str]) -> bool {
 
 priv fn as_text(d: [u8]) -> str { try { std.bytes.to_str(d)? } catch { std.Malformed { .. } => "" } }
 
-priv const PROBE_FLAGS: [str; 5] = ["continuity", "v2", "imageTest", "presence", "deliveries"]
+priv const PROBE_FLAGS: [str; 6] = ["continuity", "v2", "imageTest", "presence", "deliveries", "extras"]
 priv const STATUS_FLAGS: [str; 14] = [
     "alerts", "auto", "previews", "clipboard", "continuity", "drop", "replies", "handoff", "v2", "photos", "webcam", "hotspot", "dismiss", "presence",
 ]
@@ -231,18 +231,42 @@ priv fn valid_message(line: [u8], p: Parsed, s: Strict, kind: str, from_phone: b
             count == 3 && signal > 0 && signal <= 127
         }
         // When an order from a delivery app should arrive, in milliseconds, or 0.
-        "delivery" => {
+        "delivery" | "ride" => {
             let shop = text_at(line, p, s, "app")
             from_phone && count == 5 && shop.len() > 0 && shop.len() <= 40 && number_at(line, p, s, "eta") >= 0
-                && one_of(text_at(line, p, s, "state"), ["active", "placed", "preparing", "coming", "delivered"])
+                && (if kind == "ride" { one_of(text_at(line, p, s, "state"), ["active", "coming", "arrived", "trip", "delivered"]) }
+                    else { one_of(text_at(line, p, s, "state"), ["active", "placed", "preparing", "coming", "delivered"]) })
         }
         "deliveryEnd" | "deliveryReset" => from_phone && count == 2
+        // A login code from a message, for this Mac's owner to type or copy.
+        "code" => {
+            let from = text_at(line, p, s, "from")
+            from_phone && count == 5 && recent && from.len() > 0 && from.len() <= 40 && is_code(text_at(line, p, s, "code"))
+        }
+        "toggles" => {
+            let ringer = number_at(line, p, s, "ringer")
+            let volume = number_at(line, p, s, "volume")
+            for flag in ["dnd", "policy", "torch", "hasTorch"] { if !has(line, p, s, flag, .Flag) { return false } }
+            from_phone && count == 8 && ringer >= 0 && ringer <= 2 && volume >= 0 && volume <= 100
+        }
+        "toggle" => {
+            let value = number_at(line, p, s, "value")
+            !from_phone && count == 5 && recent && value >= 0 && value <= 100 && one_of(text_at(line, p, s, "what"), ["dnd", "ringer", "volume", "torch"])
+        }
+        "toggleResult" => from_phone && count == 3 && one_of(reason, ["done", "denied", "expired", "failed"])
         "lockMac" => from_phone && count == 3 && recent
         "lockResult" => !from_phone && count == 3 && one_of(reason, ["locked", "permission", "expired", "failed"])
         "dismiss" => !from_phone && count == 4 && recent && is_canonical_uuid(token)
         "dismissResult" => from_phone && count == 3 && has(line, p, s, "ok", .Flag)
         _ => false
     }
+}
+
+/// 4 to 8 digits.
+priv fn is_code(d: [u8]) -> bool {
+    if d.len() < 4 || d.len() > 8 { return false }
+    for b in d { if b < '0' || b > '9' { return false } }
+    true
 }
 
 /// Android counts frames with a signed Int.

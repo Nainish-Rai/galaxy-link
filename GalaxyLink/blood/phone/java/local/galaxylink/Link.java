@@ -166,6 +166,11 @@ final class Link implements Runnable {
         Channel route = channel();
         return route != null && route.continuity && route.v2 && route.deliveries;
     }
+    /** The Mac understands login codes, rides and quick settings. */
+    static boolean supportsExtras() {
+        Channel route = channel();
+        return route != null && route.continuity && route.v2 && route.extras;
+    }
     /** Reads the live Bluetooth signal in dBm, if there is one, on the radio's own thread. */
     static void readSignal(java.util.function.IntConsumer result) {
         Link link = active;
@@ -488,7 +493,7 @@ final class Link implements Runnable {
         final long id = last.incrementAndGet();
         final Medium medium;
         final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(32);
-        boolean continuity, v2, presence, deliveries;
+        boolean continuity, v2, presence, deliveries, extras;
         String pairingAddress = "";
         Channel(Medium medium) { this.medium = medium; }
 
@@ -586,12 +591,13 @@ final class Link implements Runnable {
                             long continuity = message.number(), v2 = message.number();
                             boolean named = message.flag();
                             String text = message.text(), address = named ? text : null;
-                            boolean presence = message.flag(), deliveries = message.flag();
+                            boolean presence = message.flag(), deliveries = message.flag(), extras = message.flag();
                             MAIN.post(() -> {
                                 if (active != this) return;
                                 channel.probe(continuity, v2, address);
                                 channel.presence = presence;
                                 channel.deliveries = deliveries;
+                                channel.extras = extras;
                                 if (selected == channel) Bridge.probed(app, image);
                             });
                             break;

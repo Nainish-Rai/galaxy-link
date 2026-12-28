@@ -157,6 +157,17 @@ test "malformed companion messages" {
 /// Valid from one side and refused from the other.
 priv fn only_from(line: str, phone: bool) -> bool { normal(line, phone) != "" && normal(line, !phone) == "" }
 
+test "codes, rides and toggles" {
+    assert only_from("{\"kind\":\"code\",\"id\":\"$ID\",\"at\":7,\"from\":\"Bank\",\"code\":\"482913\"}", true)
+    assert only_from("{\"kind\":\"ride\",\"id\":\"$ID\",\"app\":\"Uber\",\"state\":\"arrived\",\"eta\":0}", true)
+    assert only_from("{\"kind\":\"toggle\",\"id\":\"$ID\",\"at\":7,\"what\":\"volume\",\"value\":40}", false)
+    assert only_from("{\"kind\":\"toggles\",\"id\":\"$ID\",\"dnd\":false,\"policy\":true,\"torch\":false,\"hasTorch\":true,\"ringer\":2,\"volume\":40}", true)
+    assert only_from("{\"kind\":\"toggleResult\",\"id\":\"$ID\",\"reason\":\"done\"}", true)
+    for body in ["\"kind\":\"code\",\"at\":7,\"from\":\"Bank\",\"code\":\"12\"", "\"kind\":\"code\",\"at\":7,\"from\":\"Bank\",\"code\":\"rm -rf\"", "\"kind\":\"code\",\"at\":7,\"from\":\"\",\"code\":\"4821\"",
+        "\"kind\":\"delivery\",\"app\":\"Uber\",\"state\":\"trip\",\"eta\":0", "\"kind\":\"ride\",\"app\":\"Uber\",\"state\":\"placed\",\"eta\":0",
+        "\"kind\":\"toggle\",\"at\":7,\"what\":\"reboot\",\"value\":1", "\"kind\":\"toggle\",\"at\":7,\"what\":\"volume\",\"value\":101", "\"kind\":\"toggles\",\"dnd\":false"] { never("{\"id\":\"$ID\",$body}") }
+}
+
 test "deliveries" {
     assert only_from("{\"kind\":\"delivery\",\"id\":\"$ID\",\"app\":\"Zomato\",\"state\":\"coming\",\"eta\":0}", true)
     for kind in ["deliveryEnd", "deliveryReset"] { assert only_from("{\"kind\":\"$kind\",\"id\":\"$ID\"}", true) }

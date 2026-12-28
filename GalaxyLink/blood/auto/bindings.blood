@@ -86,6 +86,7 @@ pub extern service Os {
     @objc("boolValue") priv fn truth(n: ns.Obj) -> bool
     priv fn event_source(state: i32) -> Option<ns.Obj> = "CGEventSourceCreate"
     priv fn key_event(source: ns.Obj, key: u16, down: bool) -> Option<ns.Obj> = "CGEventCreateKeyboardEvent"
+    priv fn set_characters(e: ns.Obj, count: u64, @ptr units: [u16]) = "CGEventKeyboardSetUnicodeString"
     priv fn set_modifiers(e: ns.Obj, flags: u64) = "CGEventSetFlags"
     priv fn post(tap: u32, e: ns.Obj) = "CGEventPost"
     priv fn cf_release(o: ns.Obj) = "CFRelease"
@@ -137,6 +138,7 @@ pub extern service Os {
     @objc_class("NSArray") priv fn array_cls() -> ns.Cls
     @objc("array") priv fn empty(c: ns.Cls) -> ns.Obj
     @objc("arrayWithObject:") priv fn one(c: ns.Cls, o: ns.Obj) -> ns.Obj
+    @objc("arrayByAddingObject:") priv fn also(a: ns.Obj, o: ns.Obj) -> ns.Obj
     @objc("notification") priv fn notification(r: ns.Obj) -> ns.Obj
     @objc("request") priv fn request(n: ns.Obj) -> ns.Obj
     @objc("identifier") priv fn identifier(r: ns.Obj) -> ns.Obj

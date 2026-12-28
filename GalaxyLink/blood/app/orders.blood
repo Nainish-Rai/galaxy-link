@@ -1,8 +1,13 @@
-/// Orders on their way, as the phone reports them. Times are wall-clock milliseconds. They count
+/// Orders and rides on their way, as the phone reports them. Times are wall-clock milliseconds. They count
 /// down here, so they stay right while the phone is quiet or out of reach.
 namespace app
 
-struct Order { id: str, shop: str, stage: str, eta: i64, heard: i64, told: bool = false }
+struct Order {
+    id: str, shop: str, stage: str, eta: i64, heard: i64
+    ride: bool = false
+    /// Already announced as close, and as here.
+    told: bool = false, met: bool = false
+}
 struct Orders {
     list: Vec<Order> = []
     /// Orders announced before the phone started over, so they are not announced twice.
@@ -17,10 +22,11 @@ priv const SILENT: i64 = 90 * MINUTE
 priv const MOST_ORDERS: u64 = 8
 /// Say so once when an order is this close.
 priv const NEAR: i64 = 5
+priv const RIDE_NEAR: i64 = 2
 
 /// Whole minutes left, rounded up, and 0 once the time has come. None without a time.
 fn Order.minutes(o: Order, now: i64) -> Option<i64> {
-    if o.eta == 0 || o.stage == "delivered" { return .None }
+    if o.eta == 0 || o.stage == "delivered" || o.stage == "arrived" { return .None }
     .Some(std.num.max((o.eta - now + MINUTE - 1) / MINUTE, 0))
 }
 
@@ -33,7 +39,7 @@ fn duration(minutes: i64) -> str {
 fn Order.brief(o: Order, now: i64) -> str {
     match o.minutes(now) {
         .Some(m) => duration(m)
-        .None => match o.stage { "delivered" => "Delivered", "coming" => "On the way", "preparing" => "Preparing", "placed" => "Confirmed", _ => "Active" }
+        .None => match o.stage { "delivered" => if o.ride { "Finished" } else { "Delivered" }, "arrived" => "Here", "trip" => "On your way", "coming" => "On the way", "preparing" => "Preparing", "placed" => "Confirmed", _ => "Active" }
     }
 }
 
@@ -59,16 +65,18 @@ fn Orders.hear(mut o: Orders, line: [u8], now: i64) -> bool {
             o.list.retain { x => x.id != id }
             o.list.len() != before
         }
-        "delivery" => {
-            let next = Order { id: id.clone(), shop: j_str(j, "app") ?? "", stage: j_str(j, "state") ?? "", eta: j_int(j, "eta") ?? 0, heard: now }
+        "delivery" | "ride" => {
+            let ride = (j_str(j, "kind") ?? "") == "ride"
+            let next = Order { id: id.clone(), shop: j_str(j, "app") ?? "", stage: j_str(j, "state") ?? "", eta: j_int(j, "eta") ?? 0, heard: now, ride }
             for i in 0..o.list.len() {
                 if o.list[i].id != id { continue }
                 next.told = o.list[i].told
+                next.met = o.list[i].met
                 o.list[i] = next
                 return true
             }
             if o.list.len() >= MOST_ORDERS { return false }
-            for t in o.told { if t == id { next.told = true } }
+            for t in o.told { if t == id { next.told = true; next.met = next.stage == "arrived" } }
             o.list.push(next)
             true
         }
@@ -83,15 +91,21 @@ fn Orders.prune(mut o: Orders, now: i64) -> bool {
     o.list.len() != before
 }
 
-/// The shops that just came within `NEAR` minutes, each once.
-fn Orders.arriving(mut o: Orders, now: i64) -> Vec<(str, str, i64)> {
-    let out: Vec<(str, str, i64)> = []
+/// What just came close or arrived, each once: its ID and what to say.
+fn Orders.arriving(mut o: Orders, now: i64) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
     for i in 0..o.list.len() {
         let x = o.list[i].clone()
+        if x.stage == "arrived" && !x.met {
+            o.list[i].told = true
+            o.list[i].met = true
+            out.push((x.id, "Your ${x.shop} is here", "Your driver is at the pickup point."))
+            continue
+        }
         let .Some(m) = x.minutes(now) else { continue }
-        if x.told || x.stage != "coming" || m > NEAR || m == 0 { continue }
+        if x.told || x.stage != "coming" || m > (if x.ride { RIDE_NEAR } else { NEAR }) || m == 0 { continue }
         o.list[i].told = true
-        out.push((x.id, x.shop, m))
+        out.push((x.id, if x.ride { "Your ${x.shop} is almost here" } else { "${x.shop} is almost here" }, "Arriving in about ${duration(m)}."))
     }
     out
 }
@@ -103,13 +117,14 @@ fn Orders.sorted(o: Orders) -> Vec<Order> {
     out
 }
 priv fn Order.rank(o: Order) -> i64 {
-    if o.stage == "delivered" { std.i64.MAX } else if o.eta == 0 { std.i64.MAX - 1 } else { o.eta }
+    if o.stage == "delivered" { std.i64.MAX } else if o.stage == "arrived" { 0 } else if o.eta == 0 { std.i64.MAX - 1 } else { o.eta }
 }
 
 /// What stands beside the menu bar icon, or empty.
 fn Orders.title(o: Orders, now: i64) -> str {
     let all = o.sorted()
     if all.is_empty() || all[0].stage == "delivered" { return "" }
+    if all[0].stage == "arrived" { return "here" }
     match all[0].minutes(now) { .Some(m) => duration(m), .None => "" }
 }
 
@@ -117,7 +132,7 @@ fn Orders.title(o: Orders, now: i64) -> str {
 fn Orders.line(o: Orders, now: i64) -> (str, str) {
     let all = o.sorted()
     if all.is_empty() { return ("", "") }
-    (if all.len() == 1 { "${all[0].shop} order" } else { "${all[0].shop} + ${all.len() - 1} more" }, all[0].brief(now))
+    (if all.len() == 1 { "${all[0].shop} ${if all[0].ride { "ride" } else { "order" }}" } else { "${all[0].shop} + ${all.len() - 1} more" }, all[0].brief(now))
 }
 
 fn Orders.rows(o: Orders, now: i64) -> Vec<state.Row> {
@@ -125,8 +140,8 @@ fn Orders.rows(o: Orders, now: i64) -> Vec<state.Row> {
     for x in o.sorted() {
         let stage = Order { eta: 0, ..x.clone() }.brief(now)
         out.push(state.Row {
-            title: "${x.shop}  ·  ${x.brief(now)}", symbol: "bag"
-            subtitle: if x.minutes(now) == .Some(0) { "Should be here any moment" } else if x.minutes(now) is .Some(_) { stage } else { "" }
+            title: "${x.shop}  ·  ${x.brief(now)}", symbol: if x.ride { "car" } else { "bag" }
+            subtitle: if x.minutes(now) == .Some(0) { if x.stage == "trip" { "Should be there any moment" } else { "Should be here any moment" } } else if x.minutes(now) is .Some(_) { stage } else { "" }
         })
     }
     out

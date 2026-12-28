@@ -39,13 +39,15 @@ struct App {
     /// The ring control the panel shows, and the command whose feedback it shows.
     ring: Option<state.Choice> = .None
     asked: Option<panel.PanelAction> = .None
-    /// The Handoff menu open beside its row, and how many checks found the pointer elsewhere.
+    /// The menu open beside its row, and how many checks found the pointer elsewhere.
     beside: Option<ns.Obj> = .None
     strayed: u64 = 0
     orders: Orders = Orders {}
     /// Whether the orders' clock runs, and what stands beside the icon.
     counting: bool = false
     beside_icon: str = ""
+    codes: Codes = Codes {}
+    toggles: Toggles = Toggles {}
     /// The newest received file's notice ID and path.
     last_drop: Option<(str, str)> = .None
     poll: Option<ns.Obj> = .None
@@ -212,7 +214,7 @@ priv fn carry_out(move e: Effect) needs { Mac } {
         .Send { line, then } => if link_send(line) { event() { mut core => core.accepted(then) } }
         .SendAddress => {
             let address = if system() { calls.pairing_address() } else { "" }
-            let _ = link_send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true,\"pairingAddress\":${quoted(address)}}\n")
+            let _ = link_send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true,\"extras\":true,\"pairingAddress\":${quoted(address)}}\n")
         }
         .After { ms, timer, token } => ns.main_after(ms, timer_code(timer) + token * 8, Kit.cb_timer())
         .Publish => publish()

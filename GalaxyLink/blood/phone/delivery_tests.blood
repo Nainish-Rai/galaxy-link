@@ -55,7 +55,7 @@ test "one order from the kitchen to the door" {
     assert frame_text(d.posted(alert("Your order is arriving in 5 mins", EVENING + 20 * MINUTE), TWO_ID)).contains(ONE)
     assert d.removed("push").len() == 0
     assert frame_text(d.posted(alert("Your order has been delivered", EVENING + 26 * MINUTE), TWO_ID)).contains("\"delivered\"")
-    assert d.removed("live").len() == 0 && d.snapshot(TWO_ID).len() == 1
+    assert d.removed("live").len() == 0 && d.snapshot(TWO_ID, true).len() == 1
 }
 
 test "ads and chatter never become orders" {
@@ -65,7 +65,7 @@ test "ads and chatter never become orders" {
         "Rate your last order", "Your order has been delivered", "Your order was cancelled", "",
     ] { assert d.posted(alert(text, EVENING), ONE).len() == 0 }
     assert d.posted(card("Finding stores near you", EVENING), ONE).len() == 0
-    assert d.snapshot(TWO_ID).len() == 1
+    assert d.snapshot(TWO_ID, true).len() == 1
 }
 
 test "countdowns, several orders, ends and forgetting" {
@@ -75,16 +75,16 @@ test "countdowns, several orders, ends and forgetting" {
     assert frame_text(d.posted(Update { key: "other", ..card("Arriving in 9 mins", EVENING) }, TWO_ID)).contains(TWO_ID)
     // With two live orders a plain alert cannot say which it means.
     assert d.posted(alert("Your order is arriving in 3 mins", EVENING), "33333333-3333-4333-8333-333333333333").len() != 0
-    assert d.snapshot(ONE).len() == 4
+    assert d.snapshot(ONE, true).len() == 4
     assert frame_text(d.removed("live")) == "{\"kind\":\"deliveryEnd\",\"id\":\"$ONE\"}\n"
     assert frame_text(d.posted(Update { key: "other", ..card("Order cancelled", EVENING) }, ONE)).contains("deliveryEnd")
-    assert d.posted(card("hello", EVENING + 4 * 3_600_000), ONE).len() == 0 && d.snapshot(ONE).len() == 1
+    assert d.posted(card("hello", EVENING + 4 * 3_600_000), ONE).len() == 0 && d.snapshot(ONE, true).len() == 1
     d.clear()
 }
 
 test "every delivery frame passes the shared rules" {
     let d = Deliveries {}
     let _ = d.posted(card("Arriving in 9 mins", EVENING), ONE)
-    for f in d.snapshot(TWO_ID) { assert wire.frame(f.view_of()[0..f.len() - 1], true).is_some() }
+    for f in d.snapshot(TWO_ID, true) { assert wire.frame(f.view_of()[0..f.len() - 1], true).is_some() }
     assert wire.frame(std.bytes.of_str("{\"kind\":\"deliveryEnd\",\"id\":\"$ONE\"}"), true).is_some()
 }

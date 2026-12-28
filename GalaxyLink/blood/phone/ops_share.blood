@@ -22,6 +22,7 @@ priv fn read_home(mut a: Args) -> HomeFacts fails { std.Malformed } {
         bond: match a.int()? { 1 => .None, 2 => .Bonding, 3 => .Bonded, _ => .Hidden },
         sync: a.flag()?, drop: a.flag()?, handoff: a.flag()?, clip: a.flag()?, alerts: a.flag()?, preview: a.flag()?,
         calls: a.flag()?, bluetooth: a.flag()?, find: a.flag()?, webcams: a.flag()?, hotspots: a.flag()?, lockable: a.flag()?, can_open: a.flag()?, open_pages: a.flag()?,
+        codes: a.flag()?, sees_codes: a.flag()?, toggles: a.flag()?, policy: a.flag()?,
     }
 }
 

@@ -225,6 +225,9 @@ priv extern service Kit {
     @c_symbol("gl_app_hover") fn cb_hover() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_hover_menu") fn cb_hover_menu() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_hover_watch") fn cb_hover_watch() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_code_over") fn cb_code_over() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_code_type") fn cb_code_type() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_code_wipe") fn cb_code_wipe() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_orders_tick") fn cb_orders_tick() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_ask") fn cb_ask() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_terminate") fn cb_terminate() -> std.ffi.CFn<fn(u64) -> ()>

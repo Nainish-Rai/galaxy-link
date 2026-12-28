@@ -47,3 +47,4 @@ class PhoneDeliveries {
     static void start(Alerts a) {} static void stop() {}
     static void posted(Alerts a, StatusBarNotification s) {} static void removed(Alerts a, StatusBarNotification s) {}
 }
+class PhoneCodes { static void posted(Alerts a, StatusBarNotification s) {} }

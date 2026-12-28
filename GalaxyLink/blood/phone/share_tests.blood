@@ -347,11 +347,11 @@ priv fn slot(h: Home, key: str) -> Slot {
     Slot { key: "missing" }
 }
 
-test "settings keep nineteen switches in one order" {
+test "settings keep twenty-one switches in one order" {
     let rows = settings(34)
     let switches: u64 = 0
     for r in rows { if r.kind == .Option { switches += 1 } }
-    assert switches == 19 && rows[0].text == "Connection" && rows[1].key == "sync"
+    assert switches == 21 && rows[0].text == "Connection" && rows[1].key == "sync"
     let old = settings(30)
     for r in old { assert r.key != "bluetooth" && r.key != "mobile" && r.key != "BLUETOOTH" }
 }

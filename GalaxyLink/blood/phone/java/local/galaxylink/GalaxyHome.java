@@ -18,7 +18,7 @@ import static local.galaxylink.HomeGlyph.Kind.*;
 final class GalaxyHome extends LinearLayout {
     enum Action {
         RETRY, FILE, DOCUMENT, PHOTO, CLIPBOARD, CANCEL, RECEIVED, STOP, CAMERA, WEBCAM,
-        HOTSPOT, LOCK, OVERLAY, BLUETOOTH, REQUEST_NOTICES, LISTENER, COPY_DETECTION, TEST, PAIR
+        HOTSPOT, LOCK, OVERLAY, POLICY, BLUETOOTH, REQUEST_NOTICES, LISTENER, COPY_DETECTION, TEST, PAIR
     }
 
     interface Actions {
@@ -34,7 +34,7 @@ final class GalaxyHome extends LinearLayout {
         /** 0 hidden, 1 not paired, 2 pairing, 3 paired. */
         int bond;
         int received, delivered;
-        boolean nearby, continuity, ringing, busy, document, photo, webcam, hotspot, lockable, canOpen=true;
+        boolean nearby, continuity, ringing, busy, document, photo, webcam, hotspot, lockable, canOpen=true, seesCodes, policy=true;
         boolean listening, detecting, missingBluetooth, missingNotices;
     }
 
@@ -391,7 +391,8 @@ final class GalaxyHome extends LinearLayout {
                 s.nearby,s.continuity,s.ringing,s.busy,s.receivedID!=null,s.document,s.photo,s.webcam,s.hotspot,
                 s.listening,s.detecting,!s.missingBluetooth,!s.missingNotices,s.bond,
                 on("sync"),on("drop"),on("handoff"),on("clip"),on("alerts"),on("preview"),on("calls"),on("bluetooth"),
-                on("find"),on("webcam"),on("hotspot"),s.lockable,s.canOpen,on("openPages"));
+                on("find"),on("webcam"),on("hotspot"),s.lockable,s.canOpen,on("openPages"),
+                on("codes"),s.seesCodes,on("toggles"),s.policy);
         if (r.raw.length==0 || Arrays.equals(r.raw,drawn)) return;
         drawn=r.raw;
         press=(int)r.number();
