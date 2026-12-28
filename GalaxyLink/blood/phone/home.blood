@@ -35,6 +35,9 @@ pub fn settings(sdk: i64) -> Vec<Row> {
         row_note("Choose Drop to Mac in the share menu. Incoming files go to Downloads/Galaxy Link."),
         row_option("handoff", "Handoff"),
         row_note("Choose Continue on Mac in your browser. Documents use Universal Drop."),
+        row_option("openPages", "Open pages automatically"),
+        row_note("Webpages you send from your Mac open in your default browser while this phone is unlocked."),
+        row_action("OVERLAY", "Allow opening in the background"),
         row_option("photos", "Camera and recent photos"),
         row_note("Approve each photo request on this phone. Files use Universal Drop."),
         row_option("webcam", "Galaxy Webcam"),
@@ -93,6 +96,9 @@ pub struct HomeFacts {
     pub page: bool = false
     /// The Mac accepts a lock request.
     pub lockable: bool = false
+    /// Android lets the app open a browser from the background.
+    pub can_open: bool = true
+    pub open_pages: bool = true
     pub listening: bool = false
     pub detecting: bool = false
     pub nearby_allowed: bool = true
@@ -165,6 +171,8 @@ pub fn home(f: HomeFacts) -> Home {
         words("alertState", if !f.alerts { "Off" } else if f.listening { "On" } else { "Set up" }),
         shown("hint", f.sync && !f.listening),
         usable("replies", f.listening && f.alerts && f.preview),
+        usable("openPages", f.handoff),
+        shown("OVERLAY", f.handoff && f.open_pages && !f.can_open),
         usable("callActions", f.calls),
         shown("REQUEST_NOTICES", notices),
         words("radio", f.radio),

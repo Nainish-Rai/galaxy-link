@@ -14,7 +14,10 @@ public final class HandoffPage extends HandoffDialog {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         id = getIntent().getStringExtra("id");
-        showPage(Handoff.page(this,id), "Continue from Mac", "Open webpage", "Dismiss",
+        HandoffLink page = Handoff.page(this,id);
+        // The tap on the notification is the answer when pages open automatically.
+        if (page != null && Handoff.automatic(this) && Bridge.unlocked(this)) { confirm(page); return; }
+        showPage(page, "Continue from Mac", "Open webpage", "Dismiss",
                 "This webpage expired. Send it again from your Mac.");
     }
 

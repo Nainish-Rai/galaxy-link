@@ -129,7 +129,7 @@ test "readings go stale, and silence never means far" {
     now = r.repeat(100.0, [80, 80, 80])
     r.judge(50.0, DEFAULT_LIMIT)
     assert !r.far
-    assert r.due(200.0, 3.0) && valid_limit(DEFAULT_LIMIT) && !valid_limit(39) && !valid_limit(101)
+    assert r.due(200.0, 3.0)
 }
 
 test "walking away while connected warns sooner, even with hands-free audio" {
@@ -146,4 +146,14 @@ test "walking away while connected warns sooner, even with hands-free audio" {
         // A phone left across the room does not arm it again.
         for _ in 0..200u64 { assert !w.step(gone, 1.0) && w.p.phase == .Waiting }
     }
+}
+
+test "a longer distance always allows a weaker signal" {
+    let last: i64 = 0
+    for m in DISTANCES {
+        assert limit_for(m, 0) > last
+        last = limit_for(m, 0)
+    }
+    assert limit_for(DEFAULT_METERS, 0) == DEFAULT_LIMIT && limit_for(7, 0) == DEFAULT_LIMIT
+    assert limit_for(2, -6) == 57 && limit_for(15, 60) == 100 && limit_for(2, -60) == 40
 }

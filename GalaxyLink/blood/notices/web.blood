@@ -1,5 +1,5 @@
 /// Continuing one webpage on the other device. The latest accepted page stays in memory for five
-/// minutes. The phone learns that it is ready for review, never that it was opened.
+/// minutes, or opens at once. The phone learns that it arrived, never that it was opened.
 namespace notices
 
 priv const PAGE_LIFE: u64 = 300_000
@@ -23,6 +23,8 @@ struct Web {
     /// The notice on screen for the waiting page.
     notified: Option<str> = .None
     notify: bool = false
+    /// Open pages from the phone without asking.
+    automatic: bool = false
 }
 
 priv fn Web.unnotify(mut w: Web) -> Vec<Effect> {
@@ -94,6 +96,7 @@ fn Web.receive(mut w: Web, f: Fields, now: u64) -> Vec<Effect> {
             let out = w.expire(now)
             let ok = w.accept(f, id, now, mut out)
             out.push(.Send { line: "{\"kind\":\"handoffResult\",\"id\":\"$id\",\"ok\":$ok}" })
+            if ok && w.automatic { if w.incoming is .Some(p) { out.push(.Open { id: id.clone(), url: p.address.url.clone() }) } }
             out
         }
         _ => []
@@ -115,13 +118,25 @@ priv fn Web.accept(mut w: Web, f: Fields, id: str, now: u64, mut out: Vec<Effect
     w.page += 1
     w.incoming = .Some(Page { id: id.clone(), address, until: now + PAGE_LIFE })
     w.received += 1
-    if w.notify {
-        w.notified = .Some("$WEB_NOTICE$id")
-        out.push(.Show { id: "$WEB_NOTICE$id" })
-    }
+    if !w.automatic { w.announce(id, mut out) }
     out.push(.Changed)
     out.push(.After { ms: PAGE_LIFE, timer: .Page, token: w.page })
     true
+}
+
+priv fn Web.announce(mut w: Web, id: str, mut out: Vec<Effect>) {
+    if !w.notify { return }
+    w.notified = .Some("$WEB_NOTICE$id")
+    out.push(.Show { id: "$WEB_NOTICE$id" })
+}
+
+/// What came of `Open`. A page that did not open waits for review like any other.
+fn Web.opened(mut w: Web, id: str, ok: bool) -> Vec<Effect> {
+    if ok { return w.clear_page(id) }
+    let out: Vec<Effect> = []
+    let mine = match w.incoming { .Some(p) => p.id == id, .None => false }
+    if mine { w.announce(id, mut out) }
+    out
 }
 
 fn Web.page_timer(mut w: Web, token: u64) -> Vec<Effect> {
@@ -166,6 +181,7 @@ pub const RESET_MAIL: u64 = 504
 pub const HANDOFF_MENU: u64 = 510
 priv const ENTER: u64 = 511
 priv const BROWSER: u64 = 512
+const AUTOMATIC: u64 = 519
 /// Review and dismiss rows add the page's number modulo `PAGES`, so an old menu cannot act on a new page.
 priv const REVIEW: u64 = 520
 priv const DISCARD: u64 = 560
@@ -202,6 +218,7 @@ fn Web.menu(w: Web, running: [bool], now: u64) -> Vec<state.Row> {
     } else {
         out.push(state.info("Waiting for Galaxy…"))
     }
+    out.push(state.toggle("Open Galaxy Pages Automatically", AUTOMATIC, w.automatic))
     if w.waiting(now) {
         out.push(state.separator())
         out.push(state.item("Review Webpage…", REVIEW + w.page % PAGES))
@@ -211,11 +228,12 @@ fn Web.menu(w: Web, running: [bool], now: u64) -> Vec<state.Row> {
 }
 
 @derive(Eq, Show)
-enum Click { None, Enter, Browser { index: u64 }, Review { id: str }, Discard { id: str } }
+enum Click { None, Enter, Automatic, Browser { index: u64 }, Review { id: str }, Discard { id: str } }
 
 /// What a row meant when it was drawn. `Review` has no ID once its page is gone.
 fn Web.resolve(w: Web, action: u64) -> Click {
     if action == ENTER { return .Enter }
+    if action == AUTOMATIC { return .Automatic }
     if action >= BROWSER && action < BROWSER + BROWSERS.len() { return .Browser { index: action - BROWSER } }
     let current: Option<str> = match w.incoming { .Some(p) => .Some(p.id.clone()), .None => .None }
     if action >= REVIEW && action < REVIEW + PAGES {

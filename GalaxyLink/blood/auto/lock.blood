@@ -53,7 +53,7 @@ fn tick() needs { Glue } {
     let trusted = Desk.trusted()
     let enabled = flag(LOCK_KEY)
     let now = Desk.uptime()
-    let limit = limit()
+    let limit = lock_limit()
     let active = Desk.recent_input()
     poll(now, limit, trusted && enabled, active)
     let warned = Desk.warned()
@@ -117,7 +117,7 @@ fn signal_heard(line: [u8]) needs { Glue } {
     let c = std.json.Cursor.new(line)
     let id = json_text(c, "id") ?? ""
     let loss = try { c.field("signal")?.as_i64()? } catch { std.json.Bad { .. } => return }
-    let limit = limit()
+    let limit = lock_limit()
     let now = Desk.uptime()
     let measured: Option<i64> = edit(.None) { mut a =>
         if id.is_empty() || id != a.range.asked { return .None }
@@ -127,12 +127,21 @@ fn signal_heard(line: [u8]) needs { Glue } {
         a.range.median()
     }
     let .Some(m) = measured else { return }
-    let next = std.num.clamp<i64>(m, 40, 100)
-    set_limit(next)
+    let away = meters()
+    set_number(OFFSET_KEY, std.num.clamp<i64>(m, 40, 100) - typical_loss(away))
+    let next = lock_limit()
     edit(()) { mut a =>
-        a.lock_said = "Limit set where your Galaxy is now"
+        a.lock_said = "Calibrated for $away m"
         a.range.judge(now, next)
     }
+    Os.app_changed()
+}
+
+priv fn choose_distance(away: i64) needs { Glue } {
+    set_number(METERS_KEY, away)
+    let next = lock_limit()
+    let now = Desk.uptime()
+    edit(()) { mut a => a.range.judge(now, next) }
     Os.app_changed()
 }
 
@@ -208,7 +217,7 @@ pub fn on_enable_lock(ctx: u64) {
             let alert = ns.Rt.new(Os.alert_cls())
             defer ns.Rt.release(alert)
             Os.set_message(alert, ns.text("Enable Proximity Lock?"))
-            Os.set_detail(alert, ns.text("After 30 seconds nearby, taking your Galaxy about 5 meters away or losing its Bluetooth signal starts a 20-second warning. Move the pointer to cancel. Distance is estimated from signal strength, so walls, pockets or switching off Bluetooth can also trigger a lock.\n\nGalaxy Link needs Accessibility access to send Control-Command-Q. It never unlocks your Mac."))
+            Os.set_detail(alert, ns.text("After 30 seconds nearby, taking your Galaxy about ${meters()} meters away or losing its Bluetooth signal starts a 20-second warning. Move the pointer to cancel. Distance is estimated from signal strength, so walls, pockets or switching off Bluetooth can also trigger a lock.\n\nGalaxy Link needs Accessibility access to send Control-Command-Q. It never unlocks your Mac."))
             let _ = Os.add_button(alert, ns.text("Enable"))
             let _ = Os.add_button(alert, ns.text("Cancel"))
             Os.activate(Os.application(Os.application_cls()), true)
@@ -225,10 +234,11 @@ fn do_proximity_rows() -> Vec<state.Row> needs { Glue } {
     ns.pooled() {
         let on = flag(LOCK_KEY)
         let trusted = Desk.trusted()
-        let limit = limit()
+        let limit = lock_limit()
+        let away = meters()
         read([]) { a =>
             let rows = lock_menu(on, trusted, a.radio, a.near, a.lock_said)
-            if on && trusted && a.radio { rows.append_move(move limit_rows(limit, a.presence && a.nearby, a.measuring.is_some(), a.range)) }
+            if on && trusted && a.radio { rows.append_move(move limit_rows(away, limit, a.presence && a.nearby, a.measuring.is_some(), a.range)) }
             rows
         }
     }
@@ -253,14 +263,15 @@ fn lock_menu(on: bool, trusted: bool, radio: bool, near: Proximity, said: str) -
     rows
 }
 
-fn limit_rows(limit: i64, ready: bool, measuring: bool, range: Range) -> Vec<state.Row> {
-    let where = if limit == DEFAULT_LIMIT { "Locks beyond about 5 m" } else { "Locks beyond the distance you set" }
+fn limit_rows(away: i64, limit: i64, ready: bool, measuring: bool, range: Range) -> Vec<state.Row> {
     let live = match range.median() { .Some(m) => "Signal −$m dBm · Limit −$limit dBm", .None => "Limit −$limit dBm" }
+    let choices: Vec<state.Row> = []
+    for i in 0..DISTANCES.len() { choices.push(state.toggle("About ${DISTANCES[i]} m", LOCK_DISTANCE + i, DISTANCES[i] == away)) }
     [
-        state.Row { title: where, subtitle: live },
+        state.Row { title: "Lock Distance: $away m", subtitle: live, enabled: true, kind: .Submenu, children: move choices },
         state.Row {
-            title: "Set Limit to Phone’s Current Distance", action: LOCK_LIMIT, enabled: ready && !measuring
-            subtitle: if measuring { "Measuring. Leave your Galaxy where it is…" } else if ready { "Put your Galaxy 5 m away first" } else { "Connect your Galaxy over Bluetooth first" }
+            title: "Calibrate for $away m", action: LOCK_LIMIT, enabled: ready && !measuring
+            subtitle: if measuring { "Measuring. Leave your Galaxy where it is…" } else if ready { "Put your Galaxy $away m away first" } else { "Connect your Galaxy over Bluetooth first" }
         },
     ]
 }

@@ -67,6 +67,11 @@ priv fn page_address(id: str) -> Option<Address> needs { ns.Rt, Un, std.sys.Cloc
     read(.None) { a => match a.web.incoming { .Some(p) => if p.id == id { .Some(p.address.clone()) } else { .None }, .None => .None } }
 }
 
+/// Opens an address `Address.parse` accepted in the default browser.
+fn open_page(url: str) -> bool needs { ns.Rt, Un } {
+    match Un.url(Un.url_cls(), ns.text(url)) { .Some(u) => Un.open(Un.workspace(Un.workspace_cls()), u), .None => false }
+}
+
 priv fn review(id: str) needs { ns.Rt, Un, std.sys.Clock } {
     let .Some(address) = page_address(id) else {
         problem("This webpage expired. Share it again from your Galaxy.")
@@ -77,8 +82,7 @@ priv fn review(id: str) needs { ns.Rt, Un, std.sys.Clock } {
         problem("This webpage is no longer available.")
         return
     }
-    let opened = match Un.url(Un.url_cls(), ns.text(address.url)) { .Some(u) => Un.open(Un.workspace(Un.workspace_cls()), u), .None => false }
-    if opened { change() { mut a => a.web.clear_page(id) } } else { problem("Couldn’t open this webpage.") }
+    if open_page(address.url) { change() { mut a => a.web.clear_page(id) } } else { problem("Couldn’t open this webpage.") }
 }
 
 priv fn enter_address() needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {

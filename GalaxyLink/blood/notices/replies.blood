@@ -19,6 +19,8 @@ enum Effect {
     /// Show or remove the notice for a waiting webpage.
     Show { id: str },
     Hide { id: str },
+    /// Open a webpage from the phone, then call `opened`.
+    Open { id: str, url: str },
 }
 
 /// What a notification response led to. `Ready` still has to be sent, then reported to `sent`.

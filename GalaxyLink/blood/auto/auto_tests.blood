@@ -252,13 +252,18 @@ test "the automations from switch to lock, on a fake desk" {
             reply_signal(16, 85)
             assert Scene.get().locks == 2
             // A new limit, measured where the phone is.
-            assert do_proximity_rows()[2].action == LOCK_LIMIT && do_proximity_rows()[1].title == "Locks beyond about 5 m"
+            assert do_proximity_rows()[2].action == LOCK_LIMIT && do_proximity_rows()[1].title == "Lock Distance: 5 m"
             do_act(LOCK_LIMIT)
             reply_signal(8, 66)
-            assert limit() == 66 && do_proximity_rows()[1].title == "Locks beyond the distance you set"
+            assert lock_limit() == 66 && do_proximity_rows()[2].title == "Calibrate for 5 m"
+            // Every distance keeps the correction.
+            do_act(LOCK_DISTANCE + 4)
+            assert lock_limit() == 73 && value("proximityMeters") == "10" && do_proximity_rows()[1].title == "Lock Distance: 10 m"
+            assert do_proximity_rows()[1].children.len() == 6 && do_proximity_rows()[1].children[4].checked && !do_proximity_rows()[1].children[2].checked
+            do_act(LOCK_DISTANCE + 2)
             do_act(LOCK_LIMIT)
             seconds(30, true, true)
-            assert limit() == 66 && !read(true) { a => a.measuring.is_some() }
+            assert lock_limit() == 66 && !read(true) { a => a.measuring.is_some() }
 
             // Locking on request
             let one = fresh_id().lower()

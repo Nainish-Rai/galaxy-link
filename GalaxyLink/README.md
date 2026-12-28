@@ -56,7 +56,7 @@ Turn on **Automations → Automatic Audio Pause → Pause During Incoming Calls*
 
 Turn on **Automations → Proximity Lock** and grant macOS Accessibility access if prompted. Leave Bluetooth fallback enabled. After 30 seconds of authenticated Bluetooth proximity, the Mac watches for the phone leaving. While nobody uses the Mac, it asks the phone for its Bluetooth signal every three seconds. A signal that stays beyond the limit for about 20 seconds, or a link that is gone for 30 seconds, shows a 20-second warning. Click **Keep Mac Unlocked**, use the Mac or bring the phone back to cancel.
 
-The limit starts at a signal that is typical 5 meters away indoors. Bluetooth cannot measure distance: walls, pockets and the room all change the signal. For your own room, put the phone 5 meters away and choose **Set Limit to Phone’s Current Distance**.
+Choose 2, 3, 5, 8, 10 or 15 meters under **Lock Distance**. It starts at 5. Bluetooth cannot measure distance: walls, pockets and the room all change the signal, so each choice is an estimate. To correct it for your own room, put the phone at the chosen distance and click **Calibrate**. The correction applies to every distance.
 
 To lock at once, choose **Automations → Lock Mac Now** or tap **Lock Mac** in the phone helper. The phone’s request travels over the paired connection, works once and expires after 20 seconds.
 
@@ -131,11 +131,11 @@ Replies require Android 12 or later and one unambiguous, free-form reply action 
 
 ### Handoff
 
-- **Galaxy to Mac** — Share one HTTP or HTTPS page from your browser using **Continue on Mac**. Confirm the address. On the Mac click the notice or **Continue from Galaxy…** in the menu.
-- **Mac to Galaxy** — Drag a link onto the menu bar icon or choose **Web Handoff**. Send the current tab from a running Safari, Chrome, Brave or Microsoft Edge window, or choose **Enter Web Address…**. macOS may request Automation access for the selected browser. On the phone tap the notice or **Review webpage from Mac**.
+- **Galaxy to Mac** — Share one HTTP or HTTPS page from your browser using **Continue on Mac**. Confirm the address. It opens in the default browser on the Mac. If **Web Handoff → Open Galaxy Pages Automatically** is off, click the notice or **Continue from Galaxy…** in the menu.
+- **Mac to Galaxy** — Drag a link onto the menu bar icon or choose **Web Handoff**. Send the current tab from a running Safari, Chrome, Brave or Microsoft Edge window, or choose **Enter Web Address…**. macOS may request Automation access for the selected browser. On an unlocked phone it opens in the default browser. Android needs **Allow opening in the background** in the phone helper’s Sharing settings for that. Otherwise, or while the phone is locked, tap the notice.
 - **Documents** — Choose **Handoff Document…** on the Mac or **Continue a document on Mac** on the Galaxy. This sends a copy through Universal Drop. Choose **Open Document** or **Review document from Mac** for supported files. Other files are available in Downloads. Edits and cursor positions stay local.
 
-Each helper holds one pending webpage in memory for five minutes. Review the full address before sending or opening it, including any private query parameters. A confirmed transfer means the page is ready for review. Handoff never opens it automatically, polls your browser, or copies your history, cookies or login session. Webpages can travel offline over Bluetooth, though loading one may require internet access.
+Each helper holds one pending webpage in memory for five minutes. Review the full address before sending or opening it, including any private query parameters. A confirmed transfer means the page arrived. Only complete HTTP or HTTPS addresses from the paired device can open, and automatic opening can be turned off on either side. Handoff never polls your browser, or copies your history, cookies or login session. Webpages can travel offline over Bluetooth, though loading one may require internet access.
 
 ## Control your Galaxy from the Mac
 

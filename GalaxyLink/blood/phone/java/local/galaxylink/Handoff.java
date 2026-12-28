@@ -3,6 +3,7 @@ package local.galaxylink;
 import android.app.*;
 import android.content.*;
 import android.os.*;
+import android.provider.Settings;
 import android.widget.Toast;
 import java.nio.charset.StandardCharsets;
 
@@ -62,18 +63,42 @@ final class Handoff {
                 SystemClock.elapsedRealtime(), HandoffLink.normal(text));
         int outcome = (int)r.number();
         if (outcome == 1) {
-            toast(c, r.flag() ? "Ready in the Galaxy Link menu on your Mac."
+            toast(c, r.flag() ? "Sent to your Mac."
                     : "Check Handoff or dismiss the previous page on your Mac.");
         } else if (outcome == 2) {
             boolean accepted = r.flag();
             String id = r.text();
             if (accepted) {
                 // Main offers Review even without notification permission.
-                try { notifyPage(c,id); } catch (RuntimeException disabled) { /* In-app review remains available. */ }
-                timer.postDelayed(Handoff::pending, HandoffLink.LIFETIME);
+                if (!openNow(c,id)) {
+                    try { notifyPage(c,id); } catch (RuntimeException disabled) { /* In-app review remains available. */ }
+                    timer.postDelayed(Handoff::pending, HandoffLink.LIFETIME);
+                }
             }
             Link.send(r.bytes());
         }
+    }
+
+    static boolean automatic(Context c) { return enabled(c) && Bridge.enabled(c,"openPages"); }
+    /**
+     * Android drops a background app's start without an error, so ask first. Either the overlay
+     * permission or the running accessibility service allows one.
+     */
+    static boolean canOpen(Context c) { return Bridge.detecting || Settings.canDrawOverlays(c); }
+    private static boolean openNow(Context c, String id) {
+        if (!automatic(c) || !Bridge.unlocked(c) || !canOpen(c)) return false;
+        HandoffLink page = page(c,id);
+        if (page == null || !view(c,page)) return false;
+        dismiss(c,id);
+        return true;
+    }
+    /** Shows an accepted address in the default browser. */
+    static boolean view(Context c, HandoffLink page) {
+        try {
+            c.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page.url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (RuntimeException unavailable) { return false; }
     }
 
     private static Intent intent(Context c, String id) {
@@ -101,7 +126,7 @@ final class Handoff {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
         Notification n = new Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.tile)
                 .setContentTitle("Continue from your Mac")
-                .setContentText("Tap to review a webpage in Galaxy Link.")
+                .setContentText(automatic(c) ? "Tap to open the webpage." : "Tap to review a webpage in Galaxy Link.")
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setTimeoutAfter(HandoffLink.LIFETIME)
                 .setContentIntent(tap).setAutoCancel(true).build();
         manager.notify(NOTICE,n);

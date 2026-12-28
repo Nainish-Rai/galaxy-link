@@ -15,6 +15,7 @@ namespace notices
 priv const REPLY_NONCE: str = "replyNonce"
 priv const DISMISS_NONCE: str = "dismissNonce"
 priv const MAIL_APP: str = "Adaptive.MailApp"
+priv const KEEP_PAGES: str = "ReviewHandoffPages"
 priv const EVENT_FEEDBACK: u32 = 4
 
 /// A dialog waiting for the run loop.
@@ -42,7 +43,14 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64
 priv fn new_id() -> str needs { std.sys.Random } { try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => "" } }
 priv fn text_or(o: Option<ns.Obj>, other: str) -> str needs { ns.Rt } { match o { .Some(s) => ns.str_of(s), .None => other.clone() } }
 
-pub fn start() needs { ns.Rt, Un } { ns.pooled() { begin(Un.standard(Un.defaults_cls())) } }
+pub fn start() needs { ns.Rt, Un } {
+    ns.pooled() {
+        let store = Un.standard(Un.defaults_cls())
+        begin(store)
+        let ask_first = Un.get_flag(store, ns.text(KEEP_PAGES))
+        edit(()) { mut a => a.web.automatic = !ask_first }
+    }
+}
 
 /// `start` with explicit preferences, so tests never see the real ones.
 priv fn begin(store: ns.Obj) needs { ns.Rt } {
@@ -64,6 +72,10 @@ priv fn carry_out(move effects: Vec<Effect>) needs { ns.Rt, Un } {
                 std.bytes.of_str("Click to review the webpage before opening it."), std.bytes.of_str(""),
             )
             .Hide { id } => Un.app_unnotify(std.bytes.of_str(id))
+            .Open { id, url } => {
+                let ok = open_page(url)
+                change() { mut a => a.web.opened(id, ok) }
+            }
         }
     }
 }
@@ -347,6 +359,14 @@ pub fn act(id: u64) needs { ns.Rt, Un } {
             match click {
                 .None => {}
                 .Enter => ask(.Enter)
+                .Automatic => {
+                    let on = edit(false) { mut a =>
+                        a.web.automatic = !a.web.automatic
+                        a.web.automatic
+                    }
+                    if prefs() is .Some(p) { Un.set_flag(p, !on, ns.text(KEEP_PAGES)) }
+                    Un.app_changed()
+                }
                 .Browser { index } => ask(.Browser { index })
                 .Review { id: page } => ask(.Review { id: page })
                 .Discard { id: page } => change() { mut a => a.web.clear_page(page) }

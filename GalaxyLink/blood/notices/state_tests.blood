@@ -300,9 +300,9 @@ test "incoming pages are fresh, valid, single and never replayed" {
     assert got[2] == .After { ms: 300_000, timer: .Page, token: 1 }
     assert !answer(w.receive(page(T2, url, NOW), NOW), T2)
     assert titles(w.rows(NOW)) == "Continue from Galaxy…|Web Handoff"
-    assert titles(w.menu([true, false, true, false], NOW)) == "Send Current Safari Tab…|Send Current Brave Tab…|Enter Web Address…|-|Review Webpage…|Dismiss Webpage"
+    assert titles(w.menu([true, false, true, false], NOW)) == "Send Current Safari Tab…|Send Current Brave Tab…|Enter Web Address…|Open Galaxy Pages Automatically|-|Review Webpage…|Dismiss Webpage"
     let old = w.menu([false, false, false, false], NOW)
-    assert w.resolve(old[2].action) == .Review { id: T1 } && w.resolve(old[3].action) == .Discard { id: T1 }
+    assert w.resolve(old[1].action) == .Automatic && w.resolve(old[3].action) == .Review { id: T1 } && w.resolve(old[4].action) == .Discard { id: T1 }
     // A route change keeps the acknowledged page, and turning Handoff off drops it.
     w.suspend()
     assert titles(w.rows(NOW)) == "Continue from Galaxy…" && w.waiting(NOW)
@@ -315,7 +315,7 @@ test "incoming pages are fresh, valid, single and never replayed" {
     assert !answer(w.receive(page(T1, url, NOW), NOW), T1) && !answer(w.receive(page(T2, url, NOW), NOW), T2) && w.received == 1
     assert answer(w.receive(page(T3, url, NOW), NOW), T3)
     // The old menu names the first page, so it can neither open nor discard this one.
-    assert w.resolve(old[2].action) == .Review { id: "" } && w.resolve(old[3].action) == .None
+    assert w.resolve(old[3].action) == .Review { id: "" } && w.resolve(old[4].action) == .None
     assert w.page_timer(1).is_empty() && w.waiting(NOW + 299_999) && !w.waiting(NOW + 300_000)
     assert w.expire(NOW + 299_999).is_empty() && changed(w.expire(NOW + 300_000)) && w.incoming is .None
     // A replayed ID may be reused only after its timestamp could no longer be fresh.
@@ -338,4 +338,24 @@ test "browser scripts are fixed text" {
     assert browser_script("com.google.Chrome").contains("active tab of front window")
     let w = Web {}
     assert w.resolve(511) == .Enter && w.resolve(515) == .Browser { index: 3 } && w.resolve(516) == .None && w.resolve(599) == .None && w.resolve(0) == .None
+}
+
+test "automatic pages open at once, and a failure waits for review" {
+    let w = Web { automatic: true }
+    let _ = w.configure(true)
+    let _ = w.show_notices(true)
+    let url = "https://example.org/a"
+    let got = w.receive(page(T1, url, NOW), NOW)
+    // The phone gets its answer first.
+    let answer_at = got.len()
+    for i in 0..got.len() { if got[i] is .Send { .. } { answer_at = i } }
+    assert answer(got, T1) && got[answer_at + 1] == .Open { id: T1.clone(), url: url.clone() }
+    assert w.opened(T1, true) == [Effect.Changed] && !w.waiting(NOW)
+    // The next one is not held up.
+    assert w.receive(page(T2, url, NOW), NOW).len() > 1
+    assert w.opened(T2, false) == [Effect.Show { id: "local.galaxylink.web.$T2" }] && w.waiting(NOW)
+    assert w.opened(T1, true).is_empty() && w.waiting(NOW)
+    // Refused pages never open.
+    for e in w.receive(page(T3, "file:///etc/hosts", NOW), NOW) { assert !(e is .Open { .. }) }
+    for e in w.receive(page(T1, url, NOW), NOW) { assert !(e is .Open { .. }) }
 }

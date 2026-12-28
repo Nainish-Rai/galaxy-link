@@ -55,6 +55,7 @@ pub extern service Un {
     @objc_class("NSUserDefaults") priv fn defaults_cls() -> ns.Cls
     @objc("standardUserDefaults") priv fn standard(c: ns.Cls) -> ns.Obj
     @objc("stringForKey:") priv fn get_text(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc("boolForKey:") priv fn get_flag(d: ns.Obj, k: ns.Obj) -> bool
     @objc("setBool:forKey:") priv fn set_flag(d: ns.Obj, v: bool, k: ns.Obj)
     @objc("removeObjectForKey:") priv fn remove(d: ns.Obj, k: ns.Obj)
 

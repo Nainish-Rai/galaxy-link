@@ -25,7 +25,7 @@ Package {
             "arrayByAddingObject:", "set", "addObject:", "count", "objectAtIndex:", "objectForKey:",
             "setObject:forKey:", "dictionaryWithDictionary:",
             // Preferences and running apps
-            "standardUserDefaults", "stringForKey:", "setBool:forKey:", "removeObjectForKey:", "doubleValue",
+            "standardUserDefaults", "stringForKey:", "boolForKey:", "setBool:forKey:", "removeObjectForKey:", "doubleValue",
             "sharedWorkspace", "frontmostApplication", "bundleIdentifier", "runningApplicationsWithBundleIdentifier:",
             "openURL:", "URLWithString:", "bundleWithURL:", "infoDictionary",
             // Dialogs

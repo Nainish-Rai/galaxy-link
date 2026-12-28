@@ -7,8 +7,11 @@ pub const WARNING_SECONDS: f64 = 20.0
 priv const LOST_SECONDS: f64 = 30.0
 priv const FAR_SECONDS: f64 = 10.0
 
-/// Signal loss in dB at roughly 5 m indoors. Rooms, walls and pockets move it, so it can be set.
-pub const DEFAULT_LIMIT: i64 = 72
+/// The distances to choose from, in meters.
+const DISTANCES: [i64; 6] = [2, 3, 5, 8, 10, 15]
+const DEFAULT_METERS: i64 = 5
+/// Signal loss in dB at the default distance.
+const DEFAULT_LIMIT: i64 = 72
 pub const POLL_SECONDS: f64 = 3.0
 priv const FRESH_SECONDS: f64 = 16.0
 priv const KEPT: u64 = 5
@@ -16,7 +19,12 @@ priv const ENOUGH: u64 = 3
 /// How much stronger than the limit the signal must be to count as back.
 priv const RETURN_MARGIN: i64 = 4
 
-fn valid_limit(limit: i64) -> bool { limit >= 40 && limit <= 100 }
+/// Typical indoor signal loss in dB at one of `DISTANCES`: 57 dB at 1 m and 22 dB more for every ten
+/// times the distance. Rooms, walls and pockets move it, which is what calibrating corrects.
+fn typical_loss(meters: i64) -> i64 {
+    match meters { 2 => 63, 3 => 67, 8 => 76, 10 => 79, 15 => 82, _ => DEFAULT_LIMIT }
+}
+fn limit_for(meters: i64, offset: i64) -> i64 { std.num.clamp<i64>(typical_loss(meters) + offset, 40, 100) }
 
 /// The phone's recent Bluetooth signal, as loss in dB: a larger number is farther away. Bluetooth
 /// cannot measure distance, and one reading can be off by 10 dB, so only the median counts.

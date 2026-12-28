@@ -25,6 +25,8 @@ pub const LOCK_SETTINGS: u64 = 711
 pub const LOCK_CANCEL: u64 = 712
 pub const LOCK_NOW: u64 = 713
 pub const LOCK_LIMIT: u64 = 714
+/// Plus the position in `DISTANCES`.
+pub const LOCK_DISTANCE: u64 = 730
 pub const HOTSPOT_REQUEST: u64 = 720
 pub const HOTSPOT_OFFERS: u64 = 721
 
@@ -35,7 +37,9 @@ priv const DEFAULT_ACTION: str = "com.apple.UNNotificationDefaultActionIdentifie
 priv const PAUSE_KEY: str = "PauseMacMediaOnCalls"
 priv const WEB_KEY: str = "PauseBrowserMediaOnCalls"
 priv const LOCK_KEY: str = "GalaxyProximityLock"
-priv const LIMIT_KEY: str = "GalaxyProximityLimit"
+priv const METERS_KEY: str = "GalaxyProximityMeters"
+/// How much weaker than typical the signal is here, in dB.
+priv const OFFSET_KEY: str = "GalaxyProximityOffset"
 priv const OFFER_KEY: str = "OfferHotspotWhenOffline"
 
 /// What the logic needs. The public functions add the real `Desk`.
@@ -112,17 +116,21 @@ priv fn set_flag(key: str, on: bool) needs { ns.Rt, Os } {
     if p is .Some(d) { Os.set_flag(d, on, ns.text(key)) }
 }
 
+fn number(key: str) -> i64 needs { ns.Rt, Os } {
+    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
+    match p { .Some(d) => Os.get_int(d, ns.text(key)), .None => 0 }
+}
+fn set_number(key: str, v: i64) needs { ns.Rt, Os } {
+    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
+    if p is .Some(d) { Os.set_int(d, v, ns.text(key)) }
+}
+fn meters() -> i64 needs { ns.Rt, Os } {
+    let saved = number(METERS_KEY)
+    for m in DISTANCES { if m == saved { return m } }
+    DEFAULT_METERS
+}
 /// The signal loss beyond which the phone counts as far.
-fn limit() -> i64 needs { ns.Rt, Os } {
-    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
-    let .Some(d) = p else { return DEFAULT_LIMIT }
-    let saved = Os.get_int(d, ns.text(LIMIT_KEY))
-    if valid_limit(saved) { saved } else { DEFAULT_LIMIT }
-}
-fn set_limit(loss: i64) needs { ns.Rt, Os } {
-    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
-    if p is .Some(d) { Os.set_int(d, loss, ns.text(LIMIT_KEY)) }
-}
+fn lock_limit() -> i64 needs { ns.Rt, Os } { limit_for(meters(), number(OFFSET_KEY)) }
 
 /// What `workspace:` listens for. The constants' values equal their names.
 const WATCHED: [str; 6] = [
@@ -205,7 +213,7 @@ fn do_act(id: u64) needs { Glue } {
             LOCK_LIMIT => measure_limit()
             HOTSPOT_REQUEST => do_hotspot_request()
             HOTSPOT_OFFERS => toggle_offers()
-            _ => {}
+            _ => if id >= LOCK_DISTANCE && id < LOCK_DISTANCE + DISTANCES.len() { choose_distance(DISTANCES[id - LOCK_DISTANCE]) }
         }
     }
 }
@@ -214,12 +222,13 @@ fn do_status() -> Vec<(str, str)> needs { Glue } {
     ns.pooled() {
         let pausing = flag(PAUSE_KEY)
         let locking = flag(LOCK_KEY)
+        let away = meters()
         read([]) { a =>
             [
                 ("callPauseEnabled", "$pausing"), ("callPauseWatching", "${a.window.in_call()}")
                 ("proximityLockEnabled", "$locking"), ("proximityLockArmed", "${a.near.phase == .Armed}")
                 ("proximityLockPending", "${a.near.counting()}"), ("proximityFar", "${a.range.far}")
-                ("proximitySignal", "${-(a.range.median() ?? 0)}")
+                ("proximitySignal", "${-(a.range.median() ?? 0)}"), ("proximityMeters", "$away")
                 ("hotspotEnabled", "${a.hotspot.enabled}"), ("hotspotWaiting", "${a.hotspot.waiting()}")
                 ("hotspotOffers", "${a.hotspot.offers}")
             ]

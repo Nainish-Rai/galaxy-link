@@ -347,11 +347,11 @@ priv fn slot(h: Home, key: str) -> Slot {
     Slot { key: "missing" }
 }
 
-test "settings keep seventeen switches in one order" {
+test "settings keep eighteen switches in one order" {
     let rows = settings(34)
     let switches: u64 = 0
     for r in rows { if r.kind == .Option { switches += 1 } }
-    assert switches == 17 && rows[0].text == "Connection" && rows[1].key == "sync"
+    assert switches == 18 && rows[0].text == "Connection" && rows[1].key == "sync"
     let old = settings(30)
     for r in old { assert r.key != "bluetooth" && r.key != "mobile" && r.key != "BLUETOOTH" }
 }
@@ -368,6 +368,8 @@ test "the home screen reflects connection, sharing and requests" {
     let closed = home(HomeFacts { drop: false, ..on.clone() })
     assert closed.press == .Sharing && !slot(closed, "DOCUMENT").shown
     assert !slot(h, "LOCK").shown && slot(home(HomeFacts { lockable: true, clip: false, drop: false, ..on.clone() }), "LOCK").shown
+    assert !slot(h, "OVERLAY").shown && slot(home(HomeFacts { can_open: false, ..on.clone() }), "OVERLAY").shown
+    assert !slot(home(HomeFacts { can_open: false, open_pages: false, ..on.clone() }), "OVERLAY").shown
     let busy = home(HomeFacts { busy: true, transfer: "Sending to Mac · 5%", ..on.clone() })
     assert busy.press == .Nothing && !slot(busy, "primary").enabled && slot(busy, "CANCEL").shown && slot(busy, "transfer").shown
     let old = home(HomeFacts { continuity: false, ..on.clone() })

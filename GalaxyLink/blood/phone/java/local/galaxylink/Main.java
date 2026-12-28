@@ -56,6 +56,10 @@ public final class Main extends Activity implements GalaxyHome.Actions {
                 Bridge.result=Link.send(Core.call(Core.TEST_NOTICE,Link.status()).bytes())?"Test alert sent":"Waiting for your Mac";
                 Toast.makeText(this,Bridge.result,Toast.LENGTH_SHORT).show();
                 break;
+            case OVERLAY:
+                settings(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:"+getPackageName())),Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                return;
             case LISTENER:
                 settings(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                         .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,new ComponentName(this,Alerts.class).flattenToString()),
@@ -178,6 +182,7 @@ public final class Main extends Activity implements GalaxyHome.Actions {
         state.webcam=PhoneWebcam.pending();
         state.hotspot=PhoneHotspot.pending(this);
         state.lockable=Bridge.presence;
+        state.canOpen=Handoff.canOpen(this);
         state.receivedID=UniversalDrop.hasReceived()?UniversalDrop.receivedID():null;
         state.document=UniversalDrop.receivedDocument();
         state.listening=Bridge.listening;
