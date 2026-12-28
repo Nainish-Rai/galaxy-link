@@ -287,13 +287,13 @@ test "pages list what the phone allows" {
     let s = ready()
     let p = page(s, false)
     assert p.summary == "Wi-Fi  ·  Nearby  ·  82% battery" && p.short == "Wi-Fi  ·  82% battery"
-    assert p.lines.len() == 6 && p.height == 300.0 + 6.0 * 40.0 + 8.0 + 54.0
+    assert p.lines.len() == 7 && p.height == 300.0 + 7.0 * 40.0 + 8.0 + 54.0
     s.media = true
-    assert page(s, false).lines.len() == 7
+    assert page(s, false).lines.len() == 8
     s.webcam = false
-    assert page(s, false).lines[4].hint == "Wi-Fi required" && !page(s, false).lines[4].enabled
+    assert page(s, false).lines[5].hint == "Wi-Fi required" && !page(s, false).lines[5].enabled
     s.preview = true
-    assert page(s, false).lines[4].hint == "View" && page(s, false).lines[4].enabled
+    assert page(s, false).lines[5].hint == "View" && page(s, false).lines[5].enabled
     s.battery = 101
     assert page(s, false).summary == "Wi-Fi  ·  Nearby"
     s.notice = "Something"

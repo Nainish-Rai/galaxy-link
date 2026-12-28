@@ -20,7 +20,7 @@ public final class DropShare extends Activity {
             new ArrayBlockingQueue<>(1), r -> new Thread(r,"GalaxyLink-FileInfo"));
     private boolean document, resumed;
     private TextView detail, nameLabel;
-    private Button submit, cancel;
+    private Button submit, nearby, cancel;
     private Uri uri;
     private String name, active;
     private int size;
@@ -91,6 +91,8 @@ public final class DropShare extends Activity {
         detail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         submit = ui.append(panel,ui.button("Send file",true,v -> send()),24);
         submit.setEnabled(false);
+        nearby = ui.append(panel,ui.button("Send with Quick Share",false,v -> quickShare()),8);
+        nearby.setVisibility(View.GONE);
         cancel = ui.append(panel,ui.button("Cancel",false,v -> {
             if (active != null) UniversalDrop.cancelSend(active);
             finish();
@@ -106,8 +108,9 @@ public final class DropShare extends Activity {
 
     private void inspect(Uri selected) {
         if (!granted(this,selected)) { error("Choose a single file in My Files and share it again."); return; }
-        if (!UniversalDrop.enabled(this,document)) { error("Enable Universal Drop and the connection in Galaxy Link."); return; }
         uri = selected;
+        nearby.setVisibility(document ? View.GONE : View.VISIBLE);
+        if (!UniversalDrop.enabled(this,document)) { error("Enable Universal Drop and the connection in Galaxy Link."); return; }
         Bridge.start(this);
         Link.retry();
         try { lookup = LOOKUP.submit(this::readDetails); }
@@ -122,7 +125,8 @@ public final class DropShare extends Activity {
                     Normalizer.Form.NFC);
             int index = cursor.getColumnIndex(fields[1]);
             long count = index < 0 || cursor.isNull(index) ? -1 : cursor.getLong(index);
-            if (count > DropProtocol.LIMIT) { runOnUiThread(() -> error("Choose a file up to 256 MiB.")); return; }
+            if (count > DropProtocol.LIMIT) { runOnUiThread(() -> error(document
+                    ? "Choose a file up to 256 MiB." : "This file is over 256 MiB. Send it with Quick Share.")); return; }
             if (count < -1 || !DropProtocol.validName(filename)) throw new IllegalArgumentException();
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
@@ -132,7 +136,10 @@ public final class DropShare extends Activity {
                 nameLabel.setText(name + (size < 0 ? "" : "\n" + android.text.format.Formatter.formatFileSize(this,size)));
                 refresh();
             });
-        } catch (RuntimeException unreadable) { runOnUiThread(() -> error("Can’t read this file. Choose a different file.")); }
+        } catch (RuntimeException unreadable) { runOnUiThread(() -> {
+            nearby.setVisibility(View.GONE);
+            error("Can’t read this file. Choose a different file.");
+        }); }
     }
 
     private void error(String message) {
@@ -149,12 +156,15 @@ public final class DropShare extends Activity {
         if (active != null) {
             if (!UniversalDrop.sending(active)) { finish(); return; }
             submit.setVisibility(View.GONE);
+            nearby.setVisibility(View.GONE);
             Lime.message(detail,UniversalDrop.status());
         } else if (name != null) {
             boolean ready = UniversalDrop.available(this,document) && !UniversalDrop.sending();
             submit.setEnabled(ready && Bridge.unlocked(this));
             Lime.message(detail,!UniversalDrop.enabled(this,document) ? "Check sharing settings in Galaxy Link." :
                     !ready ? "Waiting for Universal Drop on your Mac…" :
+                    !document && !new Link.ImageRoute().wifi() ?
+                    "This connection is slow for large files. Quick Share is faster when your Mac is nearby.\n\n" + Link.status() :
                     "Your Mac will receive the original file, including metadata.\n\n" + Link.status());
         } else return;
         detail.postDelayed(tick,500);
@@ -170,6 +180,12 @@ public final class DropShare extends Activity {
         resumed = false;
         detail.removeCallbacks(tick);
         super.onPause();
+    }
+
+    private void quickShare() {
+        if (active != null || uri == null || !hasWindowFocus()) return;
+        QuickShare.sendOrSay(this,new java.util.ArrayList<>(java.util.Collections.singletonList(uri)));
+        finish();
     }
 
     private void send() {

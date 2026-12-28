@@ -70,6 +70,11 @@ pub extern service Kit {
     @objc_block("repeatable") priv fn picked(f: i64 -> ()) -> objc.ObjcBlock<fn(i64) -> ()>
     @objc("URLs") priv fn urls(p: ns.Obj) -> ns.Obj
 
+    @objc_class("NSSharingService") priv fn sharing_cls() -> ns.Cls
+    @objc("sharingServiceNamed:") priv fn sharing(c: ns.Cls, name: ns.Obj) -> Option<ns.Obj>
+    @objc("canPerformWithItems:") priv fn can_share(s: ns.Obj, items: ns.Obj) -> bool
+    @objc("performWithItems:") priv fn start_sharing(s: ns.Obj, items: ns.Obj)
+
     @objc_class("NSAlert") priv fn alert_cls() -> ns.Cls
     @objc("setMessageText:") priv fn set_headline(a: ns.Obj, t: ns.Obj)
     @objc("setInformativeText:") priv fn set_detail(a: ns.Obj, t: ns.Obj)

@@ -24,6 +24,7 @@ Package {
             "openURLs:withApplicationAtURL:configuration:completionHandler:", "NSWorkspaceOpenConfiguration", "configuration",
             "NSOpenPanel", "openPanel", "setCanChooseDirectories:", "setCanChooseFiles:", "setResolvesAliases:",
             "setAllowsMultipleSelection:", "setTitle:", "setPrompt:", "setMessage:", "beginWithCompletionHandler:", "URLs",
+            "NSSharingService", "sharingServiceNamed:", "canPerformWithItems:", "performWithItems:",
             "NSAlert", "setMessageText:", "setInformativeText:", "addButtonWithTitle:", "setAccessoryView:", "runModal",
             "NSScrollView", "NSTextView", "initWithFrame:", "setHasVerticalScroller:", "setBorderType:", "contentSize",
             "setEditable:", "setRichText:", "setFont:", "setTextContainerInset:", "setVerticallyResizable:",

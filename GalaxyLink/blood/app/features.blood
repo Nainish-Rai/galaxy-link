@@ -482,6 +482,7 @@ fn choose(action: panel.PanelAction) needs { Mac } {
     close_popover()
     match action {
         .Send => share.choose_files(false)
+        .AirDrop => share.choose_airdrop()
         .Photos => photos.browse()
         .ViewCamera => photos.show_preview()
         .History => history.open_browser()

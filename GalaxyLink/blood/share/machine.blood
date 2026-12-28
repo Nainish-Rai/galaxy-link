@@ -613,6 +613,7 @@ const SEND_FILES: u64 = 400
 const SEND_DOCUMENT: u64 = 401
 const CANCEL_SEND: u64 = 402
 const CANCEL_DOWNLOAD: u64 = 403
+const SEND_AIRDROP: u64 = 404
 /// Rows for a saved file come in pairs, one pair per recent file.
 const FILE_ROWS: u64 = 410
 const FILE_CYCLE: u64 = 40
@@ -629,6 +630,8 @@ fn Drop.rows(d: Drop) -> Vec<state.Row> {
         out.push(drop_row("Send Files to Galaxy…", "square.and.arrow.up", SEND_FILES, ""))
         if d.documents { out.push(drop_row("Handoff Document…", "doc.badge.arrow.up", SEND_DOCUMENT, "")) }
     }
+    // AirDrop needs no connection to the phone app.
+    out.push(drop_row("Send with AirDrop…", "dot.radiowaves.left.and.right", SEND_AIRDROP, ""))
     if d.sending() {
         let more = d.queue.len()
         let what = if more == 0 { "Sending" } else { "Sending · $more queued" }

@@ -10,6 +10,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 public final class Main extends Activity implements GalaxyHome.Actions {
+    private static final int NEARBY = 5320;
     private GalaxyHome home;
     private OnBackInvokedCallback back;
     private boolean notificationsAllowed;
@@ -33,6 +34,12 @@ public final class Main extends Activity implements GalaxyHome.Actions {
     @Override public void perform(GalaxyHome.Action action,String id) {
         switch (action) {
             case FILE: UniversalDrop.pick(this,false); return;
+            case NEARBY:
+                try { startActivityForResult(QuickShare.picker(),NEARBY); }
+                catch (ActivityNotFoundException | SecurityException unavailable) {
+                    Toast.makeText(this,"Share the file from My Files instead.",Toast.LENGTH_LONG).show();
+                }
+                return;
             case DOCUMENT: UniversalDrop.pick(this,true); return;
             case PHOTO:
                 startActivity(new Intent(this,ShortcutAction.class).setAction("local.galaxylink.PICK_PHOTO"));
@@ -120,6 +127,10 @@ public final class Main extends Activity implements GalaxyHome.Actions {
             notificationsAllowed=getSystemService(NotificationManager.class).areNotificationsEnabled();
             render();
         }
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if (request==NEARBY && result==RESULT_OK) QuickShare.sendOrSay(this,QuickShare.picked(data));
     }
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);

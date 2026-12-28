@@ -145,6 +145,15 @@ Update both helpers. The phone’s **Sharing** section has separate switches for
 
 Files can be up to 256 MiB each. Use Wi-Fi for large files. Bluetooth is slower and mobile transfers count toward your data plan. The receiver checks the length and SHA-256 digest before publishing a file and preserves existing files of the same name. You can cancel from either helper. A route change interrupts active transfers and clears the queue. Check Downloads before resending if the final confirmation was lost.
 
+### Quick Share and AirDrop
+
+For large files when the devices are close but not on the same Wi-Fi, use the systems' own transfer. It needs Wi-Fi and Bluetooth on both devices, and a Galaxy whose Quick Share supports Apple devices.
+
+- **Galaxy to Mac** — Tap **Send with Quick Share** on the home screen and choose files, or tap it in **Drop to Mac**. Choose your Mac in Quick Share. Set AirDrop on the Mac to **Everyone** first.
+- **Mac to Galaxy** — Choose **Send with AirDrop** in the panel or menu, choose files and pick your Galaxy. Turn on **Share with Apple devices** in the phone's Quick Share settings first.
+
+Galaxy Link only opens these with your files loaded. It cannot pick the device, follow progress or verify the result, and its 256 MiB limit does not apply.
+
 ### Notification replies
 
 Enable **Show Phone Notifications** on the Mac and **Phone alerts on Mac**, **Show alert previews** and **Reply from Mac** on the Galaxy. For a supported new message, expand the Mac notification, choose **Reply**, type your response and press **Send**. The phone app handles delivery. A confirmation means Android accepted the reply action. Check the conversation on your phone if delivery is unclear. Galaxy Link never retries a reply automatically.

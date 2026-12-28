@@ -171,7 +171,6 @@ pub fn home(f: HomeFacts) -> Home {
         shown("HOTSPOT", f.hotspot),
         Slot { shown: f.file, ..words("RECEIVED", if f.document { "Review document from Mac" } else { "View received file" }) },
         shown("inbox", asks || f.busy || !request.is_empty() || f.file),
-        shown("quick", f.clip || copies || f.lockable),
         Slot { shown: f.clip, ..usable("CLIPBOARD", connected && f.sync) },
         Slot { shown: f.clip, ..usable("PHOTO", connected && f.sync) },
         Slot { shown: copies, ..usable("DOCUMENT", ready && !f.busy) },

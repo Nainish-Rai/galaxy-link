@@ -618,7 +618,8 @@ test "only verified formats open directly" {
 
 test "menu rows stay bound to the file they showed" {
     let d = Drop.new()
-    assert d.rows().is_empty()
+    // AirDrop works without the phone app.
+    assert d.rows().len() == 1 && d.rows()[0].action == SEND_AIRDROP
     d.configure(true, "wifi")
     d.documents = true
     d.last = .Some(Landed { path: "/x/Galaxy Link/Report.pdf", document: true })
@@ -626,10 +627,20 @@ test "menu rows stay bound to the file they showed" {
     let first = d.rows()
     let titles: Vec<str> = []
     for r in first { titles.push(r.title.clone()) }
-    assert titles == ["Send Files to Galaxy…", "Handoff Document…", "Open Document", "Show in Finder"]
-    assert first[3].subtitle == "Report.pdf" && first[3].enabled
+    assert titles == ["Send Files to Galaxy…", "Handoff Document…", "Send with AirDrop…", "Open Document", "Show in Finder"]
+    assert first[4].subtitle == "Report.pdf" && first[4].enabled
     d.generation = 2
-    assert d.rows()[3].action != first[3].action
+    assert d.rows()[4].action != first[4].action
     d.documents = false
-    assert d.rows().len() == 2
+    assert d.rows().len() == 3
+}
+
+test "slow connections point to AirDrop" {
+    assert !panel_message(false, "wifi").contains("AirDrop")
+    assert panel_message(false, "bluetooth").contains("AirDrop") && panel_message(false, "mobile").contains("AirDrop")
+    assert panel_message(true, "").contains("Share with Apple devices")
+}
+
+test "macOS knows the AirDrop service" {
+    provide { Mac } { ns.pooled() { assert Kit.sharing(Kit.sharing_cls(), ns.text(AIRDROP)).is_some() } }
 }

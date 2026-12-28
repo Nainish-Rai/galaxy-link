@@ -17,7 +17,7 @@ import static local.galaxylink.HomeGlyph.Kind.*;
  */
 final class GalaxyHome extends LinearLayout {
     enum Action {
-        RETRY, FILE, DOCUMENT, PHOTO, CLIPBOARD, CANCEL, RECEIVED, STOP, CAMERA, WEBCAM,
+        RETRY, FILE, NEARBY, DOCUMENT, PHOTO, CLIPBOARD, CANCEL, RECEIVED, STOP, CAMERA, WEBCAM,
         HOTSPOT, LOCK, OVERLAY, POLICY, BLUETOOTH, REQUEST_NOTICES, LISTENER, COPY_DETECTION, TEST, PAIR
     }
 
@@ -123,7 +123,8 @@ final class GalaxyHome extends LinearLayout {
         primary.setCompoundDrawablePadding(dp(8));
         TextView feedback=keep("feedback",ui.append(home,ui.text("",14,ui.fg2,400),8));
         feedback.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
-        keep("quick",section(home,"Quick actions"));
+        section(home,"Quick actions");
+        row(home,FILE,"Send with Quick Share","Fast for large files nearby",NEXT,v->perform(Action.NEARBY));
         keep("CLIPBOARD",row(home,CLIPBOARD,"Send clipboard","Text or an image",SEND,v->perform(Action.CLIPBOARD)));
         keep("PHOTO",row(home,PHOTO,"Send a photo","Paste on your Mac",NEXT,v->perform(Action.PHOTO)));
         keep("DOCUMENT",row(home,DOCUMENT,"Continue a document","Send a copy with Handoff",NEXT,v->perform(Action.DOCUMENT)));

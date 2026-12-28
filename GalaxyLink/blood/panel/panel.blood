@@ -39,16 +39,16 @@ pub struct PanelState {
 pub enum PanelAction {
     PhotoRequest, All, Send, Transfer, Call, Media, Camera, Photos, ViewCamera,
     History, EnableHistory, Handoff, Find, Silence, Connection, Hotspot,
-    SyncText, SyncAlerts, Bluetooth, Mobile, Test, Automations, Calls, Orders, Code, Toggles,
+    SyncText, SyncAlerts, Bluetooth, Mobile, Test, Automations, Calls, Orders, Code, Toggles, AirDrop,
 }
 
-priv const NAMES: [(PanelAction, str); 26] = [
+priv const NAMES: [(PanelAction, str); 27] = [
     (.PhotoRequest, "photoRequest"), (.All, "all"), (.Send, "send"), (.Transfer, "transfer"), (.Call, "call"),
     (.Media, "media"), (.Camera, "camera"), (.Photos, "photos"), (.ViewCamera, "viewCamera"), (.History, "history"),
     (.EnableHistory, "enableHistory"), (.Handoff, "handoff"), (.Find, "find"), (.Silence, "silence"),
     (.Connection, "connection"), (.Hotspot, "hotspot"), (.SyncText, "syncText"), (.SyncAlerts, "syncAlerts"),
     (.Bluetooth, "bluetooth"), (.Mobile, "mobile"), (.Test, "test"), (.Automations, "automations"), (.Calls, "calls"),
-    (.Orders, "orders"), (.Code, "code"), (.Toggles, "toggles"),
+    (.Orders, "orders"), (.Code, "code"), (.Toggles, "toggles"), (.AirDrop, "airDrop"),
 ]
 
 pub fn PanelAction.name(a: PanelAction) -> str {
@@ -114,6 +114,7 @@ priv fn home(s: PanelState) -> Vec<Line> {
     if !s.code.is_empty() { v.push(Line { action: .Code, title: "Copy login code", icon: "key", hint: s.code.clone(), arrow: false }) }
     if !s.order.is_empty() { v.push(Line { action: .Orders, title: s.order.clone(), icon: s.order_icon.clone(), hint: s.order_time.clone() }) }
     let rest: Vec<Line> = [
+        Line { action: .AirDrop, title: "Send with AirDrop", icon: "dot.radiowaves.left.and.right" },
         Line { action: .Photos, title: "Recent photos", icon: "photo.on.rectangle", enabled: s.can_browse },
         Line { action: .Camera, title: "Take a photo", icon: "camera", enabled: s.can_browse && !s.photo_pending },
         Line {

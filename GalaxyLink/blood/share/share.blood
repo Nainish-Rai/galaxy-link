@@ -15,6 +15,12 @@ const EVENT_PHOTO: u32 = 8
 priv const DOWNLOADS: u64 = 15
 priv const USER_DOMAIN: u64 = 1
 priv const OK: i64 = 1
+/// What a file panel is for, as the context of `on_choose`.
+priv const FOR_GALAXY: u64 = 0
+priv const FOR_HANDOFF: u64 = 1
+priv const FOR_AIRDROP: u64 = 2
+/// The value of `NSSharingServiceNameSendViaAirDrop`.
+const AIRDROP: str = "com.apple.share.AirDrop.send"
 
 struct Share {
     drop: Drop
@@ -27,6 +33,8 @@ struct Share {
     folder: Option<Folder> = .None
     waiting: Option<std.ffi.CFn<fn(u64) -> ()>> = .None
     route: str = ""
+    /// The last AirDrop window, which must outlive its transfer.
+    airdrop: Option<ns.Obj> = .None
     review: Option<Review> = .None
     draining: bool = false
 }
@@ -227,32 +235,53 @@ pub fn document_rows() -> Vec<state.Row> needs { Mac } {
 
 pub fn choose_files(document: bool) needs { Mac } {
     let allowed = read(false) { s => s.drop.available && (!document || s.drop.documents) }
-    if allowed { ns.main_async(if document { 1 } else { 0 }, Kit.cb_choose()) }
+    if allowed { ns.main_async(if document { FOR_HANDOFF } else { FOR_GALAXY }, Kit.cb_choose()) }
 }
+/// Picks files for the Mac's own AirDrop, which can reach the phone's Quick Share.
+pub fn choose_airdrop() needs { Mac } { ns.main_async(FOR_AIRDROP, Kit.cb_choose()) }
 
 /// Opens the panel. This is its own callback so that only it needs the block runtime.
 @c_fn("gl_share_choose")
 pub fn on_choose(ctx: u64) {
-    let document = ctx == 1
+    let document = ctx == FOR_HANDOFF
+    let nearby = ctx == FOR_AIRDROP
     provide { Mac, objc.BlockSys, objc.DarwinBlockRuntime } { ns.pooled() {
         let p = Kit.panel(Kit.panel_cls())
-        Kit.allow_folders(p, false)
+        Kit.allow_folders(p, nearby)
         Kit.allow_files(p, true)
         Kit.resolve_aliases(p, false)
         Kit.allow_many(p, !document)
-        Kit.set_title(p, ns.text(if document { "Continue on Galaxy" } else { "Send to Galaxy" }))
-        Kit.set_prompt(p, ns.text("Send"))
-        Kit.set_message(p, ns.text("Up to 256 MiB per file. Files are saved in Downloads/Galaxy Link on your Galaxy."))
+        Kit.set_title(p, ns.text(if document { "Continue on Galaxy" } else if nearby { "Send with AirDrop" } else { "Send to Galaxy" }))
+        Kit.set_prompt(p, ns.text(if nearby { "Continue" } else { "Send" }))
+        Kit.set_message(p, ns.text(panel_message(nearby, read("") { s => s.drop.medium.clone() })))
         Kit.activate(Kit.shared(Kit.app_cls()), true)
         // AppKit answers once, on the main thread, and the answer gives this reference back.
         let _ = ns.Rt.retain(p)
         let done = Kit.picked() { answer =>
-            if answer == OK { picked(url_paths(Kit.urls(p)), document) }
+            if answer == OK { if nearby { airdrop(Kit.urls(p)) } else { picked(url_paths(Kit.urls(p)), document) } }
             ns.Rt.release(p)
         }
         defer objc.block_release(move done)
         Kit.begin(p, done)
     } }
+}
+
+fn panel_message(nearby: bool, medium: str) -> str {
+    if nearby { return "On your Galaxy, turn on Share with Apple devices in Quick Share settings. Then choose it in the AirDrop window." }
+    let limit = "Up to 256 MiB per file. Files are saved in Downloads/Galaxy Link on your Galaxy."
+    if medium == "bluetooth" || medium == "mobile" { "$limit This connection is slow for large files. Send with AirDrop is faster nearby." } else { limit }
+}
+
+/// Opens AirDrop with the files loaded. The user picks the phone there.
+priv fn airdrop(files: ns.Obj) needs { Mac } {
+    let found = Kit.sharing(Kit.sharing_cls(), ns.text(AIRDROP))
+    if found is .Some(s) && Kit.can_share(s, files) {
+        let old = edit(Option<ns.Obj>.None) { mut m => std.mem.replace(mut m.airdrop, .Some(ns.Rt.retain(s))) }
+        if old is .Some(o) { ns.Rt.release(o) }
+        Kit.start_sharing(s, files)
+        return
+    }
+    change(()) { mut d => d.say("AirDrop isn’t available. Turn on Wi-Fi and Bluetooth, then try again.", now_ms()) }
 }
 
 priv fn picked(paths: Vec<str>, document: bool) needs { Mac } {
@@ -271,6 +300,7 @@ pub fn act(id: u64) needs { Mac } {
     match id {
         SEND_FILES => choose_files(false)
         SEND_DOCUMENT => choose_files(true)
+        SEND_AIRDROP => choose_airdrop()
         CANCEL_SEND => change(()) { mut d => d.cancel_up(now_ms()) }
         CANCEL_DOWNLOAD => change(()) { mut d => d.cancel_down(now_ms()) }
         _ => {
