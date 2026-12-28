@@ -1,0 +1,90 @@
+namespace phone
+
+/// 2026-12-28 20:00 in India.
+priv const EVENING: i64 = 1_798_468_200_000
+priv const INDIA: i64 = 19_800_000
+priv const ONE: str = "11111111-1111-4111-8111-111111111111"
+priv const TWO_ID: str = "22222222-2222-4222-8222-222222222222"
+
+priv fn card(text: str, now: i64) -> Update { Update { key: "live", shop: "Zomato", ongoing: true, text: text.clone(), now, offset: INDIA } }
+priv fn alert(text: str, now: i64) -> Update { Update { key: "push", ongoing: false, ..card(text, now) } }
+priv fn frame_text(b: std.bytes.Bytes) -> str { b.to_str() ?? "?" }
+
+test "times in the shapes delivery apps use" {
+    for (text, want) in [
+        ("arriving in 12 mins", 12i64), ("12 min", 12), ("order arriving in 10-15 mins", 15), ("arriving in 10 – 15 minutes", 15),
+        ("10 to 12 mins away", 12), ("1 hr 5 min", 65), ("in 2 hours", 120), ("your order #4521 is 8 minutes away", 8), ("eta: 7mins", 7),
+        ("picked up 5 mins ago, arriving in 9 mins", 9), ("delayed by 10 mins. arriving in 22 mins", 22),
+    ] { std.test.assert_eq(text, minutes_left(text) ?? 0, want) }
+    for text in ["", "order #4521", "picked up 5 mins ago", "delayed by 10 mins", "2 items", "0 mins", "900 mins", "12", "10 minimum"] {
+        assert minutes_left(text) is .None
+    }
+}
+
+test "clock times land on the right day" {
+    assert clock_arrival("arriving by 8:45 pm", EVENING, INDIA) == .Some(EVENING + 45 * MINUTE)
+    assert clock_arrival("arriving by 8:45", EVENING, INDIA) == .Some(EVENING + 45 * MINUTE)
+    assert clock_arrival("expected at 20:45", EVENING, INDIA) == .Some(EVENING + 45 * MINUTE)
+    assert clock_arrival("delivery by 9 pm", EVENING, INDIA) == .Some(EVENING + 60 * MINUTE)
+    assert clock_arrival("arriving by 12:10 am", EVENING, INDIA) == .Some(EVENING + 250 * MINUTE)
+    for text in ["8:45 pm", "arriving by 9 am", "arriving by 25:10", "arriving by 8:75 pm", "deliver 2 items"] {
+        assert clock_arrival(text, EVENING, INDIA) is .None
+    }
+}
+
+test "stages, and promises that are not deliveries yet" {
+    for (text, want) in [
+        ("your order has been delivered", Stage.Delivered), ("order delivered. enjoy your meal!", .Delivered),
+        ("your order will be delivered in 10 mins", .Unknown), ("ravi has picked up your order", .Coming),
+        ("your order is on the way", .Coming), ("your food is being prepared", .Preparing), ("order confirmed", .Placed),
+        ("your order was cancelled", .Canceled), ("rate us", .Unknown),
+    ] { assert stage_of(text) == want }
+    assert shop("com.application.zomato") == "Zomato" && shop("in.swiggy.android") == "Swiggy" && shop("com.grofers.customerapp") == "Blinkit"
+    assert shop("com.whatsapp") == "" && shop("in.swiggy.android.fake") == ""
+}
+
+test "one order from the kitchen to the door" {
+    let d = Deliveries {}
+    let first = frame_text(d.posted(card("Your food is being prepared\nArriving in 30 mins", EVENING), ONE))
+    assert first == "{\"kind\":\"delivery\",\"id\":\"$ONE\",\"app\":\"Zomato\",\"state\":\"preparing\",\"eta\":${EVENING + 30 * MINUTE}}\n"
+    // Reposting the same card is not news, and does not move the arrival.
+    assert d.posted(card("Your food is being prepared\nArriving in 30 mins", EVENING + 20_000), TWO_ID).len() == 0
+    let second = frame_text(d.posted(card("On the way\n12 mins", EVENING + 15 * MINUTE), TWO_ID))
+    assert second.contains(ONE) && second.contains("\"coming\"") && second.contains("${EVENING + 27 * MINUTE}")
+    // A plain alert about the same order updates it rather than adding one.
+    assert frame_text(d.posted(alert("Your order is arriving in 5 mins", EVENING + 20 * MINUTE), TWO_ID)).contains(ONE)
+    assert d.removed("push").len() == 0
+    assert frame_text(d.posted(alert("Your order has been delivered", EVENING + 26 * MINUTE), TWO_ID)).contains("\"delivered\"")
+    assert d.removed("live").len() == 0 && d.snapshot(TWO_ID).len() == 1
+}
+
+test "ads and chatter never become orders" {
+    let d = Deliveries {}
+    for text in [
+        "Groceries in 10 minutes! Order now", "Craving biryani? 60% OFF, delivered in 30 mins", "Your cart is waiting", "Free delivery on your next order, arriving in 10 mins",
+        "Rate your last order", "Your order has been delivered", "Your order was cancelled", "",
+    ] { assert d.posted(alert(text, EVENING), ONE).len() == 0 }
+    assert d.posted(card("Finding stores near you", EVENING), ONE).len() == 0
+    assert d.snapshot(TWO_ID).len() == 1
+}
+
+test "countdowns, several orders, ends and forgetting" {
+    let d = Deliveries {}
+    let exact = EVENING + 754_000
+    assert frame_text(d.posted(Update { countdown: exact, ..card("Arriving soon", EVENING) }, ONE)).contains("$exact")
+    assert frame_text(d.posted(Update { key: "other", ..card("Arriving in 9 mins", EVENING) }, TWO_ID)).contains(TWO_ID)
+    // With two live orders a plain alert cannot say which it means.
+    assert d.posted(alert("Your order is arriving in 3 mins", EVENING), "33333333-3333-4333-8333-333333333333").len() != 0
+    assert d.snapshot(ONE).len() == 4
+    assert frame_text(d.removed("live")) == "{\"kind\":\"deliveryEnd\",\"id\":\"$ONE\"}\n"
+    assert frame_text(d.posted(Update { key: "other", ..card("Order cancelled", EVENING) }, ONE)).contains("deliveryEnd")
+    assert d.posted(card("hello", EVENING + 4 * 3_600_000), ONE).len() == 0 && d.snapshot(ONE).len() == 1
+    d.clear()
+}
+
+test "every delivery frame passes the shared rules" {
+    let d = Deliveries {}
+    let _ = d.posted(card("Arriving in 9 mins", EVENING), ONE)
+    for f in d.snapshot(TWO_ID) { assert wire.frame(f.view_of()[0..f.len() - 1], true).is_some() }
+    assert wire.frame(std.bytes.of_str("{\"kind\":\"deliveryEnd\",\"id\":\"$ONE\"}"), true).is_some()
+}

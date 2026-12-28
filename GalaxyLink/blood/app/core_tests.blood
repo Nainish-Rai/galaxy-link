@@ -202,7 +202,7 @@ test "a lost transport restarts, quitting does not" {
 test "the connection test reports what came back" {
     let c = linked()
     c.click(TEST_LINK)
-    assert c.did() == "send {\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true,\"presence\":true}|Timer.Probe 5000|" && c.m.probe == "Checking…"
+    assert c.did() == "send {\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true}|Timer.Probe 5000|" && c.m.probe == "Checking…"
     c.say("{\"kind\":\"test\"}")
     assert c.m.probe == "Phone responded" && c.m.tests == 1
     c.fire(.Probe, 0)
@@ -270,7 +270,7 @@ priv fn modern() -> Core {
     c
 }
 priv fn frames(mut c: Core) -> str {
-    for k in ["photoResult", "photoThumb", "webcamState", "webcamFrame", "hotspotResult", "presence", "lockMac", "dismissResult", "dismissRefresh", "dropStart", "dropChunk", "dropEnd", "dropAck", "dropCancel", "handoff", "handoffResult", "replyResult", "replyRefresh"] {
+    for k in ["photoResult", "photoThumb", "webcamState", "webcamFrame", "hotspotResult", "presence", "lockMac", "delivery", "deliveryEnd", "deliveryReset", "dismissResult", "dismissRefresh", "dropStart", "dropChunk", "dropEnd", "dropAck", "dropCancel", "handoff", "handoffResult", "replyResult", "replyRefresh"] {
         c.say("{\"kind\":\"$k\"}")
     }
     c.did()
@@ -279,7 +279,7 @@ priv fn frames(mut c: Core) -> str {
 test "2.0 frames reach their package only within a capable session" {
     let c = modern()
     let shared = "Feature.Share dropStart|Feature.Share dropChunk|Feature.Share dropEnd|Feature.Share dropAck|Feature.Share dropCancel|Feature.Notices handoff|Feature.Notices handoffResult|Feature.Notices replyResult|Feature.Notices replyRefresh|"
-    let result = "Feature.Auto hotspotResult|Feature.Auto presence|Feature.Auto lockMac|Feature.Notices dismissResult|Feature.Notices dismissRefresh|"
+    let result = "Feature.Auto hotspotResult|Feature.Auto presence|Feature.Auto lockMac|Feature.Orders delivery|Feature.Orders deliveryEnd|Feature.Orders deliveryReset|Feature.Notices dismissResult|Feature.Notices dismissRefresh|"
     let photo = "Feature.Photos photoResult|Feature.Photos photoThumb|"
     assert frames(mut c) == "${photo}Feature.Photos webcamState|Feature.Photos webcamFrame|$result$shared"
     c.m.sleeping = true
@@ -334,7 +334,7 @@ test "sleep stops the camera features and waking asks again" {
     c.say(TWO)
     assert c.did() == "share true true true|offer true true false false true wifi|"
     c.woke()
-    assert c.did() == "send {\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true}|"
+    assert c.did() == "send {\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true}|"
 }
 
 test "our own notices follow both alert switches" {

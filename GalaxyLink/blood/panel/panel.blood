@@ -26,6 +26,8 @@ pub struct PanelState {
     pub hotspot: bool = false, pub testing: bool = false
     pub route: str = "", pub issue: str = ""
     pub battery: i64 = -1
+    /// Orders on their way and when the first arrives, or empty.
+    pub order: str = "", pub order_time: str = ""
     pub test_result: str = "", pub notice: str = ""
 }
 
@@ -33,15 +35,16 @@ pub struct PanelState {
 pub enum PanelAction {
     PhotoRequest, All, Send, Transfer, Call, Media, Camera, Photos, ViewCamera,
     History, EnableHistory, Handoff, Find, Silence, Connection, Hotspot,
-    SyncText, SyncAlerts, Bluetooth, Mobile, Test, Automations, Calls,
+    SyncText, SyncAlerts, Bluetooth, Mobile, Test, Automations, Calls, Orders,
 }
 
-priv const NAMES: [(PanelAction, str); 23] = [
+priv const NAMES: [(PanelAction, str); 24] = [
     (.PhotoRequest, "photoRequest"), (.All, "all"), (.Send, "send"), (.Transfer, "transfer"), (.Call, "call"),
     (.Media, "media"), (.Camera, "camera"), (.Photos, "photos"), (.ViewCamera, "viewCamera"), (.History, "history"),
     (.EnableHistory, "enableHistory"), (.Handoff, "handoff"), (.Find, "find"), (.Silence, "silence"),
     (.Connection, "connection"), (.Hotspot, "hotspot"), (.SyncText, "syncText"), (.SyncAlerts, "syncAlerts"),
     (.Bluetooth, "bluetooth"), (.Mobile, "mobile"), (.Test, "test"), (.Automations, "automations"), (.Calls, "calls"),
+    (.Orders, "orders"),
 ]
 
 pub fn PanelAction.name(a: PanelAction) -> str {
@@ -103,7 +106,9 @@ priv fn primary(s: PanelState) -> (PanelAction, str, str) {
 }
 
 priv fn home(s: PanelState) -> Vec<Line> {
-    let v: Vec<Line> = [
+    let v: Vec<Line> = []
+    if !s.order.is_empty() { v.push(Line { action: .Orders, title: s.order.clone(), icon: "bag", hint: s.order_time.clone() }) }
+    let rest: Vec<Line> = [
         Line { action: .Photos, title: "Recent photos", icon: "photo.on.rectangle", enabled: s.can_browse },
         Line { action: .Camera, title: "Take a photo", icon: "camera", enabled: s.can_browse && !s.photo_pending },
         Line {
@@ -116,6 +121,7 @@ priv fn home(s: PanelState) -> Vec<Line> {
             hint: if s.preview { "View" } else if s.connected && !s.webcam { "Wi-Fi required" } else { "" }
         },
     ]
+    v.append_move(move rest)
     if s.media { v.push(Line { action: .Media, title: "Media controls", icon: "playpause" }) }
     v.push(Line {
         action: if s.ringing { .Silence } else { .Find }

@@ -42,6 +42,10 @@ struct App {
     /// The Handoff menu open beside its row, and how many checks found the pointer elsewhere.
     beside: Option<ns.Obj> = .None
     strayed: u64 = 0
+    orders: Orders = Orders {}
+    /// Whether the orders' clock runs, and what stands beside the icon.
+    counting: bool = false
+    beside_icon: str = ""
     /// The newest received file's notice ID and path.
     last_drop: Option<(str, str)> = .None
     poll: Option<ns.Obj> = .None
@@ -151,6 +155,7 @@ priv fn refresh() needs { Mac } {
             std.sys.IoError { .. } => edit(()) { mut a => a.saved = "" }
         }
     }
+    show_orders()
     refresh_panel()
     if (read(false) { a => a.open }) { rebuild() }
 }
@@ -207,7 +212,7 @@ priv fn carry_out(move e: Effect) needs { Mac } {
         .Send { line, then } => if link_send(line) { event() { mut core => core.accepted(then) } }
         .SendAddress => {
             let address = if system() { calls.pairing_address() } else { "" }
-            let _ = link_send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"pairingAddress\":${quoted(address)}}\n")
+            let _ = link_send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true,\"pairingAddress\":${quoted(address)}}\n")
         }
         .After { ms, timer, token } => ns.main_after(ms, timer_code(timer) + token * 8, Kit.cb_timer())
         .Publish => publish()

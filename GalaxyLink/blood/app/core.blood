@@ -15,7 +15,7 @@ enum Sent { Nothing, Clip }
 
 /// The package that handles a 2.0 frame.
 @derive(Copy, Eq, Show)
-enum Feature { Share, Notices, Photos, Auto }
+enum Feature { Share, Notices, Photos, Auto, Orders }
 
 /// What the notice features may do. `None` leaves a feature as it is.
 @derive(Copy, Eq, Show)
@@ -291,6 +291,10 @@ fn Core.link_frame(mut c: Core, line: [u8], now_ms: u64, board: i64) {
             if c.m.connected && c.m.version_two { c.frame(.Auto, line) }
             return
         }
+        "delivery" | "deliveryEnd" | "deliveryReset" => {
+            if c.m.connected && c.m.version_two { c.frame(.Orders, line) }
+            return
+        }
         "dismissResult" | "dismissRefresh" => {
             if c.m.connected && c.m.version_two { c.frame(.Notices, line) }
             return
@@ -440,7 +444,7 @@ fn Core.slept(mut c: Core) {
 
 fn Core.woke(mut c: Core) {
     c.m.sleeping = false
-    if c.m.connected { c.send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true}") }
+    if c.m.connected { c.send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true}") }
     c.dirty = true
 }
 
@@ -563,7 +567,7 @@ fn Core.test_fallback(mut c: Core) {
 fn Core.test_link(mut c: Core) {
     if !c.m.connected { return }
     c.m.probe = "Checking…"
-    c.send("{\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true,\"presence\":true}")
+    c.send("{\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true}")
     c.push(.After { ms: 5_000, timer: .Probe, token: 0 })
     c.dirty = true
 }

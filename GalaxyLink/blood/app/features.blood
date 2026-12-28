@@ -100,6 +100,7 @@ fn deliver(to: Feature, line: str) needs { Mac } {
         .Notices => notices.receive(bytes)
         .Photos => photos.receive(bytes)
         .Auto => auto.receive(bytes)
+        .Orders => order_heard(bytes)
     }
 }
 
@@ -129,6 +130,73 @@ fn observe() needs { Mac } {
     auto.proximity_observe(s.0, s.1, hands.connected)
 }
 
+// Orders
+
+priv const TICK_MS: u64 = 10_000
+priv const SQUARE: f64 = -2.0
+priv const VARIABLE: f64 = -1.0
+priv const IMAGE_ONLY: u64 = 1
+priv const IMAGE_LEFT: u64 = 2
+
+priv fn wall() -> i64 needs { Mac } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn order_heard(line: [u8]) needs { Mac } {
+    let now = wall()
+    let news = edit(false) { mut a => a.orders.hear(line, now) }
+    if news { orders_changed(now) }
+}
+
+/// Announces what came close, redraws and keeps the clock running while there are orders.
+priv fn orders_changed(now: i64) needs { Mac } {
+    let near: Vec<(str, str, i64)> = edit([]) { mut a => a.orders.arriving(now) }
+    let start = edit(false) { mut a =>
+        if a.counting || a.orders.list.is_empty() { return false }
+        a.counting = true
+        true
+    }
+    if start { ns.main_after(TICK_MS, 0, Kit.cb_orders_tick()) }
+    event() { mut c =>
+        c.dirty = true
+        for n in near { c.announce("local.galaxylink.order.${n.0}", "${n.1} is almost here", "Arriving in about ${duration(n.2)}.") }
+    }
+}
+
+@c_fn("gl_app_orders_tick")
+pub fn on_orders_tick(ctx: u64) {
+    provide { Mac } {
+        ns.pooled() {
+            let now = wall()
+            edit(()) { mut a =>
+                a.counting = false
+                let _ = a.orders.prune(now)
+            }
+            orders_changed(now)
+        }
+    }
+}
+
+/// Puts the first order's time beside the icon. The item is square without one.
+fn show_orders() needs { Mac } {
+    let now = wall()
+    let next: Option<str> = take() { mut a =>
+        let t = a.orders.title(now)
+        if t == a.beside_icon { return .None }
+        a.beside_icon = t.clone()
+        .Some(t)
+    }
+    let .Some(t) = next else { return }
+    let .Some(item) = peek() { a => a.item } else { return }
+    let .Some(b) = Kit.button(item) else { return }
+    Kit.set_title(b, ns.text(t))
+    Kit.set_image_position(b, if t.is_empty() { IMAGE_ONLY } else { IMAGE_LEFT })
+    Kit.set_length(item, if t.is_empty() { SQUARE } else { VARIABLE })
+}
+
+priv fn order_rows() -> Vec<state.Row> needs { Mac } {
+    let now = wall()
+    read([]) { a => a.orders.rows(now) }
+}
+
 /// Every feature's `status.json` pairs, in Swift's merge order.
 fn feature_status() -> Vec<(str, str)> needs { Mac } {
     let out = share.status()
@@ -136,6 +204,7 @@ fn feature_status() -> Vec<(str, str)> needs { Mac } {
     out.append_move(move history.status())
     out.append_move(move photos.status())
     out.append_move(move auto.status())
+    out.push(("deliveries", "${read(0u64) { a => a.orders.list.len() }}"))
     out
 }
 
@@ -143,6 +212,7 @@ fn parts() -> Parts needs { Mac } {
     let camera = photos.photo_rows()
     camera.append_move(move photos.webcam_rows())
     Parts {
+        orders: order_rows()
         controls: edit([]) { mut a => a.core.controls.rows() }, calls: calls.row()
         share: share.rows(), handoff: notices.handoff_rows(), photos: move camera, camera: photos.camera_rows()
         history: history.rows(), hotspot: auto.hotspot_rows(), automations: automation_rows()
@@ -242,6 +312,8 @@ fn panel_state() -> panel.PanelState needs { Mac } {
     let tether = auto.hotspot_ready()
     let photo_note = photos.feedback()
     let tether_note = auto.hotspot_feedback()
+    let now = wall()
+    let order = read(("", "")) { a => a.orders.line(now) }
     edit(panel.PanelState {}) { mut a =>
         let m = a.core.m
         let phone = a.core.controls.status()
@@ -260,6 +332,7 @@ fn panel_state() -> panel.PanelState needs { Mac } {
                 .Some(.Hotspot) => tether_note.clone()
                 _ => ""
             }
+            order: order.0.clone(), order_time: order.1.clone()
             media: phone.media_active, call: phone.call_state != "idle" || (hands.connected && hands.call != "idle")
             transfer: is_on(files, "dropSending") || is_on(files, "dropReceiving"), clipboard: smart
             sync_text: m.sync_text, sync_alerts: m.sync_alerts, bluetooth: m.bluetooth_on, mobile: m.mobile_on
@@ -324,6 +397,7 @@ fn choose(action: panel.PanelAction) needs { Mac } {
         }
         .Handoff => pop_up(handoff_choices())
         .Transfer => pop_up(share.rows())
+        .Orders => pop_up(order_rows())
         .PhotoRequest => pop_up(photos.photo_rows())
         .All | .Connection => if (peek() { a => a.menu }) is .Some(m) {
             rebuild()

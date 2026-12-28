@@ -62,6 +62,12 @@ To lock at once, choose **Automations → Lock Mac Now** or tap **Lock Mac** in 
 
 This sends the macOS Lock Screen shortcut. It never unlocks the computer. Signal loss or turning off Bluetooth on the phone can look like walking away. Wi-Fi and mobile data alone cannot arm it. Keep your usual macOS lock and password settings.
 
+### Delivery times
+
+When an order from Zomato, Swiggy, Instamart, Blinkit, Zepto, bigbasket, bbnow, Domino’s, EatSure or Uber Eats is on its way, the Mac shows the minutes left beside the menu bar icon. The panel and the full menu list every order. A notification appears once when an order is about five minutes away.
+
+The phone reads the notifications these apps already show, so their order notifications must be on and Galaxy Link needs notification access. It sends the app’s name, the stage and the arrival time. What you ordered and from where stays on the phone. Turn it off with **Delivery times on Mac** in the phone helper’s settings. The apps can change their wording at any time, and an order whose notification has no time shows its stage only. The countdown keeps running if the phone disconnects, but cannot learn about delays until it returns.
+
 ### Instant Hotspot
 
 Open **Galaxy Hotspot → Request Galaxy Hotspot**. The Galaxy shows a 90-second request. Tap it or **Open Mobile Hotspot settings** in the phone helper. Switch on Mobile Hotspot yourself, then select it in the Mac Wi-Fi menu. An acknowledgment confirms that settings opened. Connection and internet access still depend on your Samsung and carrier settings. Mobile data charges may apply.

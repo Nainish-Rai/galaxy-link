@@ -9,6 +9,7 @@ pub struct App {
     priv alerts: Alerts = Alerts {}
     priv hotspot: Hotspot = Hotspot {}
     priv share: Share = Share {}
+    priv deliveries: Deliveries = Deliveries {}
     priv routes: wire.Routes = wire.Routes.new()
 }
 
@@ -201,6 +202,19 @@ pub fn run(mut s: App, op: i32, mut a: Args, mut r: Reply) fails { std.Malformed
             let route = a.int()?.to_u64()
             r.flag(s.hotspot.consume(a.text()?, elapsed, route))
         }
+        60 => {
+            let u = Update {
+                key: a.text()?, shop: shop(a.text()?), ongoing: a.flag()?, text: a.text()?, countdown: a.int()?, now: a.int()?, offset: a.int()?,
+            }
+            r.bytes(s.deliveries.posted(u, a.text()?).view_of())
+        }
+        61 => r.bytes(s.deliveries.removed(a.text()?).view_of())
+        62 => {
+            let all = s.deliveries.snapshot(a.text()?)
+            r.int(all.len().to_i64())
+            for f in all { r.bytes(f.view_of()) }
+        }
+        63 => s.deliveries.clear()
         _ => if op >= 200 { run_share(mut s.share, op, mut a, mut r)? }
     }
 }
@@ -218,7 +232,7 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
                 .Ping => r.int(2)
                 .Route { active } => { r.int(3); r.flag(active) }
                 .Control => r.int(4)
-                .Probe { address, continuity, v2, image, presence } => {
+                .Probe { address, continuity, v2, image, presence, deliveries } => {
                     r.int(5)
                     r.flag(image)
                     r.int(choice(continuity))
@@ -226,6 +240,7 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
                     r.flag(address.is_some())
                     r.text(address ?? "")
                     r.flag(presence)
+                    r.flag(deliveries)
                 }
                 .Feature { kind } => { r.int(8); r.text(kind) }
                 .Ack { job, progress, diagnostic, offset } => { r.int(6); r.text(job); r.flag(progress); r.flag(diagnostic); r.int(offset) }
@@ -306,6 +321,7 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
             let line = a.text()?
             r.text(lock_answer(std.bytes.of_str(line), a.text()?))
         }
+        129 => r.flag(!shop(a.text()?).is_empty())
         130 => {
             let which: Retry = match a.int()? { 1 => .Wifi, 2 => .Bluetooth, _ => .Mobile }
             r.int(backoff(which, a.int()?))

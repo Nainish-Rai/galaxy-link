@@ -32,7 +32,7 @@ pub enum Inbound {
     Route { active: bool },
     Control,
     /// Older Macs leave out `continuity` and `v2`. An absent field keeps what the session already said.
-    Probe { address: Option<str>, continuity: Option<bool>, v2: Option<bool>, image: bool, presence: bool },
+    Probe { address: Option<str>, continuity: Option<bool>, v2: Option<bool>, image: bool, presence: bool, deliveries: bool },
     /// For the feature that owns `kind`, which reads the line itself.
     Feature { kind: str },
     /// `job` is empty for a text receipt.
@@ -64,7 +64,7 @@ pub fn inbound(line: [u8]) -> Inbound {
         let address: Option<str> = if v.get_view("pairingAddress") is .Some(_) { .Some(text_at(v, "pairingAddress") ?? "") } else { .None }
         return .Probe {
             address, continuity: offered(v, "continuity"), v2: offered(v, "v2"), image: flag_at(v, "imageTest") ?? false,
-            presence: flag_at(v, "presence") ?? false,
+            presence: flag_at(v, "presence") ?? false, deliveries: flag_at(v, "deliveries") ?? false,
         }
     }
     if kind == "clip" { return .Clip { text: text_at(v, "text") ?? "" } }

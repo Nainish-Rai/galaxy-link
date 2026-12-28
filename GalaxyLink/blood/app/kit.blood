@@ -18,6 +18,8 @@ priv extern service Kit {
     @objc_class("NSStatusBar") fn bar_cls() -> ns.Cls
     @objc("systemStatusBar") fn system_bar(c: ns.Cls) -> ns.Obj
     @objc("statusItemWithLength:") fn status_item(b: ns.Obj, length: f64) -> ns.Obj
+    @objc("setLength:") fn set_length(i: ns.Obj, length: f64)
+    @objc("setImagePosition:") fn set_image_position(b: ns.Obj, p: u64)
     @objc("button") fn button(i: ns.Obj) -> Option<ns.Obj>
     @objc("sendActionOn:") fn send_action_on(b: ns.Obj, events: u64) -> i64
     @objc("bounds") fn bounds(v: ns.Obj) -> ns.Rect
@@ -223,6 +225,7 @@ priv extern service Kit {
     @c_symbol("gl_app_hover") fn cb_hover() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_hover_menu") fn cb_hover_menu() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_hover_watch") fn cb_hover_watch() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_orders_tick") fn cb_orders_tick() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_ask") fn cb_ask() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_terminate") fn cb_terminate() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_decode") fn cb_decode() -> std.ffi.CFn<fn(u64) -> ()>

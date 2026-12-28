@@ -157,6 +157,13 @@ test "malformed companion messages" {
 /// Valid from one side and refused from the other.
 priv fn only_from(line: str, phone: bool) -> bool { normal(line, phone) != "" && normal(line, !phone) == "" }
 
+test "deliveries" {
+    assert only_from("{\"kind\":\"delivery\",\"id\":\"$ID\",\"app\":\"Zomato\",\"state\":\"coming\",\"eta\":0}", true)
+    for kind in ["deliveryEnd", "deliveryReset"] { assert only_from("{\"kind\":\"$kind\",\"id\":\"$ID\"}", true) }
+    for body in ["\"app\":\"\",\"state\":\"coming\",\"eta\":0", "\"app\":\"Zomato\",\"state\":\"lost\",\"eta\":0", "\"app\":\"Zomato\",\"state\":\"coming\",\"eta\":-1",
+        "\"app\":\"Zomato\",\"state\":\"coming\"", "\"app\":\"Zomato\",\"state\":\"coming\",\"eta\":0,\"items\":\"2\""] { never("{\"kind\":\"delivery\",\"id\":\"$ID\",$body}") }
+}
+
 test "presence and locking" {
     assert only_from("{\"kind\":\"presence\",\"id\":\"$ID\",\"at\":7}", false)
     assert only_from("{\"kind\":\"presence\",\"id\":\"$ID\",\"signal\":72}", true)

@@ -162,6 +162,10 @@ final class Link implements Runnable {
         Channel route = channel();
         return route != null && route.continuity && route.v2 && route.presence;
     }
+    static boolean supportsDeliveries() {
+        Channel route = channel();
+        return route != null && route.continuity && route.v2 && route.deliveries;
+    }
     /** Reads the live Bluetooth signal in dBm, if there is one, on the radio's own thread. */
     static void readSignal(java.util.function.IntConsumer result) {
         Link link = active;
@@ -484,7 +488,7 @@ final class Link implements Runnable {
         final long id = last.incrementAndGet();
         final Medium medium;
         final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(32);
-        boolean continuity, v2, presence;
+        boolean continuity, v2, presence, deliveries;
         String pairingAddress = "";
         Channel(Medium medium) { this.medium = medium; }
 
@@ -582,11 +586,12 @@ final class Link implements Runnable {
                             long continuity = message.number(), v2 = message.number();
                             boolean named = message.flag();
                             String text = message.text(), address = named ? text : null;
-                            boolean presence = message.flag();
+                            boolean presence = message.flag(), deliveries = message.flag();
                             MAIN.post(() -> {
                                 if (active != this) return;
                                 channel.probe(continuity, v2, address);
                                 channel.presence = presence;
+                                channel.deliveries = deliveries;
                                 if (selected == channel) Bridge.probed(app, image);
                             });
                             break;

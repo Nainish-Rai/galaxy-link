@@ -43,3 +43,7 @@ class PhoneDismiss {
     static void receive(Context c,JSONObject m){AlertActions.dismiss(c,m.line());}
     static void stateChanged(Context c){AlertActions.stateChanged(c);}
 }
+class PhoneDeliveries {
+    static void start(Alerts a) {} static void stop() {}
+    static void posted(Alerts a, StatusBarNotification s) {} static void removed(Alerts a, StatusBarNotification s) {}
+}

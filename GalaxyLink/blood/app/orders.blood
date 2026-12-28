@@ -1,0 +1,133 @@
+/// Orders on their way, as the phone reports them. Times are wall-clock milliseconds. They count
+/// down here, so they stay right while the phone is quiet or out of reach.
+namespace app
+
+struct Order { id: str, shop: str, stage: str, eta: i64, heard: i64, told: bool = false }
+struct Orders {
+    list: Vec<Order> = []
+    /// Orders announced before the phone started over, so they are not announced twice.
+    told: Vec<str> = []
+}
+
+priv const MINUTE: i64 = 60_000
+/// How long a delivered order, one past its time and one without a time stay without news.
+priv const DONE: i64 = 5 * MINUTE
+priv const OVERDUE: i64 = 45 * MINUTE
+priv const SILENT: i64 = 90 * MINUTE
+priv const MOST_ORDERS: u64 = 8
+/// Say so once when an order is this close.
+priv const NEAR: i64 = 5
+
+/// Whole minutes left, rounded up, and 0 once the time has come. None without a time.
+fn Order.minutes(o: Order, now: i64) -> Option<i64> {
+    if o.eta == 0 || o.stage == "delivered" { return .None }
+    .Some(std.num.max((o.eta - now + MINUTE - 1) / MINUTE, 0))
+}
+
+fn duration(minutes: i64) -> str {
+    if minutes <= 0 { "now" } else if minutes < 60 { "$minutes min" }
+    else if minutes % 60 == 0 { "${minutes / 60} h" } else { "${minutes / 60} h ${minutes % 60} min" }
+}
+
+/// The time, or the stage in a word when there is none.
+fn Order.brief(o: Order, now: i64) -> str {
+    match o.minutes(now) {
+        .Some(m) => duration(m)
+        .None => match o.stage { "delivered" => "Delivered", "coming" => "On the way", "preparing" => "Preparing", "placed" => "Confirmed", _ => "Active" }
+    }
+}
+
+priv fn Order.stale(o: Order, now: i64) -> bool {
+    let quiet = now - o.heard
+    if o.stage == "delivered" { quiet > DONE } else if o.eta != 0 { now - o.eta > OVERDUE && quiet > OVERDUE } else { quiet > SILENT }
+}
+
+/// Takes a frame `wire` accepted. True if anything changed.
+fn Orders.hear(mut o: Orders, line: [u8], now: i64) -> bool {
+    let j = std.json.Cursor.new(line)
+    let id = j_str(j, "id") ?? ""
+    match j_str(j, "kind") ?? "" {
+        "deliveryReset" => {
+            o.told.clear()
+            for x in o.list { if x.told { o.told.push(x.id.clone()) } }
+            // A delivered one stays a moment.
+            o.list.retain { x => x.stage == "delivered" }
+            true
+        }
+        "deliveryEnd" => {
+            let before = o.list.len()
+            o.list.retain { x => x.id != id }
+            o.list.len() != before
+        }
+        "delivery" => {
+            let next = Order { id: id.clone(), shop: j_str(j, "app") ?? "", stage: j_str(j, "state") ?? "", eta: j_int(j, "eta") ?? 0, heard: now }
+            for i in 0..o.list.len() {
+                if o.list[i].id != id { continue }
+                next.told = o.list[i].told
+                o.list[i] = next
+                return true
+            }
+            if o.list.len() >= MOST_ORDERS { return false }
+            for t in o.told { if t == id { next.told = true } }
+            o.list.push(next)
+            true
+        }
+        _ => false
+    }
+}
+
+/// Drops what is over. True if anything went.
+fn Orders.prune(mut o: Orders, now: i64) -> bool {
+    let before = o.list.len()
+    o.list.retain { x => !x.stale(now) }
+    o.list.len() != before
+}
+
+/// The shops that just came within `NEAR` minutes, each once.
+fn Orders.arriving(mut o: Orders, now: i64) -> Vec<(str, str, i64)> {
+    let out: Vec<(str, str, i64)> = []
+    for i in 0..o.list.len() {
+        let x = o.list[i].clone()
+        let .Some(m) = x.minutes(now) else { continue }
+        if x.told || x.stage != "coming" || m > NEAR || m == 0 { continue }
+        o.list[i].told = true
+        out.push((x.id, x.shop, m))
+    }
+    out
+}
+
+/// Soonest first. Those without a time come after, and delivered ones last.
+fn Orders.sorted(o: Orders) -> Vec<Order> {
+    let out = o.list.clone()
+    out.sort_by { (a: Order, b: Order) -> Ordering => a.rank().cmp(b.rank()) }
+    out
+}
+priv fn Order.rank(o: Order) -> i64 {
+    if o.stage == "delivered" { std.i64.MAX } else if o.eta == 0 { std.i64.MAX - 1 } else { o.eta }
+}
+
+/// What stands beside the menu bar icon, or empty.
+fn Orders.title(o: Orders, now: i64) -> str {
+    let all = o.sorted()
+    if all.is_empty() || all[0].stage == "delivered" { return "" }
+    match all[0].minutes(now) { .Some(m) => duration(m), .None => "" }
+}
+
+/// The panel's line: the shops, and the first one's time.
+fn Orders.line(o: Orders, now: i64) -> (str, str) {
+    let all = o.sorted()
+    if all.is_empty() { return ("", "") }
+    (if all.len() == 1 { "${all[0].shop} order" } else { "${all[0].shop} + ${all.len() - 1} more" }, all[0].brief(now))
+}
+
+fn Orders.rows(o: Orders, now: i64) -> Vec<state.Row> {
+    let out: Vec<state.Row> = []
+    for x in o.sorted() {
+        let stage = Order { eta: 0, ..x.clone() }.brief(now)
+        out.push(state.Row {
+            title: "${x.shop}  ·  ${x.brief(now)}", symbol: "bag"
+            subtitle: if x.minutes(now) == .Some(0) { "Should be here any moment" } else if x.minutes(now) is .Some(_) { stage } else { "" }
+        })
+    }
+    out
+}

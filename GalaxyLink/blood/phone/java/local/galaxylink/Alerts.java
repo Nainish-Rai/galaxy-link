@@ -18,6 +18,7 @@ public final class Alerts extends NotificationListenerService {
         Bridge.listenerChanged(this);
         PhoneMedia.start(this);
         PhoneCalls.start(this);
+        PhoneDeliveries.start(this);
     }
     public void onListenerDisconnected() {
         if (!bound) return;
@@ -27,11 +28,13 @@ public final class Alerts extends NotificationListenerService {
         Bridge.listenerChanged(this);
         PhoneMedia.stop();
         PhoneCalls.stop();
+        PhoneDeliveries.stop();
     }
     public void onDestroy() { onListenerDisconnected(); super.onDestroy(); }
 
     public void onNotificationPosted(StatusBarNotification sbn) {
         PhoneCalls.posted(sbn);
+        PhoneDeliveries.posted(this,sbn);
         Notification n=sbn.getNotification();
         if (Notification.CATEGORY_CALL.equals(n.category) && sbn.getUser().equals(Process.myUserHandle()) &&
                 (n.flags & Notification.FLAG_GROUP_SUMMARY)==0) PhoneFinder.stop(this);
@@ -47,6 +50,7 @@ public final class Alerts extends NotificationListenerService {
     }
     public void onNotificationRemoved(StatusBarNotification sbn) {
         PhoneCalls.removed(sbn);
+        PhoneDeliveries.removed(this,sbn);
         Core.call(Core.NOTICE_REMOVED,sbn.getKey(),sbn.getPostTime());
         flushRemovals();
     }

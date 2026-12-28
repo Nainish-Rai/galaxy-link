@@ -1,0 +1,256 @@
+/// Reads order updates that delivery apps post as notifications: how far along an order is and when
+/// it should arrive. The apps document neither their wording nor their layouts, so this looks for
+/// times and order words in any text the notification shows, and says nothing when unsure.
+namespace phone
+
+/// Package names and the names to show.
+priv const SHOPS: [(str, str); 12] = [
+    ("com.application.zomato", "Zomato"), ("in.swiggy.android", "Swiggy"), ("in.swiggy.android.instamart", "Instamart"),
+    ("com.grofers.customerapp", "Blinkit"), ("com.zeptoconsumerapp", "Zepto"), ("com.bigbasket.mobileapp", "bigbasket"),
+    ("com.bigbasket.bbinstant", "bbnow"), ("com.Dominos", "Domino’s"), ("com.done.faasos", "EatSure"),
+    ("com.ubercab.eats", "Uber Eats"), ("com.dd.doordash", "DoorDash"), ("com.dunzo.user", "Dunzo"),
+]
+pub fn shop(pkg: str) -> str {
+    for s in SHOPS { if s.0 == pkg { return s.1.clone() } }
+    ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Unknown, Placed, Preparing, Coming, Delivered, Canceled }
+priv fn Stage.name(s: Stage) -> str {
+    match s { .Placed => "placed", .Preparing => "preparing", .Coming => "coming", .Delivered => "delivered", _ => "active" }
+}
+
+priv fn any_of(text: str, words: [str]) -> bool {
+    for w in words { if text.contains(w) { return true } }
+    false
+}
+
+/// `text` is lowercase.
+pub fn stage_of(text: str) -> Stage {
+    if any_of(text, ["order cancelled", "order canceled", "been cancelled", "been canceled", "was cancelled", "was canceled"]) { return .Canceled }
+    let later = any_of(text, ["be delivered", "being delivered", "get delivered", "delivered in ", "delivered by ", "delivered at "])
+    if (text.contains("delivered") && !later) || any_of(text, ["enjoy your", "order complete"]) { return .Delivered }
+    if any_of(text, ["on the way", "on its way", "on their way", "picked up", "out for delivery", "heading to", "almost there", "has arrived", "reached your", "is nearby", "near your"]) { return .Coming }
+    if any_of(text, ["preparing", "being prepared", "packing", "being packed", "is packed", "cooking", "in the kitchen", "order is ready", "food is ready"]) { return .Preparing }
+    if any_of(text, ["order placed", "order confirmed", "order accepted", "order received", "order is confirmed", "accepted your order", "received your order"]) { return .Placed }
+    // Cards say when an order is arriving from the start, so this only counts on its own.
+    if any_of(text, ["arriving", "arrives"]) { return .Coming }
+    .Unknown
+}
+
+/// Ads use the same times and verbs as real orders.
+priv fn is_ad(text: str) -> bool {
+    any_of(text, ["% off", "offer", "coupon", "order now", "free delivery", "discount", "craving", " sale", "cashback", "deal", "try ", "shop now"])
+}
+
+@derive(Copy, Eq)
+priv enum Token { Number { n: i64 }, Word { from: u64, to: u64 }, Dash, Colon, Other }
+
+priv fn tokens(text: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let from = i
+        if is_digit(c) {
+            let n: i64 = 0
+            while i < text.len() && is_digit(text.byte(i)) {
+                if n < 100_000 { n = n * 10 + (text.byte(i) - '0').to_i64() }
+                i += 1
+            }
+            out.push(.Number { n })
+            continue
+        }
+        if (c >= 'a' && c <= 'z') || c == '\'' {
+            while i < text.len() && ((text.byte(i) >= 'a' && text.byte(i) <= 'z') || text.byte(i) == '\'') { i += 1 }
+            out.push(.Word { from, to: i })
+            continue
+        }
+        i += 1
+        // An en or em dash is three bytes.
+        if c == 0xe2 && i + 1 < text.len() && text.byte(i) == 0x80 && (text.byte(i + 1) == 0x93 || text.byte(i + 1) == 0x94) {
+            i += 2
+            out.push(.Dash)
+        } else if c == '-' { out.push(.Dash) } else if c == ':' { out.push(.Colon) } else if c != ' ' { out.push(.Other) }
+    }
+    out
+}
+
+priv fn number_at_token(t: Vec<Token>, i: u64) -> Option<i64> {
+    if i < t.len() { if t[i] is .Number { n } { return .Some(n) } }
+    .None
+}
+priv fn word_at(text: str, t: Vec<Token>, i: u64) -> str {
+    if i < t.len() { if t[i] is .Word { from, to } { return text[from..to].clone() } }
+    ""
+}
+priv fn is_minutes(w: str) -> bool { w == "min" || w == "mins" || w == "minute" || w == "minutes" || w == "m" }
+priv fn is_hours(w: str) -> bool { w == "hr" || w == "hrs" || w == "hour" || w == "hours" || w == "h" }
+
+/// The first remaining time in lowercase `text`, in minutes. A range counts as its longer end.
+pub fn minutes_left(text: str) -> Option<i64> {
+    let t = tokens(text)
+    for i in 0..t.len() {
+        let .Some(first) = number_at_token(t, i) else { continue }
+        let at = i + 1
+        let n = first
+        let joined = at < t.len() && (t[at] == .Dash || word_at(text, t, at) == "to")
+        if joined { if number_at_token(t, at + 1) is .Some(second) { n = std.num.max(first, second); at += 2 } }
+        let unit = word_at(text, t, at)
+        let total: i64 = 0
+        if is_hours(unit) {
+            total = n * 60
+            at += 1
+            if number_at_token(t, at) is .Some(extra) { if is_minutes(word_at(text, t, at + 1)) { total += extra; at += 2 } }
+        } else if is_minutes(unit) {
+            total = n
+            at += 1
+        } else { continue }
+        // "5 mins ago" and "delayed by 10 mins" are not arrivals.
+        if word_at(text, t, at) == "ago" || word_at(text, t, at) == "late" { continue }
+        if i > 1 && word_at(text, t, i - 1) == "by" && (word_at(text, t, i - 2).starts_with("delay") || word_at(text, t, i - 2) == "late") { continue }
+        if total > 0 && total <= 360 { return .Some(total) }
+    }
+    .None
+}
+
+priv const MINUTE: i64 = 60_000
+priv const DAY: i64 = 86_400_000
+
+/// A clock time such as "by 8:45 pm" as a moment, if it is within six hours. `offset` is local time
+/// minus UTC. All in milliseconds.
+pub fn clock_arrival(text: str, now: i64, offset: i64) -> Option<i64> {
+    if !any_of(text, ["arriv", "deliver", "expected", "eta", "reach", "by "]) { return .None }
+    let t = tokens(text)
+    for i in 0..t.len() {
+        let .Some(hour) = number_at_token(t, i) else { continue }
+        let minute: i64 = 0
+        let at = i + 1
+        let colon = at < t.len() && t[at] == .Colon
+        if colon {
+            let .Some(m) = number_at_token(t, at + 1) else { continue }
+            minute = m
+            at += 2
+        }
+        let half = word_at(text, t, at)
+        let named = half == "am" || half == "pm"
+        if (!colon && !named) || minute > 59 || hour > 23 || (named && (hour == 0 || hour > 12)) { continue }
+        let h = if !named { hour } else if half == "pm" { hour % 12 + 12 } else { hour % 12 }
+        let local = now + offset
+        let moment = local - local % DAY + (h * 60 + minute) * MINUTE - offset
+        // Just past midnight, or "8:45" meaning the evening.
+        let step = if named || h >= 13 { DAY } else { DAY / 2 }
+        while moment < now - 10 * MINUTE { moment += step }
+        if moment <= now + 360 * MINUTE { return .Some(moment) }
+    }
+    .None
+}
+
+/// One notification of a delivery app. `text` is everything it shows, one line per view.
+pub struct Update {
+    pub key: str = ""
+    pub shop: str = ""
+    pub ongoing: bool = false
+    pub text: str = ""
+    /// The moment a running countdown ends, or 0.
+    pub countdown: i64 = 0
+    pub now: i64 = 0
+    pub offset: i64 = 0
+}
+
+priv struct Order { key: str, id: str, shop: str, ongoing: bool, stage: Stage, eta: i64, minutes: i64, seen: i64 }
+pub struct Deliveries { priv orders: Vec<Order> = [] }
+
+/// An order nobody mentioned for this long is over, whatever became of it.
+priv const FORGET: i64 = 3 * 3_600_000
+priv const MOST_ORDERS: u64 = 8
+
+priv fn Deliveries.position(d: Deliveries, u: Update) -> Option<u64> {
+    let same: Option<u64> = .None
+    let count: u64 = 0
+    for i in 0..d.orders.len() {
+        if d.orders[i].key == u.key { return .Some(i) }
+        if d.orders[i].shop == u.shop { same = .Some(i); count += 1 }
+    }
+    // A plain alert is about the app's one live order, and so is the live card that follows it.
+    if count == 1 { if same is .Some(i) { if !u.ongoing || !d.orders[i].ongoing { return .Some(i) } } }
+    .None
+}
+
+/// What to tell the Mac about `u`, or nothing. `fresh` names a new order.
+pub fn Deliveries.posted(mut d: Deliveries, u: Update, fresh: str) -> std.bytes.Bytes {
+    let none = std.bytes.Bytes.new()
+    d.orders.retain { o => u.now - o.seen < FORGET }
+    let text = std.text.ascii_lower_str(u.text)
+    let stage = stage_of(text)
+    let minutes = minutes_left(text) ?? 0
+    let eta = if u.countdown > u.now { u.countdown } else if minutes > 0 { u.now + minutes * MINUTE } else { clock_arrival(text, u.now, u.offset) ?? 0 }
+    let at = d.position(u)
+    if at is .None {
+        if stage == .Delivered || stage == .Canceled || d.orders.len() >= MOST_ORDERS { return none }
+        if u.ongoing { if stage == .Unknown && eta == 0 { return none } }
+        else if stage == .Unknown || is_ad(text) || !(text.contains("order") || eta != 0) { return none }
+        let o = Order { key: u.key.clone(), id: fresh.clone(), shop: u.shop.clone(), ongoing: u.ongoing, stage, eta, minutes, seen: u.now }
+        let f = delivery_frame(o)
+        d.orders.push(o)
+        return f
+    }
+    let i = at ?? 0
+    let old = d.orders[i].clone()
+    if !u.ongoing && (stage == .Unknown || is_ad(text)) { return none }
+    let next = old.clone()
+    next.seen = u.now
+    if u.ongoing { next.ongoing = true; next.key = u.key.clone() }
+    if stage != .Unknown { next.stage = stage }
+    // The same "12 mins" posted again seconds later must not push the arrival back.
+    let repeated = minutes > 0 && minutes == old.minutes && eta - old.eta < MINUTE && old.eta > u.now
+    if eta != 0 && !repeated { next.eta = eta; next.minutes = minutes }
+    if stage == .Canceled {
+        let _ = d.orders.try_remove(i)
+        return end_frame(old.id)
+    }
+    d.orders[i] = next.clone()
+    if next.stage == old.stage && next.eta == old.eta { return none }
+    let f = delivery_frame(next)
+    if stage == .Delivered { let _ = d.orders.try_remove(i) }
+    f
+}
+
+/// The live card went away, so the order is over. Swiping a plain alert away says nothing.
+pub fn Deliveries.removed(mut d: Deliveries, key: str) -> std.bytes.Bytes {
+    for i in 0..d.orders.len() {
+        if d.orders[i].key == key && d.orders[i].ongoing {
+            let id = d.orders[i].id.clone()
+            let _ = d.orders.try_remove(i)
+            return end_frame(id)
+        }
+    }
+    std.bytes.Bytes.new()
+}
+
+pub fn Deliveries.clear(mut d: Deliveries) { d.orders.clear() }
+
+/// Everything a Mac that just connected should know. The first frame replaces what it had.
+pub fn Deliveries.snapshot(d: Deliveries, fresh: str) -> Vec<std.bytes.Bytes> {
+    let f = Frame.new("deliveryReset")
+    f.text("id", fresh)
+    let out: Vec<std.bytes.Bytes> = [f.done()]
+    for o in d.orders { out.push(delivery_frame(o)) }
+    out
+}
+
+/// Only the app, the stage and the time leave the phone: never what was ordered or from where.
+priv fn delivery_frame(o: Order) -> std.bytes.Bytes {
+    let f = Frame.new("delivery")
+    f.text("id", o.id)
+    f.text("app", o.shop)
+    f.text("state", o.stage.name())
+    f.int("eta", o.eta)
+    f.done()
+}
+priv fn end_frame(id: str) -> std.bytes.Bytes {
+    let f = Frame.new("deliveryEnd")
+    f.text("id", id)
+    f.done()
+}

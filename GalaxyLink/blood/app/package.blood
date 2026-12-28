@@ -67,7 +67,7 @@ Package {
             "setImage:", "setImage:forSegment:", "setLabel:forSegment:", "setMenu:", "setMessageText:",
             "setReadabilityHandler:", "setSegmentCount:", "setSegmentDistribution:", "setSegmentStyle:",
             "setStandardError:", "setStandardInput:", "setStandardOutput:", "setState:", "setString:forType:",
-            "setSubmenu:", "setSubtitle:", "setTag:", "setTag:forSegment:", "setTarget:", "setTemplate:",
+            "setSubmenu:", "setSubtitle:", "setTag:", "setTag:forSegment:", "setTarget:", "setLength:", "setImagePosition:", "setTemplate:",
             "setTerminationHandler:", "setTitle:", "setToolTip:", "setToolTip:forSegment:",
             "setTrackingMode:", "setView:", "sharedApplication", "sharedWorkspace", "signal", "standardUserDefaults",
             "statusItemWithLength:", "stop", "stringForType:", "systemStatusBar", "tag", "tagForSegment:", "terminate",

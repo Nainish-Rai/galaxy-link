@@ -167,6 +167,14 @@ test "the panel shows, updates and reports like the Swift one" {
         assert press(root, "View photo request") == "photoRequest"
         s.photo_pending = false
         s.notice = ""
+        s.order = "Zomato + 1 more"
+        s.order_time = "12 min"
+        refresh(s)
+        assert shot(window, root, folder, "order")
+        assert press(root, "Zomato + 1 more") == "orders" && press(root, "Recent photos") == "photos"
+        s.order = ""
+        refresh(s)
+        assert button(root, "Zomato + 1 more") is .None
         s.ringing = true
         refresh(s)
         assert shot(window, root, folder, "ringing")

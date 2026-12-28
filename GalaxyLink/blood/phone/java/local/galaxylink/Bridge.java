@@ -87,7 +87,7 @@ final class Bridge {
     private static int delay = 1000;
     static void retrySnapshot(Context c, String kind) {
         switch (kind) {
-            case "status": case "media": case "call": case "finder": case "alerts": break;
+            case "status": case "media": case "call": case "finder": case "alerts": case "deliveries": break;
             default: return;
         }
         if (session == null || session != Link.sessionKey()) return;
@@ -105,6 +105,7 @@ final class Bridge {
                     case "media": PhoneMedia.publish(app); break;
                     case "call": PhoneCalls.publish(app); break;
                     case "finder": PhoneFinder.publish(app); break;
+                    case "deliveries": PhoneDeliveries.publish(app); break;
                     case "alerts": AlertActions.stateChanged(app); break;
                 }
             }
@@ -139,6 +140,7 @@ final class Bridge {
             battery = null;
         }
         AlertActions.stateChanged(c);
+        PhoneDeliveries.publish(c);
         PhonePhotos.stateChanged(c);
         PhoneWebcam.stateChanged(c);
         PhoneHotspot.stateChanged(c);

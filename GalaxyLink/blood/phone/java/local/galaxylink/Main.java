@@ -21,6 +21,7 @@ public final class Main extends Activity implements GalaxyHome.Actions {
         if (!on && ("clip".equals(key) || "sync".equals(key))) ImageTransfer.cancel();
         if (!on && ("find".equals(key) || "sync".equals(key))) PhoneFinder.stop(this);
         if ("sync".equals(key)) {if(on) Bridge.start(this); else Link.stop();}
+        if ("deliveries".equals(key)) PhoneDeliveries.changed(on);
         if ("mobile".equals(key)) Link.retry();
         if ("bluetooth".equals(key)) {
             if (on && !Link.bluetoothAllowed(this)) askBluetooth();
