@@ -12,7 +12,7 @@ priv fn Walk.arm(mut w: Walk) -> bool {
     w.p.phase == .Armed
 }
 priv fn Walk.lose(mut w: Walk) -> bool {
-    for _ in 0..31u64 { if w.step(Sample {}, 1.0) { return false } }
+    for _ in 0..21u64 { if w.step(Sample {}, 1.0) { return false } }
     w.p.phase == .Warning { deadline: w.now + 20.0 }
 }
 /// Nothing may lock during a long absence that did not start armed.
@@ -24,7 +24,7 @@ priv fn Walk.stay_away(mut w: Walk) -> bool {
 test "arming, sustained loss, hands-free, input, radio, warning and one-shot guards" {
     let w = Walk {}
     assert w.stay_away()
-    for _ in 0..30u64 { assert !w.step(Sample { nearby: true }, 1.0) }
+    for _ in 0..10u64 { assert !w.step(Sample { nearby: true }, 1.0) }
     assert w.stay_away()
     assert w.arm()
     for _ in 0..61u64 { assert !w.step(Sample { hands_free: true }, 1.0) }
@@ -37,8 +37,10 @@ test "arming, sustained loss, hands-free, input, radio, warning and one-shot gua
     assert w.arm() && w.lose()
     assert !w.step(Sample { warned: false }, 1.0) && w.stay_away()
     assert w.arm() && w.lose()
-    // A stalled run loop, such as sleep, never fires an overdue lock.
-    assert !w.step(Sample {}, 40.0) && w.stay_away()
+    // A slowed timer never fires an overdue lock: the warning still runs in full.
+    assert !w.step(Sample {}, 40.0) && w.p.phase is .Warning
+    for _ in 0..19u64 { assert !w.step(Sample {}, 1.0) }
+    assert w.step(Sample {}, 1.0) && w.stay_away()
     assert w.arm() && w.lose()
     w.p = Proximity {}
     assert w.stay_away()
@@ -51,13 +53,13 @@ test "arming, sustained loss, hands-free, input, radio, warning and one-shot gua
 test "a flapping signal keeps starting over" {
     let w = Walk {}
     for _ in 0..20u64 {
-        for _ in 0..29u64 { assert !w.step(Sample { nearby: true }, 1.0) }
+        for _ in 0..10u64 { assert !w.step(Sample { nearby: true }, 1.0) }
         assert !w.step(Sample {}, 1.0)
     }
     assert w.p.phase == .Waiting
     assert w.arm()
     for _ in 0..20u64 {
-        for _ in 0..29u64 { assert !w.step(Sample {}, 1.0) }
+        for _ in 0..19u64 { assert !w.step(Sample {}, 1.0) }
         assert !w.step(Sample { nearby: true }, 1.0) && w.p.phase == .Armed
     }
     // Hands-free alone never arms.
@@ -67,7 +69,7 @@ test "a flapping signal keeps starting over" {
 }
 
 test "clock jumps start over in every phase" {
-    for jump in [6.0f64, -3.0, 100_000.0] {
+    for jump in [121.0f64, -3.0, 100_000.0] {
         let w = Walk {}
         assert w.arm()
         assert !w.step(Sample {}, jump) && w.p.phase == .Waiting
@@ -80,11 +82,25 @@ test "clock jumps start over in every phase" {
     }
 }
 
-test "input while the phone is away cancels, and the countdown reads well" {
+test "a slow timer neither disarms nor hurries" {
+    for gap in [6.0f64, 30.0, 119.0] {
+        let w = Walk {}
+        assert w.arm() && !w.step(Sample { nearby: true }, gap) && w.p.phase == .Armed
+        assert !w.step(Sample {}, 1.0) && !w.step(Sample {}, gap) && w.p.phase is .Absent
+        for _ in 0..19u64 { assert !w.step(Sample {}, 1.0) && w.p.phase is .Absent }
+        assert !w.step(Sample {}, 1.0) && w.p.phase is .Warning
+    }
+}
+
+test "input before the warning delays it, input during it cancels" {
     let w = Walk {}
     assert w.arm()
     assert !w.step(Sample {}, 1.0) && w.p.counting()
-    assert !w.step(Sample { active: true }, 1.0) && w.p.phase == .Waiting && !w.p.counting()
+    // The last touch while getting up must not cancel the whole thing.
+    for _ in 0..5u64 { assert !w.step(Sample { active: true }, 1.0) && w.p.counting() }
+    for _ in 0..19u64 { assert !w.step(Sample {}, 1.0) && w.p.phase is .Absent }
+    assert !w.step(Sample {}, 1.0) && w.p.phase is .Warning
+    assert !w.step(Sample { active: true }, 1.0) && w.stay_away()
     assert countdown(120.0, 100.0) == "Locking Mac in 20 seconds"
     assert countdown(120.0, 100.2) == "Locking Mac in 20 seconds"
     assert countdown(120.0, 118.5) == "Locking Mac in 2 seconds"
@@ -118,14 +134,14 @@ test "only a steady weak signal counts as far" {
     for _ in 0..20u64 { now = r.repeat(now, [55, 95, 58, 60]) ; assert !r.far }
 }
 
-test "readings go stale, and silence never means far" {
+test "silence at the edge keeps the verdict for a minute, and never makes one" {
     let r = Range {}
     let now = r.repeat(0.0, [80, 80, 80])
     assert r.far
-    r.judge(now + 5.0, DEFAULT_LIMIT)
-    assert r.far
-    r.judge(now + 60.0, DEFAULT_LIMIT)
-    assert !r.far && r.median() == .None
+    r.judge(now + 59.0, DEFAULT_LIMIT)
+    assert r.far && r.median() == .None
+    r.judge(now + 61.0, DEFAULT_LIMIT)
+    assert !r.far
     now = r.repeat(100.0, [80, 80, 80])
     r.judge(50.0, DEFAULT_LIMIT)
     assert !r.far
@@ -156,4 +172,16 @@ test "a longer distance always allows a weaker signal" {
     }
     assert limit_for(DEFAULT_METERS, 0) == DEFAULT_LIMIT && limit_for(7, 0) == DEFAULT_LIMIT
     assert limit_for(2, -6) == 57 && limit_for(15, 60) == 100 && limit_for(2, -60) == 40
+}
+
+test "a link that ends while the signal was fading counts as walking off" {
+    for (loss, far) in [(55i64, false), (68, false), (69, true), (80, true)] {
+        let r = Range {}
+        let _ = r.repeat(0.0, [loss, loss, loss])
+        r.lost(DEFAULT_LIMIT)
+        assert r.far == far
+    }
+    let quiet = Range {}
+    quiet.lost(DEFAULT_LIMIT)
+    assert !quiet.far
 }

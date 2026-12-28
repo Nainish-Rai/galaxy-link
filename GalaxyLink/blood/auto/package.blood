@@ -22,7 +22,7 @@ Package {
             "int32Value", "enumCodeValue", "doubleValue", "stringValue", "AEDeterminePermissionToAutomateTarget",
             "AESizeOfFlattenedDesc", "AEFlattenDesc", // tests
             // Time, identifiers and preferences
-            "NSProcessInfo", "processInfo", "systemUptime", "NSDate", "date", "timeIntervalSince1970", "NSUUID", "UUID", "UUIDString",
+            "NSProcessInfo", "processInfo", "systemUptime", "beginActivityWithOptions:reason:", "endActivity:", "NSDate", "date", "timeIntervalSince1970", "NSUUID", "UUID", "UUIDString",
             "NSUserDefaults", "standardUserDefaults", "boolForKey:", "setBool:forKey:", "objectForKey:", "integerForKey:", "setInteger:forKey:",
             "alloc", "initWithSuiteName:", "removePersistentDomainForName:", // tests
             // Input, session and screen lock
@@ -48,6 +48,6 @@ Package {
             "nw_path_monitor_create_with_type", "nw_path_monitor_set_update_handler", "nw_path_monitor_set_queue",
             "nw_path_monitor_start", "nw_path_monitor_cancel", "nw_path_get_status", "nw_release",
         ]
-        macos: Link { frameworks: ["AppKit", "ApplicationServices", "Network", "UserNotifications"] }
+        macos: Link { c_sources: ["lock.c"], frameworks: ["AppKit", "ApplicationServices", "Network", "UserNotifications"] }
     }
 }

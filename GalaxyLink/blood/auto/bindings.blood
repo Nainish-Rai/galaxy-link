@@ -40,6 +40,8 @@ pub extern service Ax {
     @objc_class("NSProcessInfo") priv fn process_cls() -> ns.Cls
     @objc("processInfo") priv fn process(c: ns.Cls) -> ns.Obj
     @objc("systemUptime") priv fn uptime(p: ns.Obj) -> f64
+    @objc("beginActivityWithOptions:reason:") priv fn begin_activity(p: ns.Obj, options: u64, reason: ns.Obj) -> ns.Obj
+    @objc("endActivity:") priv fn end_activity(p: ns.Obj, activity: ns.Obj)
     @objc_class("NSDate") priv fn date_cls() -> ns.Cls
     @objc("date") priv fn date(c: ns.Cls) -> ns.Obj
     @objc("timeIntervalSince1970") priv fn since_1970(d: ns.Obj) -> f64
@@ -79,6 +81,7 @@ pub extern service Os {
     priv fn modifiers(state: i32) -> u64 = "CGEventSourceFlagsState"
     priv fn may_post() -> bool = "CGPreflightPostEventAccess"
     priv fn ask_to_post() -> bool = "CGRequestPostEventAccess"
+    priv fn direct_lock(now: i32) -> i32 = "gl_auto_direct_lock"
     priv fn session() -> Option<ns.Obj> = "CGSessionCopyCurrentDictionary"
     @objc("boolValue") priv fn truth(n: ns.Obj) -> bool
     priv fn event_source(state: i32) -> Option<ns.Obj> = "CGEventSourceCreate"
@@ -154,6 +157,7 @@ pub extern service Os {
     @c_symbol("gl_auto_call_tick") priv fn cb_call_tick() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_lock_tick") priv fn cb_lock_tick() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_lock_now") priv fn cb_lock_now() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_lock_check") priv fn cb_lock_check() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_enable_lock") priv fn cb_enable_lock() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_wifi") priv fn cb_wifi() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_consider") priv fn cb_consider() -> std.ffi.CFn<fn(u64) -> ()>

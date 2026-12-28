@@ -7,7 +7,13 @@ fn do_proximity_observe(nearby: bool, radio_ready: bool, hands_free_connected: b
     ns.pooled() {
         let enabled = flag(LOCK_KEY)
         // 1 stops a running watch, 2 runs one.
+        let limit = lock_limit()
+        let now = Desk.uptime()
         let what = edit(0u64) { mut a =>
+            if a.nearby && !nearby {
+                a.range.lost(limit)
+                a.lost_at = now
+            }
             a.nearby = nearby
             a.radio = radio_ready
             a.linked = hands_free_connected
@@ -24,13 +30,30 @@ fn do_proximity_observe(nearby: bool, radio_ready: bool, hands_free_connected: b
             a.lock_tick = a.next
             a.next
         }
-        if fresh != 0 { ns.main_after(1_000, fresh, Os.cb_lock_tick()) }
+        if fresh != 0 {
+            let held = ns.Rt.retain(Ax.begin_activity(Ax.process(Ax.process_cls()), WATCHING, ns.text("Proximity Lock")))
+            let old: Option<ns.Obj> = edit(.None) { mut a => std.mem.replace(mut a.activity, .Some(held)) }
+            end_activity(old)
+            ns.main_after(1_000, fresh, Os.cb_lock_tick())
+        }
         tick()
+    }
+}
+
+/// User-initiated work that still lets the Mac sleep.
+priv const WATCHING: u64 = 0xEFFFFF
+
+priv fn end_activity(old: Option<ns.Obj>) needs { ns.Rt, Ax } {
+    if old is .Some(o) {
+        Ax.end_activity(Ax.process(Ax.process_cls()), o)
+        ns.Rt.release(o)
     }
 }
 
 /// Starts over: locking needs a new period of proximity.
 fn do_proximity_reset() needs { Glue } {
+    let held: Option<ns.Obj> = edit(.None) { mut a => std.mem.replace(mut a.activity, .None) }
+    end_activity(held)
     edit(()) { mut a =>
         a.lock_tick = 0
         a.near = Proximity {}
@@ -61,16 +84,15 @@ fn tick() needs { Glue } {
         let old = a.near.phase
         let fire = a.near.sample(now, Sample {
             eligible: trusted && a.radio && enabled && !a.stopped && !a.inactive && !a.sleeping && !a.screens_asleep
-            nearby: a.nearby, hands_free: a.linked, far: a.nearby && a.range.far, active, warned
+            nearby: a.nearby, far: a.range.far, active, warned
+            hands_free: a.linked && !a.nearby && now - a.lost_at < HANDS_FREE_SECONDS
         })
         .Some((old, a.near.phase, fire))
     }
     let .Some((old, phase, fire)) = step else { return }
     if phase is .Warning { deadline } { Desk.warn(countdown(deadline, now)) } else { Desk.unwarn() }
-    if fire {
-        let locked = Desk.lock()
-        edit(()) { mut a => a.lock_said = if locked { "Lock shortcut sent" } else { "Couldn’t request a screen lock" } }
-    } else if phase == .Armed {
+    if old != phase { note(phase_name(phase)) }
+    if fire { lock_screen() } else if phase == .Armed {
         edit(()) { mut a => a.lock_said = "" }
     }
     if old != phase { Os.app_changed() }
@@ -80,7 +102,7 @@ fn tick() needs { Glue } {
 /// far, or a new limit is being measured. Otherwise the phone's radio stays quiet.
 priv fn poll(now: f64, limit: i64, watching: bool, active: bool) needs { Glue } {
     let gave_up = edit(false) { mut a =>
-        a.range.judge(now, limit)
+        if a.nearby { a.range.judge(now, limit) }
         let .Some(since) = a.measuring else { return false }
         if now - since < 25.0 && a.nearby { return false }
         a.measuring = .None
@@ -105,10 +127,7 @@ priv fn poll(now: f64, limit: i64, watching: bool, active: bool) needs { Glue } 
 fn do_presence_configure(on: bool) needs { Glue } {
     edit(()) { mut a =>
         a.presence = on
-        if !on {
-            a.range = Range {}
-            a.measuring = .None
-        }
+        if !on { a.measuring = .None }
     }
 }
 
@@ -155,13 +174,56 @@ priv fn measure_limit() needs { Glue } {
     Os.app_changed()
 }
 
-/// From the menu. The menu has to close before the shortcut can reach the system.
+/// From the menu. The menu has to close before the screen can lock.
 priv fn ask_to_lock() needs { Glue } {
     if !Desk.trusted() { let _ = Os.ask_to_post() } else { ns.main_after(400, 0, Os.cb_lock_now()) }
 }
 
 @c_fn("gl_auto_lock_now")
-pub fn on_lock_now(ctx: u64) { provide { Mac, RealDesk } { ns.pooled() { let _ = Desk.lock_now() } } }
+pub fn on_lock_now(ctx: u64) { provide { Mac, RealDesk } { ns.pooled() { lock_screen() } } }
+
+/// Locks, then looks whether it worked. One request can be swallowed, for instance by a password
+/// field or a full-screen app, so a second way follows.
+fn lock_screen() needs { Glue } {
+    let _ = Desk.lock_now()
+    note("lock requested")
+    ns.main_after(1_000, 1, Os.cb_lock_check())
+}
+
+@c_fn("gl_auto_lock_check")
+pub fn on_lock_check(attempt: u64) { provide { Mac, RealDesk } { ns.pooled() { check_lock(attempt) } } }
+
+fn check_lock(attempt: u64) needs { Glue } {
+    let ok = Desk.locked()
+    if !ok && attempt < 3 {
+        let _ = if attempt == 1 { Desk.lock_keys() } else { Desk.lock_now() }
+        ns.main_after(1_200, attempt + 1, Os.cb_lock_check())
+        return
+    }
+    note(if ok { "locked" } else { "did not lock" })
+    let waiting: Vec<str> = edit([]) { mut a =>
+        a.lock_said = if ok { "Locked your Mac" } else { "Couldn’t lock your Mac" }
+        std.mem.replace(mut a.lock_waiting, [])
+    }
+    for id in waiting { answer_lock(id, if ok { "locked" } else { "failed" }) }
+    Os.app_changed()
+}
+
+priv fn answer_lock(id: str, reason: str) needs { Os } {
+    let _ = Os.app_send("{\"id\":\"$id\",\"kind\":\"lockResult\",\"reason\":\"$reason\"}")
+}
+
+/// Keeps the last few changes with their time, in seconds since 1970.
+priv fn note(what: str) needs { Glue } {
+    let at = wall_ms() / 1000
+    edit(()) { mut a =>
+        a.lock_log.push("$at $what")
+        if a.lock_log.len() > 12 { let _ = a.lock_log.try_remove(0) }
+    }
+}
+priv fn phase_name(p: Phase) -> str {
+    match p { .Waiting => "waiting", .Present { .. } => "near", .Armed => "armed", .Absent { .. } => "away", .Warning { .. } => "warning" }
+}
 
 /// From the paired phone, over the authenticated link.
 fn lock_asked(line: [u8]) needs { Glue } {
@@ -177,11 +239,10 @@ fn lock_asked(line: [u8]) needs { Glue } {
         true
     }
     if !fresh { return }
-    let reason = if age > 20_000 || age < -5_000 { "expired" }
-        else if !Desk.trusted() { "permission" }
-        else if Desk.lock_now() { "locked" }
-        else { "failed" }
-    let _ = Os.app_send("{\"id\":\"$id\",\"kind\":\"lockResult\",\"reason\":\"$reason\"}")
+    if age > 20_000 || age < -5_000 { return answer_lock(id, "expired") }
+    if !Desk.trusted() { return answer_lock(id, "permission") }
+    edit(()) { mut a => a.lock_waiting.push(id.clone()) }
+    lock_screen()
 }
 
 fn cancel_lock() needs { Glue } {
@@ -217,7 +278,7 @@ pub fn on_enable_lock(ctx: u64) {
             let alert = ns.Rt.new(Os.alert_cls())
             defer ns.Rt.release(alert)
             Os.set_message(alert, ns.text("Enable Proximity Lock?"))
-            Os.set_detail(alert, ns.text("After 30 seconds nearby, taking your Galaxy about ${meters()} meters away or losing its Bluetooth signal starts a 20-second warning. Move the pointer to cancel. Distance is estimated from signal strength, so walls, pockets or switching off Bluetooth can also trigger a lock.\n\nGalaxy Link needs Accessibility access to send Control-Command-Q. It never unlocks your Mac."))
+            Os.set_detail(alert, ns.text("After 10 seconds nearby, taking your Galaxy about ${meters()} meters away or losing its Bluetooth signal starts a 20-second warning. Move the pointer to cancel. Distance is estimated from signal strength, so walls, pockets or switching off Bluetooth can also trigger a lock.\n\nIt never unlocks your Mac."))
             let _ = Os.add_button(alert, ns.text("Enable"))
             let _ = Os.add_button(alert, ns.text("Cancel"))
             Os.activate(Os.application(Os.application_cls()), true)
@@ -250,7 +311,7 @@ fn lock_menu(on: bool, trusted: bool, radio: bool, near: Proximity, said: str) -
         else if !radio { "Paused · Bluetooth fallback is unavailable" }
         else if near.counting() { "Galaxy out of range" }
         else if near.phase == .Armed { "Monitoring your nearby Galaxy" }
-        else if said.is_empty() { "Waiting for 30 seconds nearby" }
+        else if said.is_empty() { "Waiting for your Galaxy to come near" }
         else { said.clone() }
     let rows: Vec<state.Row> = [
         state.Row { title: "Proximity Lock", subtitle: hint, action: LOCK_TOGGLE, enabled: true, checked: on },
@@ -288,10 +349,15 @@ priv const KEY_Q: u16 = 0x0C
 
 layer RealDesk: Desk needs { ns.Rt, Ax, Os, lime.Kit, objc.BlockSys, objc.BlockRuntime } {
     fn uptime() -> f64 { Ax.uptime(Ax.process(Ax.process_cls())) }
-    fn trusted() -> bool { Os.may_post() }
+    fn trusted() -> bool { Os.direct_lock(0) != 0 || Os.may_post() }
     fn recent_input() -> bool { input_seen() }
-    fn lock() -> bool { lock_screen() }
-    fn lock_now() -> bool { send_lock() }
+    fn lock_now() -> bool {
+        if session_says("CGSSessionScreenIsLocked") { return true }
+        if !session_says("kCGSSessionOnConsoleKey") || !session_says("kCGSessionLoginDoneKey") { return false }
+        Os.direct_lock(1) != 0 || send_shortcut()
+    }
+    fn lock_keys() -> bool { send_shortcut() }
+    fn locked() -> bool { session_says("CGSSessionScreenIsLocked") }
     fn warn(text: str) { show_warning(text) }
     fn unwarn() { hide_warning() }
     fn warned() -> bool {
@@ -323,18 +389,9 @@ priv fn lock_key(source: ns.Obj, down: bool) -> Option<ns.Obj> needs { Os } {
     .Some(e)
 }
 
-/// Checks everything again right before sending, and sends nothing if any of it changed.
-priv fn lock_screen() -> bool needs { ns.Rt, Os } {
-    let away = flag(LOCK_KEY) && read(false) { a => !a.stopped && a.radio && (a.range.far || (!a.nearby && !a.linked)) }
-    if !away || input_seen() { return false }
-    send_lock()
-}
-
-/// Sends the shortcut, or nothing when the screen is locked already.
-priv fn send_lock() -> bool needs { ns.Rt, Os } {
-    if session_says("CGSSessionScreenIsLocked") { return true }
+/// Needs Accessibility access, and nobody holding a modifier key.
+priv fn send_shortcut() -> bool needs { ns.Rt, Os } {
     if !Os.may_post() || (Os.modifiers(0) & MODIFIERS) != 0 { return false }
-    if !session_says("kCGSSessionOnConsoleKey") || !session_says("kCGSessionLoginDoneKey") { return false }
     // A private source state, so the user's own keys are never mixed in.
     let .Some(source) = Os.event_source(-1) else { return false }
     defer Os.cf_release(source)

@@ -7,6 +7,8 @@ priv const SUITE: str = "local.galaxylink.auto-tests"
 @export("gl_app_send")
 pub fn test_send(line: [u8]) -> bool needs { ns.Rt } {
     ns.Rt.cell_set(13, ns.Rt.cell_get(13) + 1)
+    let _ = std.hot.try_box_into_inner<str>(ns.Rt.cell_get(12))
+    ns.Rt.cell_set(12, std.hot.box_new<str>(std.text.from_utf8_slice(line) ?? ""))
     ns.Rt.cell_get(14) == 0
 }
 @export("gl_app_changed")
@@ -47,7 +49,7 @@ priv extern service Look {
 }
 @repr(C) struct Used { n: i64 }
 
-struct Room { now: f64 = 1000.0, trusted: bool = true, input: bool = false, locks: u64 = 0, asked: u64 = 0, warning: str = "", hidden: bool = false }
+struct Room { now: f64 = 1000.0, trusted: bool = true, input: bool = false, locks: u64 = 0, keys: u64 = 0, locked: bool = false, stubborn: bool = false, warning: str = "", hidden: bool = false }
 
 service Scene {
     fn get() -> Room
@@ -62,18 +64,20 @@ layer FakeDesk: Desk needs { Scene } {
     fn uptime() -> f64 { Scene.get().now }
     fn trusted() -> bool { Scene.get().trusted }
     fn recent_input() -> bool { Scene.get().input }
-    fn lock() -> bool {
-        let r = Scene.get()
-        r.locks += 1
-        Scene.set(r)
-        true
-    }
     fn lock_now() -> bool {
         let r = Scene.get()
-        r.asked += 1
+        r.locks += 1
+        r.locked = !r.stubborn
         Scene.set(r)
         true
     }
+    fn lock_keys() -> bool {
+        let r = Scene.get()
+        r.keys += 1
+        Scene.set(r)
+        true
+    }
+    fn locked() -> bool { Scene.get().locked }
     fn warn(text: str) {
         let r = Scene.get()
         r.warning = text.clone()
@@ -105,6 +109,7 @@ priv fn seconds(n: u64, nearby: bool, linked: bool) needs { Glue, Scene } {
     }
 }
 
+priv fn last_sent() -> str needs { ns.Rt } { std.hot.try_with_box<str, str>(ns.Rt.cell_get(12)) { s => s.clone() } ?? "" }
 priv fn ask_lock(id: str, at: i64) needs { Glue } { do_receive(std.bytes.of_str("{\"at\":$at,\"id\":\"$id\",\"kind\":\"lockMac\"}")) }
 
 /// The phone answers each question with this loss, for `n` questions.
@@ -178,7 +183,7 @@ test "the automations from switch to lock, on a fake desk" {
             Os.set_flag(d, true, ns.text("GalaxyProximityLock"))
             seconds(31, true, false)
             assert value("proximityLockArmed") == "true" && do_proximity_rows()[0].subtitle == "Monitoring your nearby Galaxy"
-            seconds(31, false, false)
+            seconds(21, false, false)
             assert Scene.get().warning == "Locking Mac in 20 seconds" && value("proximityLockPending") == "true"
             assert do_proximity_rows()[1].action == LOCK_CANCEL
             do_act(LOCK_CANCEL)
@@ -224,7 +229,9 @@ test "the automations from switch to lock, on a fake desk" {
             // The whole way, once.
             seconds(31, true, false)
             seconds(51, false, false)
-            assert Scene.get().locks == 1 && do_proximity_rows()[0].subtitle == "Lock shortcut sent"
+            assert Scene.get().locks == 1
+            check_lock(1)
+            assert do_proximity_rows()[0].subtitle == "Locked your Mac" && Scene.get().keys == 0
             seconds(200, false, false)
             assert Scene.get().locks == 1
 
@@ -251,6 +258,31 @@ test "the automations from switch to lock, on a fake desk" {
             assert value("proximityFar") == "false" && Scene.get().warning.is_empty() && Scene.get().locks == 1
             reply_signal(16, 85)
             assert Scene.get().locks == 2
+            // Walking off: the signal fades, the link drops, and calls audio lingers.
+            let up = Scene.get()
+            up.locked = false
+            Scene.set(up)
+            seconds(1, false, false)
+            reply_signal(5, 60)
+            seconds(12, true, true)
+            assert value("proximityFar") == "false" && value("proximityLockArmed") == "true"
+            reply_signal(4, 70)
+            do_clear()
+            seconds(1, false, true)
+            assert value("proximityFar") == "true" && value("proximityLockPending") == "true"
+            seconds(31, false, true)
+            assert Scene.get().locks == 3
+            // Without a fading signal, calls audio vouches for the phone, but not forever.
+            seconds(1, true, true)
+            do_presence_configure(true)
+            reply_signal(9, 60)
+            seconds(12, true, true)
+            assert value("proximityLockArmed") == "true"
+            seconds(80, false, true)
+            assert value("proximityLockArmed") == "true"
+            seconds(60, false, true)
+            assert Scene.get().locks == 4
+            seconds(12, true, true)
             // A new limit, measured where the phone is.
             assert do_proximity_rows()[2].action == LOCK_LIMIT && do_proximity_rows()[1].title == "Lock Distance: 5 m"
             do_act(LOCK_LIMIT)
@@ -268,13 +300,28 @@ test "the automations from switch to lock, on a fake desk" {
             // Locking on request
             let one = fresh_id().lower()
             ask_lock(one, wall_ms())
-            assert Scene.get().asked == 1
+            assert Scene.get().locks == 5 && read(0) { a => a.lock_waiting.len() } == 1
+            check_lock(1)
+            assert last_sent().contains("\"locked\"") && last_sent().contains(one) && read(1) { a => a.lock_waiting.len() } == 0
             ask_lock(one, wall_ms())
             ask_lock(fresh_id().lower(), wall_ms() - 60_000)
-            assert Scene.get().asked == 1
+            assert Scene.get().locks == 5 && last_sent().contains("expired")
+            // A lock that does not take is tried another way, then reported as it is.
+            let bad = Scene.get()
+            bad.stubborn = true
+            bad.locked = false
+            Scene.set(bad)
+            let two = fresh_id().lower()
+            ask_lock(two, wall_ms())
+            check_lock(1)
+            assert Scene.get().keys == 1 && Scene.get().locks == 6 && !last_sent().contains(two)
+            check_lock(2)
+            assert Scene.get().locks == 7
+            check_lock(3)
+            assert last_sent().contains("failed") && last_sent().contains(two) && value("lockLog").contains("did not lock")
             do_presence_configure(false)
             ask_lock(fresh_id().lower(), wall_ms())
-            assert Scene.get().asked == 1 && Scene.get().locks == 2
+            assert Scene.get().locks == 7
             ns.Rt.cell_set(13, 0)
 
             // Hotspot

@@ -48,12 +48,14 @@ bundle Glue = { ns.Rt, Ax, Os, lime.Kit, objc.BlockSys, objc.DarwinBlockRuntime,
 /// The edges tests must not reach: the real clock, input, lock, warning and players.
 service Desk {
     fn uptime() -> f64
-    /// Whether macOS lets this app post key events.
+    /// Whether this app has a way to lock the screen.
     fn trusted() -> bool
     fn recent_input() -> bool
-    fn lock() -> bool
-    /// Locks because someone asked, wherever the phone is.
+    /// Asks macOS to lock, wherever the phone is. `locked` tells whether it did.
     fn lock_now() -> bool
+    /// The keyboard shortcut, for when that did not work.
+    fn lock_keys() -> bool
+    fn locked() -> bool
     fn warn(text: str)
     fn unwarn()
     fn warned() -> bool
@@ -89,6 +91,14 @@ struct Auto {
     measuring: Option<f64> = .None
     /// Lock requests already handled, newest last.
     lock_ids: Vec<str> = []
+    /// Requests from the phone waiting to learn whether the screen locked.
+    lock_waiting: Vec<str> = []
+    /// Keeps macOS from slowing the timer while it matters.
+    activity: Option<ns.Obj> = .None
+    /// When Bluetooth to the phone ended.
+    lost_at: f64 = 0.0
+    /// The last changes, for working out why the Mac did or did not lock. No content, no locations.
+    lock_log: Vec<str> = []
     nearby: bool = false
     radio: bool = false
     linked: bool = false
@@ -191,8 +201,9 @@ fn do_stop() needs { Glue } {
 /// nothing about a call, and proximity watches Bluetooth itself.
 fn do_clear() needs { Glue } {
     run(edit([]) { mut a =>
+        // The verdict on the distance stays: losing the link is when it matters.
         a.presence = false
-        a.range = Range {}
+        a.range.asked = ""
         a.measuring = .None
         a.hotspot.clear()
     })
@@ -229,6 +240,7 @@ fn do_status() -> Vec<(str, str)> needs { Glue } {
                 ("proximityLockEnabled", "$locking"), ("proximityLockArmed", "${a.near.phase == .Armed}")
                 ("proximityLockPending", "${a.near.counting()}"), ("proximityFar", "${a.range.far}")
                 ("proximitySignal", "${-(a.range.median() ?? 0)}"), ("proximityMeters", "$away")
+                ("lockLog", "\"${std.text.join(a.lock_log, "; ")}\"")
                 ("hotspotEnabled", "${a.hotspot.enabled}"), ("hotspotWaiting", "${a.hotspot.waiting()}")
                 ("hotspotOffers", "${a.hotspot.offers}")
             ]
