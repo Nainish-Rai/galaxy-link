@@ -57,6 +57,8 @@ struct Notice {
 @derive(Eq, Show)
 enum Effect {
     LinkStart,
+    /// A click about pairing, by its menu action.
+    Pair { act: u64 },
     LinkStop,
     LinkEnable { mobile: bool, on: bool },
     Send { line: str, then: Sent },
@@ -218,6 +220,24 @@ priv fn Core.drop_session(mut c: Core) {
     c.push(.LinkStop)
     c.settle_poll()
     c.dirty = true
+}
+
+/// There is no phone to wait for yet. Offers to pair one, but only opens the window by itself once.
+fn Core.no_phone(mut c: Core) {
+    if c.quitting { return }
+    if !c.m.unpaired { c.push(.Pair { act: PAIR_PHONE }) }
+    c.m.unpaired = true
+    c.m.last_error = ""
+    c.dirty = true
+}
+
+/// A phone was paired. Any earlier one is no longer trusted, so its sessions end now.
+fn Core.phone_paired(mut c: Core) {
+    if c.quitting { return }
+    c.drop_session()
+    c.m.unpaired = false
+    c.m.last_error = ""
+    c.push(.LinkStart)
 }
 
 /// The transport stopped. Starts over after a pause.
@@ -680,6 +700,10 @@ fn Core.click(mut c: Core, id: u64) {
             .Some(confirm) => c.push(.Ask { choice, confirm })
             .None => c.push(.Perform { choice })
         }
+        return
+    }
+    if id >= PAIR_PHONE && id <= PAIR_CLOSE {
+        c.push(.Pair { act: id })
         return
     }
     if id == TOGGLE_BLUETOOTH {

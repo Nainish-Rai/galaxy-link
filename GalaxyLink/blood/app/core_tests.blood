@@ -48,6 +48,7 @@ priv fn Core.did(mut c: Core) -> str {
             .Decode { .. } => out.push("decode|")
             .CheckAuthorization => out.push("auth|")
             .OpenSettings => out.push("settings|")
+            .Pair { act } => out.push("pair $act|")
             .Quit => out.push("quit|")
         }
     }
@@ -361,4 +362,40 @@ test "a restored clip is not sent back" {
     let c = linked()
     c.restored(12)
     assert !c.poll(0, 12) && c.poll(0, 13)
+}
+
+test "a Mac without a phone offers to pair one, once by itself" {
+    let c = Core.new(Model {})
+    c.launched()
+    let _ = c.did()
+    c.no_phone()
+    assert c.m.unpaired && c.did() == "pair 10|" && c.m.tooltip() == "Galaxy Link · No phone paired"
+    let first = rows(c.m, Parts {})
+    assert first[1].title == "No phone paired yet" && first[2].title == "Pair Phone…" && first[2].action == PAIR_PHONE
+    // A restart does not open the window over whatever the owner is doing now.
+    c.no_phone()
+    assert c.did() == ""
+    for id in [PAIR_PHONE, PAIR_YES, PAIR_NO, PAIR_CLOSE] {
+        c.click(id)
+        assert c.did() == "pair $id|"
+    }
+    c.phone_paired()
+    let did = c.did()
+    assert !c.m.unpaired && did.contains("stop|") && did.ends_with("start|")
+}
+
+test "pairing again ends the old phone's session first" {
+    let c = linked()
+    assert c.m.connected
+    c.phone_paired()
+    let did = c.did()
+    assert !c.m.connected && !c.m.ready && did.contains("end|") && did.contains("unpublish|stop|") && did.ends_with("start|")
+    c.link_ready()
+    assert c.did().contains("publish|")
+    let q = linked()
+    q.will_quit()
+    let _ = q.did()
+    q.phone_paired()
+    q.no_phone()
+    assert q.did() == ""
 }

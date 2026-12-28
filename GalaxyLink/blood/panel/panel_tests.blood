@@ -267,6 +267,8 @@ test "opening and refreshing are quick" {
 test "the most important thing takes the main button" {
     let s = PanelState {}
     assert primary(s).0 == PanelAction.Connection
+    s.unpaired = true
+    assert primary(s).0 == PanelAction.Pair && page(s, false).summary == "No phone paired yet"
     s = ready()
     assert primary(s).0 == PanelAction.Send
     s.can_send = false

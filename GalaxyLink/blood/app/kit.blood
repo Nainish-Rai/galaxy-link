@@ -45,6 +45,20 @@ priv extern service Kit {
     @objc("window") fn window_of(v: ns.Obj) -> Option<ns.Obj>
     @objc("makeKeyWindow") fn make_key(w: ns.Obj)
 
+    @objc_class("NSWindow") fn window_cls() -> ns.Cls
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: ns.Obj, move r: ns.Rect, style: u64, backing: u64, later: bool) -> ns.Obj
+    @objc("setReleasedWhenClosed:") fn release_when_closed(w: ns.Obj, on: bool)
+    @objc("setSharingType:") fn set_sharing(w: ns.Obj, t: u64)
+    @objc("setContentView:") fn set_content_view(w: ns.Obj, v: ns.Obj)
+    @objc("contentView") fn content_view(w: ns.Obj) -> ns.Obj
+    @objc("center") fn center_window(w: ns.Obj)
+    @objc("makeKeyAndOrderFront:") fn show_window(w: ns.Obj, sender: Option<ns.Obj>)
+    @objc("close") fn close_window(w: ns.Obj)
+    @objc("superview") fn superview(v: ns.Obj) -> Option<ns.Obj>
+    fn qr(text: [u8], size: u64) -> Option<ns.Obj> = "gl_app_qr"
+    @objc("initWithCGImage:size:") fn image_of(i: ns.Obj, cg: ns.Obj, move s: ns.Size) -> ns.Obj
+    fn cf_free(o: ns.Obj) = "CFRelease"
+
     @objc_class("NSMenu") fn menu_cls() -> ns.Cls
     @objc("initWithTitle:") fn init_title(o: ns.Obj, t: ns.Obj) -> ns.Obj
     @objc("setAutoenablesItems:") fn set_autoenables(m: ns.Obj, on: bool)
@@ -216,6 +230,7 @@ priv extern service Kit {
     @c_symbol("gl_app_row") fn cb_row() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_segment") fn cb_segment() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_poll") fn cb_poll() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_app_window_closing") fn cb_window_closing() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_refresh") fn cb_refresh() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_published") fn cb_published() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_app_unpublished") fn cb_unpublished() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>) -> ()>

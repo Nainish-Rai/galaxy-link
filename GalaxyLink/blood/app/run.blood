@@ -6,7 +6,7 @@ namespace app
 
 /// Everything the runtime reaches. Only `main` and callbacks may provide it.
 bundle Mac = {
-    Kit, Pb, Img, Bin, tlslink.Nw, ble.Entry, calls.Hf, notices.Un, panel.Entry, history.Mac, auto.Ax, auto.Os,
+    Kit, Pb, Img, Bin, tlslink.Nw, pairing.Net, std.sys.Random.Live, std.sys.Clock.Live, ble.Entry, calls.Hf, notices.Un, panel.Entry, history.Mac, auto.Ax, auto.Os,
     photos.Host, std.sys.SystemFs,
 }
 
@@ -18,6 +18,7 @@ struct Config {
     /// A named pasteboard, or empty for the general one.
     board: str = ""
     ports: tlslink.Ports = tlslink.Ports {}
+    pair_port: u16 = wire.PAIR_PORT
     helper: str
     /// Where received files go, or empty for the user's Downloads.
     downloads: str = ""
@@ -36,6 +37,7 @@ struct App {
     menu: Option<ns.Obj> = .None
     open: bool = false
     popover: Option<ns.Obj> = .None
+    pair: Option<PairViews> = .None
     /// The ring control the panel shows, and the command whose feedback it shows.
     ring: Option<state.Choice> = .None
     asked: Option<panel.PanelAction> = .None
@@ -206,10 +208,17 @@ priv fn carry_out(move e: Effect) needs { Mac } {
         .LinkStart => {
             let cfg = peek() { a => .Some((a.cfg.dir.clone(), a.cfg.ports)) }
             let .Some(c) = cfg else { return }
+            // A new Mac makes its identity first. Without a phone there is nothing to listen for.
+            let known = pairing.ensure_identity(c.0)
+            if known is .Made || (known is .Ready && !pairing.has_phone(c.0)) {
+                event() { mut core => core.no_phone() }
+                return
+            }
             let ok = tlslink.start(c.0, c.1)
             if !ok { event() { mut core => core.link_failed() } }
         }
         .LinkStop => tlslink.stop()
+        .Pair { act } => pair_act(act)
         .LinkEnable { mobile, on } => tlslink.enable(if mobile { .Mobile } else { .Wifi }, on)
         .Send { line, then } => if link_send(line) { event() { mut core => core.accepted(then) } }
         .SendAddress => {
@@ -789,7 +798,7 @@ pub fn on_quit(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) { provide { Mac } { even
 
 priv fn make_target() -> Option<ns.Obj> needs { Mac } {
     let .Some(c) = ns.begin("GLApp") else { return .None }
-    for p in ["NSApplicationDelegate", "NSMenuDelegate", "NSNetServiceDelegate", "UNUserNotificationCenterDelegate"] { let _ = ns.conform(c, p) }
+    for p in ["NSApplicationDelegate", "NSMenuDelegate", "NSWindowDelegate", "NSNetServiceDelegate", "UNUserNotificationCenterDelegate"] { let _ = ns.conform(c, p) }
     let ok = Kit.add_method(c, ns.sel("applicationDidFinishLaunching:"), Kit.cb_launch(), c"v@:@")
         && Kit.add_method(c, ns.sel("applicationWillTerminate:"), Kit.cb_quit(), c"v@:@")
         && Kit.add_method(c, ns.sel("menuWillOpen:"), Kit.cb_menu_open(), c"v@:@")
@@ -801,6 +810,7 @@ priv fn make_target() -> Option<ns.Obj> needs { Mac } {
         && Kit.add_method(c, ns.sel("woke:"), Kit.cb_wake(), c"v@:@")
         && Kit.add_method3(c, ns.sel("userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:"), Kit.cb_response(), c"v@:@@@?")
         && Kit.add_method(c, ns.sel("segment:"), Kit.cb_segment(), c"v@:@")
+        && Kit.add_method(c, ns.sel("windowWillClose:"), Kit.cb_window_closing(), c"v@:@")
         && Kit.add_method(c, ns.sel("poll:"), Kit.cb_poll(), c"v@:@")
         && Kit.add_method(c, ns.sel("refresh:"), Kit.cb_refresh(), c"v@:@")
         && Kit.add_method(c, ns.sel("netServiceDidPublish:"), Kit.cb_published(), c"v@:@")

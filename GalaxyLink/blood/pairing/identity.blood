@@ -77,6 +77,9 @@ priv fn pem(label: str, body: [u8]) -> Vec<u8> {
 @derive(Copy, Eq, Show)
 pub enum Identity { Ready, Made, Broken }
 
+/// Whether a phone was paired.
+pub fn has_phone(dir: str) -> bool needs { Net } { provide { std.mem.Arena } { Net.exists(c_text("$dir/phone.der")) } }
+
 /// Makes sure `dir` holds this Mac's identity. It never replaces one, even a damaged one, because
 /// the paired phone trusts nothing else.
 pub fn ensure_identity(dir: str) -> Identity needs { Host } {

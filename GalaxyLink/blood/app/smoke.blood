@@ -20,8 +20,8 @@ priv extern service Loop {
 }
 
 /// Clicks that a person would make, as lines in `$GL_SMOKE_DIR/command`:
-/// `send PATH`, `act ID`, `panel ACTION`, `click`, `menu`, `sleep` or `wake`. `click` and `menu` write what
-/// they show to `seen`.
+/// `send PATH`, `act ID`, `panel ACTION`, `click`, `menu`, `pairing`, `sleep` or `wake`. `click`,
+/// `menu` and `pairing` write what they show to `seen`.
 @c_fn("gl_app_smoke_tick")
 pub fn on_tick(ctx: u64) {
     provide { app.Mac, Loop } {
@@ -77,6 +77,7 @@ priv fn obey(line: str) needs { app.Mac, Loop } {
         "panel" => if panel.PanelAction.parse(rest) is .Some(a) { app.choose(a) }
         "click" => click()
         "menu" => menu()
+        "pairing" => seen(match pairing.view() { .Code { text } => text.clone(), .Ask { name, digits } => "ask $digits|$name", .Done { name } => "done $name", v => "$v" })
         "sleep" => app.event() { mut c => c.slept() }
         "wake" => app.event() { mut c => c.woke() }
         _ => {}
@@ -95,6 +96,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
             dir: dir.clone(), suite: "local.galaxylink.smoke.prefs", board: "local.galaxylink.smoke"
             helper: "$dir/helper", downloads: "$dir/downloads"
             ports: tlslink.Ports { wifi: base.to_u16(), bluetooth: (base + 1).to_u16(), mobile: (base + 2).to_u16() }
+            pair_port: (base + 3).to_u16()
             system: false
         })
     }

@@ -18,7 +18,7 @@ namespace panel
 
 @derive(Eq, Show)
 pub struct PanelState {
-    pub connected: bool = false, pub nearby: bool = false, pub can_send: bool = false, pub can_browse: bool = false
+    pub unpaired: bool = false, pub connected: bool = false, pub nearby: bool = false, pub can_send: bool = false, pub can_browse: bool = false
     pub handoff: bool = false, pub incoming_page: bool = false, pub photo_pending: bool = false
     pub webcam: bool = false, pub preview: bool = false, pub can_ring: bool = false, pub ringing: bool = false
     pub media: bool = false, pub call: bool = false, pub transfer: bool = false, pub clipboard: bool = false
@@ -39,16 +39,16 @@ pub struct PanelState {
 pub enum PanelAction {
     PhotoRequest, All, Send, Transfer, Call, Media, Camera, Photos, ViewCamera,
     History, EnableHistory, Handoff, Find, Silence, Connection, Hotspot,
-    SyncText, SyncAlerts, Bluetooth, Mobile, Test, Automations, Calls, Orders, Code, Toggles, AirDrop,
+    SyncText, SyncAlerts, Bluetooth, Mobile, Test, Automations, Calls, Orders, Code, Toggles, AirDrop, Pair,
 }
 
-priv const NAMES: [(PanelAction, str); 27] = [
+priv const NAMES: [(PanelAction, str); 28] = [
     (.PhotoRequest, "photoRequest"), (.All, "all"), (.Send, "send"), (.Transfer, "transfer"), (.Call, "call"),
     (.Media, "media"), (.Camera, "camera"), (.Photos, "photos"), (.ViewCamera, "viewCamera"), (.History, "history"),
     (.EnableHistory, "enableHistory"), (.Handoff, "handoff"), (.Find, "find"), (.Silence, "silence"),
     (.Connection, "connection"), (.Hotspot, "hotspot"), (.SyncText, "syncText"), (.SyncAlerts, "syncAlerts"),
     (.Bluetooth, "bluetooth"), (.Mobile, "mobile"), (.Test, "test"), (.Automations, "automations"), (.Calls, "calls"),
-    (.Orders, "orders"), (.Code, "code"), (.Toggles, "toggles"), (.AirDrop, "airDrop"),
+    (.Orders, "orders"), (.Code, "code"), (.Toggles, "toggles"), (.AirDrop, "airDrop"), (.Pair, "pair"),
 ]
 
 pub fn PanelAction.name(a: PanelAction) -> str {
@@ -104,6 +104,7 @@ priv fn primary(s: PanelState) -> (PanelAction, str, str) {
     else if s.transfer { (.Transfer, "View transfer", "arrow.up.arrow.down") }
     else if s.photo_pending { (.PhotoRequest, "View photo request", "camera") }
     else if s.incoming_page { (.Handoff, "Continue from Galaxy", "safari") }
+    else if s.unpaired { (.Pair, "Pair your phone", "qrcode") }
     else if !s.connected { (.Connection, "Connection options", "antenna.radiowaves.left.and.right") }
     else if !s.can_send { (.Connection, "Check sharing settings", "gearshape") }
     else { (.Send, "Send files", "arrow.up.right") }
@@ -171,7 +172,7 @@ fn page(s: PanelState, settings: bool) -> Page {
     Page {
         settings
         status: if s.connected { "Connected" } else { "Disconnected" }
-        summary: if s.connected { std.text.join(parts, "  ·  ") } else if s.issue.is_empty() { "Waiting for your phone" } else { s.issue.clone() }
+        summary: if s.connected { std.text.join(parts, "  ·  ") } else if s.unpaired { "No phone paired yet" } else if s.issue.is_empty() { "Waiting for your phone" } else { s.issue.clone() }
         short: if s.connected { std.text.join(short, "  ·  ") } else { "" }
         primary: main.0, primary_title: main.1.clone(), primary_icon: main.2.clone()
         section: if settings { "Sync and connection" } else { "Quick actions" }

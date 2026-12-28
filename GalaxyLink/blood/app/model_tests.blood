@@ -21,12 +21,12 @@ priv fn show(list: Vec<state.Row>) -> str {
 }
 
 test "menu before the transport is ready" {
-    assert titles(Model {}) == "Galaxy Link|Starting connection…|Starting Bluetooth|CALLS|-|DROP|HANDOFF|Camera & Photos[Connect your Galaxy|-|CAMERA|]|HISTORY|Galaxy Hotspot[HOTSPOT|]|-|Automations[AUTO|]|Connection[Bluetooth Fallback*!|Mobile Data Fallback*!|]|-|Sync Clipboard*!|Text both ways · Images from phone|Show Phone Notifications*!|Open Notification Settings…!|-|Quit Galaxy Link!|"
+    assert titles(Model {}) == "Galaxy Link|Starting connection…|Starting Bluetooth|CALLS|-|DROP|HANDOFF|Camera & Photos[Connect your Galaxy|-|CAMERA|]|HISTORY|Galaxy Hotspot[HOTSPOT|]|-|Automations[AUTO|]|Connection[Bluetooth Fallback*!|Mobile Data Fallback*!|-|Pair a New Phone…!|]|-|Sync Clipboard*!|Text both ways · Images from phone|Show Phone Notifications*!|Open Notification Settings…!|-|Quit Galaxy Link!|"
 }
 
 test "menu on Wi-Fi with everything available" {
     let m = Model { ready: true, connected: true, nearby: true, medium: "wifi", battery: 80, phone_alerts: true, phone_auto: true, phone_clipboard: true, authorization: "authorized", probe: "Phone responded", continuity: true, version_two: true }
-    assert titles(m) == "Galaxy Link|Connected over Wi-Fi  ·  80% battery|Galaxy nearby|CONTROLS|CALLS|-|DROP|HANDOFF|Camera & Photos[PHOTOS|-|CAMERA|]|HISTORY|Galaxy Hotspot[HOTSPOT|]|-|Automations[AUTO|]|Connection[Bluetooth Fallback*!|Test Bluetooth for 20 Seconds!|Mobile Data Fallback*!|]|-|Sync Clipboard*!|Text both ways · Images from phone|Show Phone Notifications*!|-|Test Connection!|Phone responded|Quit Galaxy Link!|"
+    assert titles(m) == "Galaxy Link|Connected over Wi-Fi  ·  80% battery|Galaxy nearby|CONTROLS|CALLS|-|DROP|HANDOFF|Camera & Photos[PHOTOS|-|CAMERA|]|HISTORY|Galaxy Hotspot[HOTSPOT|]|-|Automations[AUTO|]|Connection[Bluetooth Fallback*!|Test Bluetooth for 20 Seconds!|Mobile Data Fallback*!|-|Pair a New Phone…!|]|-|Sync Clipboard*!|Text both ways · Images from phone|Show Phone Notifications*!|-|Test Connection!|Phone responded|Quit Galaxy Link!|"
     m.testing_fallback = true
     m.medium = "bluetooth"
     assert titles(m).contains("Connected over Bluetooth  ·  80% battery|") && titles(m).contains("|Resume Wi-Fi!|") && !titles(m).contains("Test Bluetooth")
@@ -53,16 +53,16 @@ test "menu while waiting names the discovery state and error" {
     let cases: [(str, str); 5] = [("looking", "Looking for phone online"), ("connecting", "Connecting directly to phone…"), ("direct", "Connecting directly to phone…"), ("offline", "Mobile discovery offline"), ("failed", "Retrying direct connection…")]
     for c in cases {
         m.mobile_state = c.0.clone()
-        assert titles(m).contains("Mobile Data Fallback*!|${c.1}|]|-|")
+        assert titles(m).contains("Mobile Data Fallback*!|${c.1}|-|Pair a New Phone…!|]|-|")
     }
     for quiet in ["standby", "starting"] {
         m.mobile_state = quiet.clone()
-        assert titles(m).contains("Mobile Data Fallback*!|]|-|")
+        assert titles(m).contains("Mobile Data Fallback*!|-|Pair a New Phone…!|]|-|")
     }
     m.mobile_state = "looking"
     m.mobile_on = false
     m.bluetooth_on = false
-    assert titles(m).contains("Connection[Bluetooth Fallback!|Mobile Data Fallback!|]|-|") && !titles(m).contains("nearby")
+    assert titles(m).contains("Connection[Bluetooth Fallback!|Mobile Data Fallback!|-|Pair a New Phone…!|]|-|") && !titles(m).contains("nearby")
 }
 
 test "mobile and polling only run when they can matter" {

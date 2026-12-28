@@ -3,6 +3,8 @@ namespace app
 
 pub struct Model {
     pub ready: bool = false
+    /// This Mac has never met a phone.
+    pub unpaired: bool = false
     pub connected: bool = false
     pub nearby: bool = false
     /// "wifi", "bluetooth", "mobile" or empty.
@@ -55,6 +57,11 @@ pub const TOGGLE_ALERTS: u64 = 6
 pub const OPEN_SETTINGS: u64 = 7
 pub const TEST_LINK: u64 = 8
 pub const QUIT: u64 = 9
+/// Shows a new pairing code. The next three answer its window.
+pub const PAIR_PHONE: u64 = 10
+pub const PAIR_YES: u64 = 11
+pub const PAIR_NO: u64 = 12
+pub const PAIR_CLOSE: u64 = 13
 pub const FEATURES_FIRST: u64 = 400
 pub const FEATURES_END: u64 = 1000
 
@@ -67,7 +74,7 @@ pub fn Model.route_name(m: Model) -> str {
 }
 
 pub fn Model.tooltip(m: Model) -> str {
-    if m.connected { "Galaxy Link · Connected over ${m.route_name()}" } else { "Galaxy Link · Waiting for phone" }
+    if m.connected { "Galaxy Link · Connected over ${m.route_name()}" } else if m.unpaired { "Galaxy Link · No phone paired" } else { "Galaxy Link · Waiting for phone" }
 }
 
 pub fn Model.symbol(m: Model) -> str {
@@ -150,6 +157,10 @@ priv fn connection_rows(m: Model) -> Vec<state.Row> {
             _ => {}
         }
     }
+    if !m.unpaired {
+        out.push(state.separator())
+        out.push(state.item("Pair a New Phone…", PAIR_PHONE))
+    }
     out
 }
 
@@ -157,7 +168,8 @@ priv fn connection_rows(m: Model) -> Vec<state.Row> {
 pub fn rows(m: Model, p: Parts) -> Vec<state.Row> {
     let out: Vec<state.Row> = [state.header("Galaxy Link")]
     let charge = if m.battery >= 0 && m.battery <= 100 { "  ·  ${m.battery}% battery" } else { "" }
-    out.push(state.info(if m.connected { "Connected over ${m.route_name()}$charge" } else if m.ready { "Waiting for phone" } else { "Starting connection…" }))
+    out.push(state.info(if m.connected { "Connected over ${m.route_name()}$charge" } else if m.unpaired { "No phone paired yet" } else if m.ready { "Waiting for phone" } else { "Starting connection…" }))
+    if m.unpaired { out.push(state.item("Pair Phone…", PAIR_PHONE)) }
     if !m.last_error.is_empty() { out.push(state.info(m.last_error)) }
     if m.bluetooth_on {
         out.push(state.info(if m.nearby { "Galaxy nearby" } else if m.radio == "Bluetooth ready" { "Looking for Galaxy nearby" } else { m.radio }))

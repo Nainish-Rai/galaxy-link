@@ -413,7 +413,7 @@ fn panel_state() -> panel.PanelState needs { Mac } {
         let phone = a.core.controls.status()
         a.ring = if m.connected { a.core.controls.choice(if phone.ringing { .StopRing } else { .Ring }) } else { .None }
         panel.PanelState {
-            connected: m.connected, nearby: m.nearby
+            unpaired: m.unpaired, connected: m.connected, nearby: m.nearby
             route: if m.medium == "mobile" { "Mobile data" } else { m.route_name() }
             issue: m.last_error.clone(), battery: m.battery, can_send: m.connected && can_send
             can_browse: is_on(camera, "photosEnabled"), photo_pending: is_on(camera, "photoPending")
@@ -483,6 +483,7 @@ fn choose(action: panel.PanelAction) needs { Mac } {
     match action {
         .Send => share.choose_files(false)
         .AirDrop => share.choose_airdrop()
+        .Pair => click(PAIR_PHONE)
         .Photos => photos.browse()
         .ViewCamera => photos.show_preview()
         .History => history.open_browser()

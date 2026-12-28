@@ -8,6 +8,7 @@ Package {
         Dep { name: "wire" }
         Dep { name: "state" }
         Dep { name: "tlslink", allow_ffi: true, caps: [.Fs] }
+        Dep { name: "pairing", allow_ffi: true, caps: [.Fs, .Random, .Clock] }
         Dep { name: "ble", allow_ffi: true }
         Dep { name: "calls", allow_ffi: true }
         Dep { name: "lime", allow_ffi: true }
@@ -27,6 +28,8 @@ Package {
             "imageForSegment:", "isEnabledForSegment:", "initWithData:", "pixelsWide", "pixelsHigh", "hasAlpha", // tests
             "performClick:", "menuNeedsUpdate:", "keyEquivalent", // tests
             "NSWindow", "initWithContentRect:styleMask:backing:defer:", "setReleasedWhenClosed:", "contentView", // tests
+            "center", "close", "setContentView:", "setSharingType:", "makeKeyAndOrderFront:", "superview", "initWithCGImage:size:", // pairing window
+            "layoutSubtreeIfNeeded", "NSAppearance", "appearanceNamed:", "setAppearance:", "bitmapImageRepForCachingDisplayInRect:", "cacheDisplayInRect:toBitmapImageRep:", "writeToFile:atomically:", "sharingType", "intrinsicContentSize", // tests
             "NSPopover", "setBehavior:", "setAnimates:", "setContentViewController:", "setContentSize:", "isShown", "performClose:",
             "showRelativeToRect:ofView:preferredEdge:", "window", "makeKeyWindow", "popUpMenuPositioningItem:atLocation:inView:",
             "highlightedItem", "cancelTracking", "NSEvent", "mouseLocation", "convertPointFromScreen:", "convertPoint:fromView:",
@@ -74,8 +77,8 @@ Package {
             "terminate:", "types", "writeObjects:",
         ]
         macos: Link {
-            c_sources: ["present.c"]
-            frameworks: ["AppKit", "ImageIO", "CoreGraphics", "UserNotifications"]
+            c_sources: ["present.c", "qr.c"]
+            frameworks: ["AppKit", "ImageIO", "CoreGraphics", "UserNotifications", "CoreImage"]
         }
     }
 }
