@@ -1,0 +1,109 @@
+/// Making this Mac's key and self-signed certificate, once, on first launch.
+///
+/// `mac.key` is written first and `mac.der` last, so `mac.der` means the identity is complete.
+namespace pairing
+
+priv const PUBLIC: u64 = 65
+priv const ECDSA_SHA256: [u8; 12] = [0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]
+priv const P256: [u8; 21] = [
+    0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+]
+priv const P256_NAME: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
+priv const COMMON_NAME: [u8; 5] = [0x06, 0x03, 0x55, 0x04, 0x03]
+priv const DAY: i64 = 86_400
+
+/// One DER element. `parts` are its contents in order.
+priv fn der(tag: u8, parts: [Vec<u8>]) -> Vec<u8> {
+    let n: u64 = 0
+    for p in parts { n += p.len() }
+    let out: Vec<u8> = [tag]
+    if n < 0x80 { out.push(n.to_u8()) } else if n < 0x100 {
+        out.push(0x81)
+        out.push(n.to_u8())
+    } else {
+        out.push(0x82)
+        out.push((n >> 8).to_u8())
+        out.push((n & 0xFF).to_u8())
+    }
+    for p in parts { for b in p { out.push(b) } }
+    out
+}
+
+priv fn owned(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in b { out.push(x) }
+    out
+}
+
+/// "YYMMDDhhmmssZ". Good until 2049, and the certificate ends before that.
+priv fn utc_time(at: i64) -> Vec<u8> {
+    let full = std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000_000 })
+    let digits: Vec<u8> = []
+    for i in 2..19u64 {
+        let b = full.byte(i)
+        if b >= '0' && b <= '9' { digits.push(b) }
+    }
+    digits.push('Z')
+    der(0x17, [move digits])
+}
+
+/// The certificate without its signature. Twenty years, starting a day ago for a phone whose clock is behind.
+priv fn unsigned(point: [u8], serial: [u8; 8], now: i64) -> Vec<u8> {
+    let number = owned(serial)
+    // A positive integer without leading zeros.
+    number[0] = (number[0] & 0x3F) | 0x40
+    let name = der(0x30, [der(0x31, [der(0x30, [owned(COMMON_NAME), der(0x0c, [owned(std.bytes.of_str("Galaxy Link Mac"))])])])])
+    der(0x30, [
+        der(0xa0, [der(0x02, [[2u8]])]), der(0x02, [move number]), owned(ECDSA_SHA256), name.clone(),
+        der(0x30, [utc_time(now - DAY), utc_time(now + 7300 * DAY)]), move name,
+        der(0x30, [owned(P256), der(0x03, [[0u8], owned(point)])]),
+    ])
+}
+
+priv fn pem(label: str, body: [u8]) -> Vec<u8> {
+    let text = std.enc.base64_str(body, .Standard)
+    let out = "-----BEGIN $label-----\n"
+    loop (at: u64 = 0) {
+        if at >= text.len() { break }
+        let end = std.num.min<u64>(at + 64, text.len())
+        out.push(text[at..end])
+        out.push("\n")
+        continue(end)
+    }
+    out.push("-----END $label-----\n")
+    owned(std.bytes.of_str(out))
+}
+
+@derive(Copy, Eq, Show)
+pub enum Identity { Ready, Made, Broken }
+
+/// Makes sure `dir` holds this Mac's identity. It never replaces one, even a damaged one, because
+/// the paired phone trusts nothing else.
+pub fn ensure_identity(dir: str) -> Identity needs { Host } {
+    provide { std.mem.Arena } {
+        if !Net.folder(c_text(dir)) { return .Broken }
+        if Net.exists(c_text("$dir/mac.der")) { return .Ready }
+        if Net.exists(c_text("$dir/mac.pem")) || Net.exists(c_text("$dir/phone.der")) { return .Broken }
+        let key: [u8; 97] = [0u8; 97]
+        defer std.mem.volatile_zero(mut key)
+        if !Net.key(mut key) { return .Broken }
+        let raw = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => return .Broken }
+        let serial: [u8; 8] = [0u8; 8]
+        for i in 0..8u64 { serial[i] = raw[i] }
+        let body = unsigned(key[0..PUBLIC], serial, std.sys.Clock.wall().ns / 1_000_000_000)
+        let seal: [u8; 80] = [0u8; 80]
+        let n = Net.sign(key, body, mut seal)
+        if n == 0 { return .Broken }
+        let cert = der(0x30, [move body, owned(ECDSA_SHA256), der(0x03, [[0u8], owned(seal[0..n])])])
+        let secret = der(0x30, [
+            der(0x02, [[1u8]]), der(0x04, [owned(key[PUBLIC..97])]), der(0xa0, [owned(P256_NAME)]),
+            der(0xa1, [der(0x03, [[0u8], owned(key[0..PUBLIC])])]),
+        ])
+        defer std.mem.volatile_zero(mut secret)
+        let locked = pem("EC PRIVATE KEY", secret)
+        defer std.mem.volatile_zero(mut locked)
+        let ok = Net.save(c_text("$dir/mac.key"), locked)
+            && Net.save(c_text("$dir/mac.pem"), pem("CERTIFICATE", cert)) && Net.save(c_text("$dir/mac.der"), cert)
+        if ok { .Made } else { .Broken }
+    }
+}

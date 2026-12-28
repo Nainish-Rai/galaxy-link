@@ -86,3 +86,7 @@ priv fn load_identity(dir: str) -> Option<Identity> needs { std.sys.Fs, Nw } {
     for i in 0..32u64 { key[65 + i] = raw[scalar + i] }
     Nw.identity(cert, key)
 }
+
+/// The same identity for the pairing listener, which has to be the Mac the phone will meet later.
+pub fn open_identity(dir: str) -> Option<Identity> needs { std.sys.Fs, Nw } { load_identity(dir) }
+pub fn close_identity(i: Identity) needs { Nw } { Nw.release_identity(i) }

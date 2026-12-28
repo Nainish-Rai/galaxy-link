@@ -1,0 +1,339 @@
+/// Meeting a phone. A code is on the screen for two minutes and works once.
+///
+/// ```
+/// pairing.begin(dir)     // a new code. `gl_app_pairing(0)` follows whenever `view()` changes
+/// pairing.view()         // what the window shows
+/// pairing.answer(true)   // the owner clicked Pair
+/// pairing.end()          // the window closed
+/// ```
+///
+/// `gl_app_pairing(1)` reports a new phone, after its certificate and discovery key are saved.
+/// Everything runs on the main queue.
+namespace pairing
+
+@derive(Copy)
+@repr(transparent) pub struct Conn { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) pub struct Listener { priv raw: u64 }
+
+pub extern service Net {
+    priv fn key(mut out: [u8]) -> bool = "gl_pair_key"
+    priv fn sign(key: [u8], data: [u8], mut out: [u8]) -> u64 = "gl_pair_sign"
+    priv fn folder(path: std.ffi.CStr) -> bool = "gl_pair_folder"
+    priv fn save(path: std.ffi.CStr, data: [u8]) -> bool = "gl_pair_save"
+    priv fn exists(path: std.ffi.CStr) -> bool = "gl_pair_exists"
+    priv fn listen(i: tlslink.Identity, port: u16, protocol: std.ffi.CStr, id: u64) -> Option<Listener> = "gl_pair_listen"
+    priv fn unlisten(l: Listener) = "gl_pair_unlisten"
+    priv fn start(c: Conn, id: u64) = "gl_pair_start"
+    priv fn refuse(c: Conn) = "gl_pair_refuse"
+    priv fn close(c: Conn, graceful: bool) = "gl_pair_close"
+    priv fn peer(c: Conn, protocol: std.ffi.CStr, mut out: [u8]) -> u64 = "gl_pair_peer"
+    priv fn receive(c: Conn, id: u64) = "gl_pair_receive"
+    priv fn send(c: Conn, data: [u8]) = "gl_pair_send"
+    priv fn hosts(mut out: [u32]) -> u64 = "gl_pair_hosts"
+    @c_symbol("gl_pair_deadline") priv fn deadline_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    priv fn report(kind: u32) = "gl_app_pairing"
+}
+pub bundle Host = { ns.Rt, tlslink.Nw, Net, std.sys.Fs, std.sys.Random, std.sys.Clock }
+
+/// Connections at once. More are refused, so nobody can fill memory while a code is showing.
+priv const SLOTS: u64 = 4
+/// Wrong messages before the code is withdrawn.
+priv const STRIKES: u64 = 3
+/// How long a connection may take to say who it is.
+priv const HELLO_MS: u64 = 10_000
+priv const MAX_CERT: u64 = 4096
+
+@derive(Eq, Show)
+pub enum View {
+    Off,
+    /// Opening the port. The code follows in a moment.
+    Starting,
+    /// Show this text as a QR code.
+    Code { text: str },
+    /// Ask whether to pair with `name`. Both screens show `digits`.
+    Ask { name: str, digits: str },
+    Done { name: str },
+    /// The code ran out or was used wrongly.
+    Expired,
+    /// No home or office network.
+    Offline,
+    /// The identity or the port is unusable.
+    Failed,
+}
+
+priv struct Guest { id: u64, conn: Conn, cert: Vec<u8>, line: Vec<u8> }
+priv struct Asked { id: u64, claim: wire.Claim }
+
+priv struct Pair {
+    dir: str
+    offer: wire.Offer
+    identity: tlslink.Identity
+    listener: Option<Listener>
+    guests: Vec<Guest>
+    asked: Option<Asked> = .None
+    strikes: u64 = 0
+    /// Names the code's own timer and its listener.
+    id: u64
+    next: u64
+    view: View
+}
+
+priv fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) catch { std.Malformed { .. } => c"" } }
+
+priv fn take() -> Option<Pair> needs { ns.Rt } { std.hot.try_box_take<Pair>(ns.Rt.cell_get(ns.CELL_PAIRING)) }
+priv fn put(move p: Pair) needs { ns.Rt } { std.hot.box_put<Pair>(ns.Rt.cell_get(ns.CELL_PAIRING), move p) }
+
+pub fn view() -> View needs { ns.Rt } {
+    let .Some(p) = take() else { return .Off }
+    let v = p.view.clone()
+    put(move p)
+    v
+}
+
+/// Makes a new code. Any earlier one stops working. Answers what the window should show first.
+pub fn begin(dir: str) -> View needs { Host } { begin_on(dir, wire.PAIR_PORT, wire.PAIR_LIFE_MS) }
+
+pub fn begin_on(dir: str, port: u16, life_ms: u64) -> View needs { Host } {
+    end()
+    let hosts: [u32; 16] = [0u32; 16]
+    let n = Net.hosts(mut hosts)
+    let cert: Vec<u8> = std.sys.Fs.read("$dir/mac.der") catch { std.sys.IoError { .. } => return .Failed }
+    let raw = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => return .Failed }
+    let secret: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { secret[i] = raw[i] }
+    let offer = wire.Offer.new(std.crypto.sha256(cert), secret, port, hosts[0..n])
+    if offer.hosts.is_empty() { return .Offline }
+    let .Some(identity) = tlslink.open_identity(dir) else { return .Failed }
+    let id = std.perf.now_ns()
+    let p = Pair {
+        dir: dir.clone(), offer: move offer, identity, listener: Net.listen(identity, port, wire.PAIR_PROTOCOL, id)
+        guests: [], id, next: id + 1, view: .Starting
+    }
+    if p.listener.is_none() {
+        tlslink.close_identity(identity)
+        return .Failed
+    }
+    let v = p.view.clone()
+    ns.Rt.cell_set(ns.CELL_PAIRING, std.hot.box_new<Pair>(move p))
+    ns.main_after(life_ms, id, Net.deadline_cb())
+    v
+}
+
+/// Withdraws the code and hangs up on everyone.
+pub fn end() needs { ns.Rt, tlslink.Nw, Net } {
+    let .Some(p) = std.hot.try_box_into_inner<Pair>(ns.Rt.cell_get(ns.CELL_PAIRING)) else { return }
+    ns.Rt.cell_set(ns.CELL_PAIRING, 0)
+    if p.asked is .Some(a) && !(p.view is .Done { .. }) { tell(p, a.id, wire.PAIR_NO) }
+    close_all(mut p)
+    tlslink.close_identity(p.identity)
+}
+
+priv fn close_all(mut p: Pair) needs { Net } {
+    if p.listener is .Some(l) { Net.unlisten(l) }
+    p.listener = .None
+    for g in p.guests { Net.close(g.conn, true) }
+    p.guests.clear()
+}
+
+/// Stops listening and shows `v`. The code cannot be used again.
+priv fn finish(move p: Pair, move v: View) needs { ns.Rt, Net } {
+    close_all(mut p)
+    p.asked = .None
+    p.view = move v
+    put(move p)
+    Net.report(0)
+}
+
+priv fn find(p: Pair, id: u64) -> Option<u64> {
+    for i in 0..p.guests.len() { if p.guests[i].id == id { return .Some(i) } }
+    .None
+}
+priv fn tell(p: Pair, id: u64, line: str) needs { Net } {
+    if find(p, id) is .Some(i) { Net.send(p.guests[i].conn, std.bytes.of_str("$line\n")) }
+}
+/// `told` when the guest is owed a last line.
+priv fn drop_guest(mut p: Pair, id: u64, told: bool) needs { Net } {
+    let .Some(i) = find(p, id) else { return }
+    let g = p.guests.swap_remove(i) catch { std.NotFound { .. } => return }
+    Net.close(g.conn, told)
+}
+
+/// The owner's decision. True when the phone is now paired.
+pub fn answer(yes: bool) -> bool needs { Host } {
+    let .Some(p) = take() else { return false }
+    let .Some(a) = std.mem.replace(mut p.asked, Option<Asked>.None) else {
+        put(move p)
+        return false
+    }
+    let cert: Vec<u8> = match find(p, a.id) { .Some(i) => p.guests[i].cert.clone(), .None => [] }
+    if !yes || cert.is_empty() {
+        tell(p, a.id, wire.PAIR_NO)
+        finish(move p, .Expired)
+        return false
+    }
+    // The certificate goes last: without it the link does not start, so a failure in between
+    // leaves nothing half paired.
+    let saved = provide { std.mem.Arena } {
+        Net.save(c_text("${p.dir}/discovery.der"), a.claim.discovery) && Net.save(c_text("${p.dir}/phone.der"), cert)
+    }
+    if !saved {
+        tell(p, a.id, wire.PAIR_NO)
+        finish(move p, .Failed)
+        return false
+    }
+    tell(p, a.id, p.offer.approve(a.claim, "Mac"))
+    finish(move p, .Done { name: a.claim.label() })
+    Net.report(1)
+    true
+}
+
+// Callbacks
+
+@c_fn("gl_pair_listener")
+pub fn on_listener(id: u64, state: u32) {
+    provide { ns.Rt, Net } {
+        // Ready, failed.
+        if state != 2 && state != 3 { return }
+        let .Some(p) = take() else { return }
+        if p.id != id || p.listener.is_none() {
+            put(move p)
+        } else if state == 3 {
+            finish(move p, .Failed)
+        } else {
+            // Showing it any sooner could send a quick phone to a closed port.
+            if p.view is .Starting { p.view = .Code { text: p.offer.text() } }
+            put(move p)
+            Net.report(0)
+        }
+    }
+}
+
+@c_fn("gl_pair_accept")
+pub fn on_accept(listener: u64, conn: Conn) {
+    provide { ns.Rt, Net } {
+        let .Some(p) = take() else {
+            Net.refuse(conn)
+            return
+        }
+        if p.id != listener || p.asked.is_some() || p.guests.len() >= SLOTS || !(p.view is .Code { .. }) {
+            Net.refuse(conn)
+            put(move p)
+            return
+        }
+        let id = p.next
+        p.next += 1
+        p.guests.push(Guest { id, conn, cert: [], line: [] })
+        Net.start(conn, id)
+        ns.main_after(HELLO_MS, id, Net.deadline_cb())
+        put(move p)
+    }
+}
+
+@c_fn("gl_pair_conn")
+pub fn on_conn(id: u64, state: u32) {
+    provide { ns.Rt, Net } {
+        // Waiting, preparing.
+        if state < 3 { return }
+        let .Some(p) = take() else { return }
+        let .Some(i) = find(p, id) else {
+            put(move p)
+            return
+        }
+        if state != 3 {
+            gone(move p, id)
+            return
+        }
+        if p.guests[i].cert.is_empty() {
+            let der: Vec<u8> = Vec.filled(MAX_CERT, 0u8)
+            let n = Net.peer(p.guests[i].conn, wire.PAIR_PROTOCOL, mut der.items.slice_mut(0, MAX_CERT))
+            if n == 0 {
+                drop_guest(mut p, id, false)
+                put(move p)
+                return
+            }
+            der.truncate(n)
+            p.guests[i].cert = move der
+            Net.receive(p.guests[i].conn, id)
+        }
+        put(move p)
+    }
+}
+
+/// A guest hung up. If it was the one being asked about, the question goes with it.
+priv fn gone(move p: Pair, id: u64) needs { ns.Rt, Net } {
+    drop_guest(mut p, id, false)
+    let mine = match p.asked { .Some(a) => a.id == id, .None => false }
+    if mine { finish(move p, .Expired) } else { put(move p) }
+}
+
+@c_fn("gl_pair_read")
+pub fn on_read(id: u64, data: [u8], ended: bool) {
+    provide { ns.Rt, Net } {
+        let .Some(p) = take() else { return }
+        let .Some(i) = find(p, id) else {
+            put(move p)
+            return
+        }
+        // Once a phone is being asked about, nothing more it says matters. Only its leaving does.
+        if p.asked.is_none() { for b in data { if p.guests[i].line.len() <= wire.PAIR_LINE { p.guests[i].line.push(b) } } }
+        let at: Option<u64> = .None
+        for k in 0..p.guests[i].line.len() { if p.guests[i].line[k] == '\n' && at.is_none() { at = .Some(k) } }
+        if at is .Some(n) && p.asked.is_none() {
+            hear(move p, id, n)
+            return
+        }
+        if ended || p.guests[i].line.len() > wire.PAIR_LINE {
+            gone(move p, id)
+            return
+        }
+        Net.receive(p.guests[i].conn, id)
+        put(move p)
+    }
+}
+
+/// One whole line, `n` bytes long, from a guest while the code is showing.
+priv fn hear(move p: Pair, id: u64, n: u64) needs { ns.Rt, Net } {
+    let .Some(i) = find(p, id) else {
+        put(move p)
+        return
+    }
+    let claim = p.offer.check(p.guests[i].line[0..n], std.crypto.sha256(p.guests[i].cert))
+    let .Some(c) = move claim else {
+        tell(p, id, wire.PAIR_NO)
+        drop_guest(mut p, id, true)
+        p.strikes += 1
+        if p.strikes >= STRIKES { finish(move p, .Expired) } else { put(move p) }
+        return
+    }
+    // The secret is used. Everyone else leaves, and no one new gets in.
+    let others: Vec<u64> = []
+    for g in p.guests { if g.id != id { others.push(g.id) } }
+    for o in others { drop_guest(mut p, o, false) }
+    if p.listener is .Some(l) { Net.unlisten(l) }
+    p.listener = .None
+    tell(p, id, wire.PAIR_WAIT)
+    p.view = .Ask { name: c.label(), digits: p.offer.code(c) }
+    p.asked = .Some(Asked { id, claim: move c })
+    if find(p, id) is .Some(k) { Net.receive(p.guests[k].conn, id) }
+    put(move p)
+    Net.report(0)
+}
+
+/// The code's time is up, or a guest took too long to say who it is.
+@c_fn("gl_pair_deadline")
+pub fn on_deadline(id: u64) {
+    provide { ns.Rt, Net } {
+        let .Some(p) = take() else { return }
+        if p.id == id {
+            if p.view is .Starting | .Code { .. } | .Ask { .. } {
+                if p.asked is .Some(a) { tell(p, a.id, wire.PAIR_NO) }
+                finish(move p, .Expired)
+            } else { put(move p) }
+            return
+        }
+        let mine = match p.asked { .Some(a) => a.id == id, .None => false }
+        if !mine { drop_guest(mut p, id, false) }
+        put(move p)
+    }
+}
