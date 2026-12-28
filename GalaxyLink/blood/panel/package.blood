@@ -11,7 +11,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "gl_panel_*", "gl_app_event", "_Block_copy",
-            "NSViewController", "class_addMethod", "hitTest:", "layout", "setPreferredContentSize:", "setView:",
+            "NSViewController", "mouseEntered:", "class_addMethod", "hitTest:", "layout", "setPreferredContentSize:", "setView:",
             "NSAppearance", "NSApplication", "NSWindow", "accessibilityLabel", "accessibilityRole", "appearanceNamed:", // tests
             "bitmapImageRepForCachingDisplayInRect:", "cacheDisplayInRect:toBitmapImageRep:", "count", "dictionary", // tests
             "displayIfNeeded", "initWithContentRect:styleMask:backing:defer:", "initWithContentsOfFile:", // tests

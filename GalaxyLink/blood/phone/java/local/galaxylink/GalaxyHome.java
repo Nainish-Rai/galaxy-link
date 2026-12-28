@@ -17,7 +17,7 @@ import static local.galaxylink.HomeGlyph.Kind.*;
  */
 final class GalaxyHome extends LinearLayout {
     enum Action {
-        RETRY, FILE, DOCUMENT, PHOTO, CLIPBOARD, CANCEL, RECEIVED, STOP, PAGE, CAMERA, WEBCAM,
+        RETRY, FILE, DOCUMENT, PHOTO, CLIPBOARD, CANCEL, RECEIVED, STOP, CAMERA, WEBCAM,
         HOTSPOT, LOCK, OVERLAY, BLUETOOTH, REQUEST_NOTICES, LISTENER, COPY_DETECTION, TEST, PAIR
     }
 
@@ -34,7 +34,7 @@ final class GalaxyHome extends LinearLayout {
         /** 0 hidden, 1 not paired, 2 pairing, 3 paired. */
         int bond;
         int received, delivered;
-        boolean nearby, continuity, ringing, busy, document, photo, webcam, hotspot, page, lockable, canOpen=true;
+        boolean nearby, continuity, ringing, busy, document, photo, webcam, hotspot, lockable, canOpen=true;
         boolean listening, detecting, missingBluetooth, missingNotices;
     }
 
@@ -93,7 +93,6 @@ final class GalaxyHome extends LinearLayout {
         scroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->rule.setVisibility(y>0?VISIBLE:INVISIBLE));
 
         inbox=keep("inbox",ui.append(content,column(),8));
-        request(WEB,"Review webpage",Action.PAGE);
         request(CAMERA,"Review photo request",Action.CAMERA);
         request(CAMERA,"Review webcam request",Action.WEBCAM);
         request(HOTSPOT,"Open Mobile Hotspot settings",Action.HOTSPOT);
@@ -389,7 +388,7 @@ final class GalaxyHome extends LinearLayout {
     void render(State s) {
         received.setTag(s.receivedID);
         Core.Reply r=Core.call(CoreShare.HOME,s.route,s.offline,s.radio,s.cellular,s.transfer,s.result,s.received,s.delivered,
-                s.nearby,s.continuity,s.ringing,s.busy,s.receivedID!=null,s.document,s.photo,s.webcam,s.hotspot,s.page,
+                s.nearby,s.continuity,s.ringing,s.busy,s.receivedID!=null,s.document,s.photo,s.webcam,s.hotspot,
                 s.listening,s.detecting,!s.missingBluetooth,!s.missingNotices,s.bond,
                 on("sync"),on("drop"),on("handoff"),on("clip"),on("alerts"),on("preview"),on("calls"),on("bluetooth"),
                 on("find"),on("webcam"),on("hotspot"),s.lockable,s.canOpen,on("openPages"));

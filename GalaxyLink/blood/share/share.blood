@@ -218,6 +218,13 @@ fn url_paths(urls: ns.Obj) -> Vec<str> needs { Mac } {
     out
 }
 
+/// Handing over a document, while the phone accepts one.
+pub fn document_rows() -> Vec<state.Row> needs { Mac } {
+    let out = rows()
+    out.retain { r => r.action == SEND_DOCUMENT }
+    out
+}
+
 pub fn choose_files(document: bool) needs { Mac } {
     let allowed = read(false) { s => s.drop.available && (!document || s.drop.documents) }
     if allowed { ns.main_async(if document { 1 } else { 0 }, Kit.cb_choose()) }

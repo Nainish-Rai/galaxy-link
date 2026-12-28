@@ -39,6 +39,9 @@ struct App {
     /// The ring control the panel shows, and the command whose feedback it shows.
     ring: Option<state.Choice> = .None
     asked: Option<panel.PanelAction> = .None
+    /// The Handoff menu open beside its row, and how many checks found the pointer elsewhere.
+    beside: Option<ns.Obj> = .None
+    strayed: u64 = 0
     /// The newest received file's notice ID and path.
     last_drop: Option<(str, str)> = .None
     poll: Option<ns.Obj> = .None

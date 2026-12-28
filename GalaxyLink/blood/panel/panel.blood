@@ -12,7 +12,7 @@
 /// ```
 ///
 /// Clicks arrive as `gl_app_event(6, name)`, where `PanelAction.parse(name)` gives the action back,
-/// and a new size as `gl_app_event(7, "")`: read `panel.size()` and resize the popover. Neither is
+/// a pointer over the Handoff row as `gl_app_event(9, name)`, and a new size as `gl_app_event(7, "")`: read `panel.size()` and resize the popover. Neither is
 /// sent while the panel holds a borrow, so the hook may call `refresh` directly.
 namespace panel
 

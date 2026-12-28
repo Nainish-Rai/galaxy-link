@@ -20,8 +20,8 @@ pub fn on_ask(ctx: u64) {
         let .Some(a) = popped else { return }
         ns.pooled() {
             match a {
-                .Preview { raw } => preview(raw)
-                .Review { id } => review(id)
+                .Send { raw } => hand_over(raw)
+                .Open { id } => open_waiting(id)
                 .Enter => enter_address()
                 .Browser { index } => read_tab(index)
                 .MailApp => choose_mail_app()
@@ -34,8 +34,8 @@ priv fn can_send() -> bool needs { ns.Rt } { read(false) { a => a.web.can_send()
 
 priv fn activate() needs { Un } { Un.activate(Un.shared(Un.app_cls()), true) }
 
-/// Shows the whole address and sends it only on approval.
-priv fn preview(raw: str) needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+/// Sends an address the person picked, typed or dropped.
+priv fn hand_over(raw: str) needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
     let .Some(address) = Address.parse(raw) else {
         problem("Choose a valid HTTP or HTTPS webpage without embedded credentials.")
         return
@@ -44,11 +44,10 @@ priv fn preview(raw: str) needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
         problem("Handoff is unavailable.")
         return
     }
-    if !confirm(address, "Continue on Galaxy?", "Send") { return }
     if !send_page(address) { problem("Couldn’t send the page. Check your Galaxy Link connection.") }
 }
 
-/// Call this only after the person approved exactly this address.
+/// Call this only for an address the person chose to send.
 priv fn send_page(address: Address) -> bool needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
     let id = new_id()
     if id.is_empty() { return false }
@@ -72,14 +71,9 @@ fn open_page(url: str) -> bool needs { ns.Rt, Un } {
     match Un.url(Un.url_cls(), ns.text(url)) { .Some(u) => Un.open(Un.workspace(Un.workspace_cls()), u), .None => false }
 }
 
-priv fn review(id: str) needs { ns.Rt, Un, std.sys.Clock } {
+priv fn open_waiting(id: str) needs { ns.Rt, Un, std.sys.Clock } {
     let .Some(address) = page_address(id) else {
         problem("This webpage expired. Share it again from your Galaxy.")
-        return
-    }
-    if !confirm(address, "Open the webpage from your Galaxy?", "Open") { return }
-    if page_address(id) is .None {
-        problem("This webpage is no longer available.")
         return
     }
     if open_page(address.url) { change() { mut a => a.web.clear_page(id) } } else { problem("Couldn’t open this webpage.") }
@@ -92,11 +86,11 @@ priv fn enter_address() needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
     Un.set_placeholder(entry, ns.text("https://example.com"))
     Un.set_accessory(prompt, entry)
     Un.first_responder(Un.window(prompt), entry)
-    let _ = Un.add_button(prompt, ns.text("Review"))
+    let _ = Un.add_button(prompt, ns.text("Send"))
     let _ = Un.add_button(prompt, ns.text("Cancel"))
     activate()
     if Un.run_modal(prompt) != FIRST_BUTTON { return }
-    preview(text_or(Un.string_value(entry), "").trim())
+    hand_over(text_or(Un.string_value(entry), "").trim())
 }
 
 /// Asks a running browser for its current tab, which macOS lets the person refuse.
@@ -111,7 +105,7 @@ priv fn read_tab(index: u64) needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } 
         .None => nothing
     }
     match answer {
-        .Some(t) => preview(ns.str_of(t))
+        .Some(t) => hand_over(ns.str_of(t))
         .None => problem("Open a browser tab and allow Automation in Privacy & Security, or enter the web address manually.")
     }
 }
@@ -151,34 +145,6 @@ priv fn new_alert(message: str, detail: str) -> ns.Obj needs { ns.Rt, Un } {
     Un.set_message(alert, ns.text(message))
     Un.set_detail(alert, ns.text(detail))
     alert
-}
-
-/// The site as the headline detail, and the full address in a scrolling, selectable box.
-priv fn confirm_alert(address: Address, title: str, action: str) -> ns.Obj needs { ns.Rt, Un } {
-    let alert = new_alert(title, address.origin)
-    let box = ns.Rt.autorelease(Un.init_frame(ns.Rt.alloc(Un.scroll_cls()), ns.rect(0.0, 0.0, 340.0, 84.0)))
-    Un.set_scroller(box, true)
-    Un.set_border(box, BEZEL)
-    let size = Un.content_size(box)
-    let view = ns.Rt.autorelease(Un.init_frame(ns.Rt.alloc(Un.text_cls()), ns.rect(0.0, 0.0, size.w, size.h)))
-    Un.set_editable(view, false)
-    Un.set_rich(view, false)
-    Un.set_font(view, Un.mono(Un.font_cls(), 12.0, 0.0))
-    Un.set_grows(view, true)
-    Un.set_mask(view, WIDTH_SIZABLE)
-    if Un.container(view) is .Some(c) { Un.set_tracks(c, true) }
-    Un.set_string(view, ns.text(address.url))
-    Un.set_document(box, view)
-    Un.set_accessory(alert, box)
-    let _ = Un.add_button(alert, ns.text(action))
-    let _ = Un.add_button(alert, ns.text("Cancel"))
-    alert
-}
-
-priv fn confirm(address: Address, title: str, action: str) -> bool needs { ns.Rt, Un } {
-    let alert = confirm_alert(address, title, action)
-    activate()
-    Un.run_modal(alert) == FIRST_BUTTON
 }
 
 priv fn problem(body: str) needs { ns.Rt, Un } {

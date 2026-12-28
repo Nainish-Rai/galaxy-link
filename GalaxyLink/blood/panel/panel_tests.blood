@@ -21,6 +21,7 @@ extern service Probe {
     @objc("isKindOfClass:") fn is_kind(o: ns.Obj, c: ns.Cls) -> bool
     @objc("accessibilityLabel") fn label(v: ns.Obj) -> Option<ns.Obj>
     @objc("accessibilityRole") fn role(v: ns.Obj) -> Option<ns.Obj>
+    @objc("mouseEntered:") fn enter(b: ns.Obj, event: ns.Obj)
     @objc("performClick:") fn click(b: ns.Obj, sender: Option<ns.Obj>)
     @objc("view") fn view(c: ns.Obj) -> ns.Obj
     @objc("preferredContentSize") fn wanted(c: ns.Obj) -> ns.Size
@@ -42,7 +43,7 @@ struct Heard { names: Vec<str>, sizes: u64 = 0 }
 pub fn hear(kind: u32, text: [u8]) {
     provide { ns.Rt } {
         let _ = std.hot.try_with_box_mut<Heard, bool>(ns.Rt.cell_get(HEARD)) { mut h =>
-            if kind == 6 { h.names.push(std.text.from_utf8_slice(text) ?? "?") } else if kind == 7 { h.sizes += 1 }
+            if kind == 9 { h.names.push("over ${std.text.from_utf8_slice(text) ?? "?"}") } else if kind == 6 { h.names.push(std.text.from_utf8_slice(text) ?? "?") } else if kind == 7 { h.sizes += 1 }
             true
         }
     }
@@ -143,6 +144,20 @@ test "the panel shows, updates and reports like the Swift one" {
         assert press(root, "Send files") == "send"
         assert press(root, "Clipboard history") == "enableHistory"
         assert press(root, "Recent photos") == "photos"
+        // Resting on Handoff asks for its menu, and only while it can be used.
+        let .Some(hand) = button(root, "Handoff") else { assert false; return }
+        assert row_view(.Handoff) == .Some(hand)
+        Probe.enter(hand, hand)
+        assert last() == "over handoff" && lime.hovered(hand)
+        let .Some(photos) = button(root, "Recent photos") else { assert false; return }
+        listen()
+        Probe.enter(photos, photos)
+        assert last() == "" && lime.hovered(photos)
+        refresh(PanelState { handoff: false, ..s.clone() })
+        assert row_view(.Handoff) is .None
+        Probe.enter(hand, hand)
+        assert last() == ""
+        refresh(s)
         let before = sizes()
         s.notice = "Review the photo request on your Galaxy."
         s.photo_pending = true

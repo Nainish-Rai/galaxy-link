@@ -26,8 +26,10 @@ Package {
             "accessibilityDescription", "submenu", "delegate", "view", "subviews", "segmentCount", "toolTipForSegment:", // tests
             "imageForSegment:", "isEnabledForSegment:", "initWithData:", "pixelsWide", "pixelsHigh", "hasAlpha", // tests
             "performClick:", "menuNeedsUpdate:", "keyEquivalent", // tests
+            "NSWindow", "initWithContentRect:styleMask:backing:defer:", "setReleasedWhenClosed:", "contentView", // tests
             "NSPopover", "setBehavior:", "setAnimates:", "setContentViewController:", "setContentSize:", "isShown", "performClose:",
             "showRelativeToRect:ofView:preferredEdge:", "window", "makeKeyWindow", "popUpMenuPositioningItem:atLocation:inView:",
+            "highlightedItem", "cancelTracking", "NSEvent", "mouseLocation", "convertPointFromScreen:", "convertPoint:fromView:",
             "supermenu", "indexOfItemWithSubmenu:", "itemWithTag:", "setKeyEquivalent:", "setKeyEquivalentModifierMask:",
             "setServicesProvider:", "activateIgnoringOtherApps:", "currentEvent", "type", "modifierFlags", "sendActionOn:", "bounds",
             "imageNamed:", "setAccessibilityDescription:", "notificationCenter", "addObserver:selector:name:object:", "removeObserver:",

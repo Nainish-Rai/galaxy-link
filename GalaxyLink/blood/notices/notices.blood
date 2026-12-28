@@ -20,7 +20,7 @@ priv const EVENT_FEEDBACK: u32 = 4
 
 /// A dialog waiting for the run loop.
 @derive(Eq, Show)
-enum Ask { Preview { raw: str }, Review { id: str }, Enter, Browser { index: u64 }, MailApp }
+enum Ask { Send { raw: str }, Open { id: str }, Enter, Browser { index: u64 }, MailApp }
 
 priv struct Agent {
     prefs: ns.Obj
@@ -69,7 +69,7 @@ priv fn carry_out(move effects: Vec<Effect>) needs { ns.Rt, Un } {
             .Send { line } => { let _ = Un.app_send(std.bytes.of_str(line)) }
             .Show { id } => Un.app_notify(
                 std.bytes.of_str(id), std.bytes.of_str("Continue from your Galaxy"),
-                std.bytes.of_str("Click to review the webpage before opening it."), std.bytes.of_str(""),
+                std.bytes.of_str("Click to open the webpage."), std.bytes.of_str(""),
             )
             .Hide { id } => Un.app_unnotify(std.bytes.of_str(id))
             .Open { id, url } => {
@@ -368,19 +368,19 @@ pub fn act(id: u64) needs { ns.Rt, Un } {
                     Un.app_changed()
                 }
                 .Browser { index } => ask(.Browser { index })
-                .Review { id: page } => ask(.Review { id: page })
+                .Open { id: page } => ask(.Open { id: page })
                 .Discard { id: page } => change() { mut a => a.web.clear_page(page) }
             }
         }
     }
 }
 
-/// Whether `id` was the notice for a waiting page. Reviews that page.
+/// Whether `id` was the notice for a waiting page. Opens that page.
 pub fn handle_notification(id: str) -> bool needs { ns.Rt, Un } {
     if !id.starts_with(WEB_NOTICE) { return false }
-    ask(.Review { id: id[WEB_NOTICE.len()..id.len()].clone() })
+    ask(.Open { id: id[WEB_NOTICE.len()..id.len()].clone() })
     true
 }
 
-/// Asks whether to send an address, such as a link dropped on the menu bar icon.
-pub fn offer(url: str) needs { ns.Rt, Un } { ask(.Preview { raw: url.clone() }) }
+/// Sends an address, such as a link dropped on the menu bar icon.
+pub fn offer(url: str) needs { ns.Rt, Un } { ask(.Send { raw: url.clone() }) }

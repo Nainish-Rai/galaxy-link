@@ -49,6 +49,13 @@ priv extern service Kit {
     @objc("removeAllItems") fn remove_all(m: ns.Obj)
     @objc("popUpMenuPositioningItem:atLocation:inView:")
     fn pop_up(m: ns.Obj, i: Option<ns.Obj>, move at: ns.Point, v: Option<ns.Obj>) -> bool
+    @objc("highlightedItem") fn highlighted(m: ns.Obj) -> Option<ns.Obj>
+    @objc("cancelTracking") fn cancel_menu(m: ns.Obj)
+    @objc_class("NSEvent") fn event_cls() -> ns.Cls
+    @objc("mouseLocation") fn pointer(c: ns.Cls) -> ns.Point
+    @objc("convertPointFromScreen:") fn from_screen(w: ns.Obj, move p: ns.Point) -> ns.Point
+    @objc("convertPoint:fromView:") fn into(v: ns.Obj, move p: ns.Point, from: Option<ns.Obj>) -> ns.Point
+
     @objc("supermenu") fn parent_menu(m: ns.Obj) -> Option<ns.Obj>
     @objc("indexOfItemWithSubmenu:") fn index_of_submenu(m: ns.Obj, s: ns.Obj) -> i64
     @objc("itemAtIndex:") fn item_at(m: ns.Obj, i: i64) -> ns.Obj
@@ -213,6 +220,9 @@ priv extern service Kit {
     @c_symbol("gl_app_will_present") fn cb_present() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> ()>
     @c_symbol("gl_app_timer") fn cb_timer() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_signal") fn cb_signal() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_hover") fn cb_hover() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_hover_menu") fn cb_hover_menu() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_app_hover_watch") fn cb_hover_watch() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_ask") fn cb_ask() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_terminate") fn cb_terminate() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_app_decode") fn cb_decode() -> std.ffi.CFn<fn(u64) -> ()>

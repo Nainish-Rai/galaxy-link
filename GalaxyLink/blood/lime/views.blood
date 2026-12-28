@@ -168,7 +168,8 @@ pub fn update_tracking(this: ns.Obj, cmd: ns.Sel) {
     }
 }
 
-priv fn hover(this: ns.Obj, on: bool) needs { Kit } {
+/// What entering and leaving do, for a subclass that handles either itself.
+pub fn hover(this: ns.Obj, on: bool) needs { Kit } {
     set_word(this, c"_hover", if on { 1 } else { 0 })
     Kit.redraw(this, true)
 }

@@ -12,6 +12,7 @@ priv const EVENT_RESTORED: u32 = 5
 priv const EVENT_PANEL: u32 = 6
 priv const EVENT_RESIZED: u32 = 7
 priv const EVENT_PHOTO: u32 = 8
+priv const EVENT_HOVER: u32 = 9
 
 priv const LEFT_OR_RIGHT_UP: u64 = 20
 priv const RIGHT_UP: u64 = 4
@@ -295,6 +296,17 @@ fn choose(action: panel.PanelAction) needs { Mac } {
             auto.hotspot_request()
             return refresh_panel()
         }
+        .Handoff => {
+            // A page that could not open by itself needs only this click.
+            let waiting = is_on(notices.status(), "webpagePending")
+            if !waiting && is_shown() { return ns.main_modal(0, Kit.cb_hover_menu()) }
+            if waiting {
+                close_popover()
+                let rows = notices.handoff_rows()
+                if !rows.is_empty() { feature_act(rows[0].action) }
+                return
+            }
+        }
         _ => {}
     }
     close_popover()
@@ -310,7 +322,7 @@ fn choose(action: panel.PanelAction) needs { Mac } {
             list.push(calls.row())
             pop_up(list)
         }
-        .Handoff => pop_up(if is_on(notices.status(), "handoffEnabled") { notices.handoff_menu() } else { notices.handoff_rows() })
+        .Handoff => pop_up(handoff_choices())
         .Transfer => pop_up(share.rows())
         .PhotoRequest => pop_up(photos.photo_rows())
         .All | .Connection => if (peek() { a => a.menu }) is .Some(m) {
@@ -318,6 +330,76 @@ fn choose(action: panel.PanelAction) needs { Mac } {
             present(m)
         }
         _ => {}
+    }
+}
+
+/// Everything Handoff can do now, for webpages and documents.
+priv fn handoff_choices() -> Vec<state.Row> needs { Mac } {
+    let rows = if is_on(notices.status(), "handoffEnabled") { notices.handoff_menu() } else { notices.handoff_rows() }
+    rows.append_move(move share.document_rows())
+    rows
+}
+
+// The Handoff menu opens when the pointer rests on its row and closes when it moves away.
+
+priv const REST_MS: u64 = 150
+priv const WATCH_MS: u64 = 100
+/// Checks in a row, so crossing a gap or a separator keeps the menu.
+priv const STRAY_CHECKS: u64 = 6
+
+fn pointer_over(v: ns.Obj) -> bool needs { Kit } {
+    let .Some(w) = Kit.window_of(v) else { return false }
+    let at = Kit.into(v, move Kit.from_screen(w, move Kit.pointer(Kit.event_cls())), .None)
+    let b = Kit.bounds(v)
+    at.x >= b.x && at.x < b.x + b.w && at.y >= b.y && at.y < b.y + b.h
+}
+
+@c_fn("gl_app_hover")
+pub fn on_hover(ctx: u64) {
+    provide { Mac } {
+        ns.pooled() {
+            let .Some(row) = panel.row_view(.Handoff) else { return }
+            if is_shown() && pointer_over(row) { ns.main_modal(1, Kit.cb_hover_menu()) }
+        }
+    }
+}
+
+/// `by_pointer` is 1 when no click asked for the menu, so leaving it closes it.
+@c_fn("gl_app_hover_menu")
+pub fn on_hover_menu(by_pointer: u64) {
+    provide { Mac } {
+        ns.pooled() {
+            let .Some(row) = panel.row_view(.Handoff) else { return }
+            if !is_shown() || (peek() { a => a.beside }).is_some() { return }
+            let .Some(target) = peek() { a => .Some(a.target) } else { return }
+            let menu = Kit.autorelease(ns.Rt.new(Kit.menu_cls()))
+            Kit.set_autoenables(menu, false)
+            fill(menu, handoff_choices(), target)
+            edit(()) { mut a =>
+                a.beside = .Some(menu)
+                a.strayed = 0
+            }
+            if by_pointer == 1 { ns.main_after(WATCH_MS, 0, Kit.cb_hover_watch()) }
+            // Runs the menu's own event loop until it closes.
+            let picked = Kit.pop_up(menu, .None, move ns.Point { x: 32.0, y: Kit.bounds(row).h }, .Some(row))
+            edit(()) { mut a => a.beside = .None }
+            if picked { close_popover() }
+        }
+    }
+}
+
+@c_fn("gl_app_hover_watch")
+pub fn on_hover_watch(ctx: u64) {
+    provide { Mac } {
+        ns.pooled() {
+            let .Some(menu) = peek() { a => a.beside } else { return }
+            let here = Kit.highlighted(menu).is_some() || (match panel.row_view(.Handoff) { .Some(r) => pointer_over(r), .None => false })
+            let strayed = edit(0u64) { mut a =>
+                a.strayed = if here { 0 } else { a.strayed + 1 }
+                a.strayed
+            }
+            if strayed >= STRAY_CHECKS { Kit.cancel_menu(menu) } else { ns.main_after(WATCH_MS, 0, Kit.cb_hover_watch()) }
+        }
     }
 }
 
@@ -380,6 +462,7 @@ pub fn on_event(kind: u32, text: [u8]) {
                     if v >= 0 { event() { mut c => c.restored(v) } }
                 }
                 EVENT_PANEL => if panel.PanelAction.parse(s) is .Some(a) { choose(a) }
+                EVENT_HOVER => ns.main_after(REST_MS, 0, Kit.cb_hover())
                 EVENT_RESIZED => if popover() is .Some(p) { Kit.set_content_size(p, move panel.size()) }
                 EVENT_PHOTO => if !photos.take_photo(s) { share.photo_refused() }
                 _ => {}

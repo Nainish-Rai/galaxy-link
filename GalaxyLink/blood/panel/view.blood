@@ -17,6 +17,7 @@ pub extern service Entry {
     @c_symbol("gl_panel_row") priv fn cb_row() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>
     @c_symbol("gl_panel_row_layout") priv fn cb_layout() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
     @c_symbol("gl_panel_row_hit") priv fn cb_hit() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Point) -> Option<ns.Obj>>
+    @c_symbol("gl_panel_entered") priv fn cb_entered() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_panel_choose") priv fn cb_choose() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_panel_page") priv fn cb_page() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
     @c_symbol("gl_panel_primary") priv fn cb_primary() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
@@ -97,6 +98,7 @@ priv fn define() -> Option<ns.Obj> needs { Draw } {
         lime.add_word(c, c"_checked")
         let _ = lime.Kit.add_draw(c, ns.sel("drawRect:"), Entry.cb_row(), lime.DRAW)
         let _ = lime.Kit.add_plain(c, ns.sel("layout"), Entry.cb_layout(), c"v@:")
+        let _ = lime.Kit.add_event(c, ns.sel("mouseEntered:"), Entry.cb_entered(), c"v@:@")
         let _ = Entry.add_hit(c, ns.sel("hitTest:"), Entry.cb_hit(), c"@@:{CGPoint=dd}")
         ns.register(c)
     }
@@ -396,16 +398,34 @@ priv fn draw_foot(v: Views, p: Page) needs { Draw } {
 
 priv fn tell(a: PanelAction) needs { Entry } { Entry.event(6, std.bytes.of_str(a.name())) }
 
+/// What a usable row does.
+priv fn action_of(row: ns.Obj) -> Option<PanelAction> needs { Draw } {
+    if lime.Kit.hidden(row) || !lime.Kit.enabled(row) { return .None }
+    peek() { p =>
+        let .Some(shown) = p.shown.clone() else { return .None }
+        for i in 0..shown.lines.len() { if p.rows[i] == row { return .Some(shown.lines[i].action) } }
+        .None
+    }
+}
+
+/// The row that does `a` now, to place its menu, or none while it cannot be used.
+pub fn row_view(a: PanelAction) -> Option<ns.Obj> needs { lime.Ui, Entry } {
+    let rows: Vec<ns.Obj> = read([]) { p => p.rows.clone() }
+    for r in rows { if action_of(r) == .Some(a) { return .Some(r) } }
+    .None
+}
+
 @c_fn("gl_panel_choose")
 pub fn on_choose(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) {
+    provide { Draw } { if action_of(sender) is .Some(a) { tell(a) } }
+}
+
+/// The pointer reached a row. `app` opens the menus that need no click.
+@c_fn("gl_panel_entered")
+pub fn on_entered(this: ns.Obj, cmd: ns.Sel, event: ns.Obj) {
     provide { Draw } {
-        if lime.Kit.hidden(sender) || !lime.Kit.enabled(sender) { return }
-        let picked: Option<PanelAction> = peek() { p =>
-            let .Some(shown) = p.shown.clone() else { return .None }
-            for i in 0..shown.lines.len() { if p.rows[i] == sender { return .Some(shown.lines[i].action) } }
-            .None
-        }
-        if picked is .Some(a) { tell(a) }
+        lime.hover(this, true)
+        if action_of(this) == .Some(PanelAction.Handoff) { Entry.event(9, std.bytes.of_str(PanelAction.Handoff.name())) }
     }
 }
 

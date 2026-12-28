@@ -38,7 +38,6 @@ public final class Main extends Activity implements GalaxyHome.Actions {
                 return;
             case RECEIVED: UniversalDrop.reveal(this,id); return;
             case CANCEL: UniversalDrop.cancel(); break;
-            case PAGE: Handoff.review(this); return;
             case CAMERA: PhonePhotos.review(this); return;
             case WEBCAM: PhoneWebcam.review(this); return;
             case HOTSPOT: PhoneHotspot.review(this); return;
@@ -177,7 +176,6 @@ public final class Main extends Activity implements GalaxyHome.Actions {
         state.ringing=PhoneFinder.isRinging();
         state.busy=UniversalDrop.busy();
         state.transfer=UniversalDrop.status();
-        state.page=Handoff.pending();
         state.photo=PhonePhotos.pending();
         state.webcam=PhoneWebcam.pending();
         state.hotspot=PhoneHotspot.pending(this);
@@ -217,6 +215,7 @@ public final class Main extends Activity implements GalaxyHome.Actions {
         super.onResume();
         notificationsAllowed=getSystemService(NotificationManager.class).areNotificationsEnabled();
         Link.retry();
+        Handoff.resume(this);
         update.run();
     }
     @Override public void onPause() {

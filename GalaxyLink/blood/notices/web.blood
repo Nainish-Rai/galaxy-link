@@ -130,7 +130,7 @@ priv fn Web.announce(mut w: Web, id: str, mut out: Vec<Effect>) {
     out.push(.Show { id: "$WEB_NOTICE$id" })
 }
 
-/// What came of `Open`. A page that did not open waits for review like any other.
+/// What came of `Open`. A page that did not open waits for a click.
 fn Web.opened(mut w: Web, id: str, ok: bool) -> Vec<Effect> {
     if ok { return w.clear_page(id) }
     let out: Vec<Effect> = []
@@ -182,7 +182,7 @@ pub const HANDOFF_MENU: u64 = 510
 priv const ENTER: u64 = 511
 priv const BROWSER: u64 = 512
 const AUTOMATIC: u64 = 519
-/// Review and dismiss rows add the page's number modulo `PAGES`, so an old menu cannot act on a new page.
+/// Open and dismiss rows add the page's number modulo `PAGES`, so an old menu cannot act on a new page.
 priv const REVIEW: u64 = 520
 priv const DISCARD: u64 = 560
 priv const PAGES: u64 = 40
@@ -201,7 +201,7 @@ fn browser_script(bundle: str) -> str {
 /// The rows Handoff adds to the main menu.
 fn Web.rows(w: Web, now: u64) -> Vec<state.Row> {
     let out: Vec<state.Row> = []
-    if w.waiting(now) { out.push(state.item("Continue from Galaxy…", REVIEW + w.page % PAGES)) }
+    if w.waiting(now) { out.push(state.item("Open Webpage from Galaxy", REVIEW + w.page % PAGES)) }
     if !w.enabled { return out }
     out.push(state.Row { title: "Web Handoff", symbol: "safari", action: HANDOFF_MENU, enabled: true, kind: .Submenu })
     if w.outgoing.is_some() { out.push(state.info("Sending webpage…")) } else if !w.feedback.is_empty() { out.push(state.info(w.feedback)) }
@@ -213,7 +213,7 @@ fn Web.menu(w: Web, running: [bool], now: u64) -> Vec<state.Row> {
     if !w.enabled { return [state.info("Handoff unavailable")] }
     let out: Vec<state.Row> = []
     if w.outgoing.is_none() {
-        for i in 0..BROWSERS.len() { if running[i] { out.push(state.item("Send Current ${BROWSERS[i].1} Tab…", BROWSER + i)) } }
+        for i in 0..BROWSERS.len() { if running[i] { out.push(state.item("Send Current ${BROWSERS[i].1} Tab", BROWSER + i)) } }
         out.push(state.item("Enter Web Address…", ENTER))
     } else {
         out.push(state.info("Waiting for Galaxy…"))
@@ -221,16 +221,16 @@ fn Web.menu(w: Web, running: [bool], now: u64) -> Vec<state.Row> {
     out.push(state.toggle("Open Galaxy Pages Automatically", AUTOMATIC, w.automatic))
     if w.waiting(now) {
         out.push(state.separator())
-        out.push(state.item("Review Webpage…", REVIEW + w.page % PAGES))
+        out.push(state.item("Open Webpage", REVIEW + w.page % PAGES))
         out.push(state.item("Dismiss Webpage", DISCARD + w.page % PAGES))
     }
     out
 }
 
 @derive(Eq, Show)
-enum Click { None, Enter, Automatic, Browser { index: u64 }, Review { id: str }, Discard { id: str } }
+enum Click { None, Enter, Automatic, Browser { index: u64 }, Open { id: str }, Discard { id: str } }
 
-/// What a row meant when it was drawn. `Review` has no ID once its page is gone.
+/// What a row meant when it was drawn. `Open` has no ID once its page is gone.
 fn Web.resolve(w: Web, action: u64) -> Click {
     if action == ENTER { return .Enter }
     if action == AUTOMATIC { return .Automatic }
@@ -238,7 +238,7 @@ fn Web.resolve(w: Web, action: u64) -> Click {
     let current: Option<str> = match w.incoming { .Some(p) => .Some(p.id.clone()), .None => .None }
     if action >= REVIEW && action < REVIEW + PAGES {
         // An expired page still answers the click, with an explanation.
-        return .Review { id: if action == REVIEW + w.page % PAGES { current ?? "" } else { "" } }
+        return .Open { id: if action == REVIEW + w.page % PAGES { current ?? "" } else { "" } }
     }
     if action == DISCARD + w.page % PAGES { if current is .Some(id) { return .Discard { id } } }
     .None

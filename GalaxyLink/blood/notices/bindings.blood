@@ -91,21 +91,8 @@ pub extern service Un {
     @objc_class("NSTextField") priv fn field_cls() -> ns.Cls
     @objc("setPlaceholderString:") priv fn set_placeholder(f: ns.Obj, t: ns.Obj)
     @objc_class("NSScrollView") priv fn scroll_cls() -> ns.Cls
-    @objc("setHasVerticalScroller:") priv fn set_scroller(s: ns.Obj, on: bool)
-    @objc("setBorderType:") priv fn set_border(s: ns.Obj, kind: u64)
-    @objc("contentSize") priv fn content_size(s: ns.Obj) -> ns.Size
-    @objc("setDocumentView:") priv fn set_document(s: ns.Obj, v: ns.Obj)
     @objc_class("NSTextView") priv fn text_cls() -> ns.Cls
-    @objc("setEditable:") priv fn set_editable(t: ns.Obj, on: bool)
-    @objc("setRichText:") priv fn set_rich(t: ns.Obj, on: bool)
-    @objc("setFont:") priv fn set_font(t: ns.Obj, f: ns.Obj)
     @objc_class("NSFont") priv fn font_cls() -> ns.Cls
-    @objc("monospacedSystemFontOfSize:weight:") priv fn mono(c: ns.Cls, size: f64, weight: f64) -> ns.Obj
-    @objc("setVerticallyResizable:") priv fn set_grows(t: ns.Obj, on: bool)
-    @objc("setAutoresizingMask:") priv fn set_mask(v: ns.Obj, mask: u64)
-    @objc("textContainer") priv fn container(t: ns.Obj) -> Option<ns.Obj>
-    @objc("setWidthTracksTextView:") priv fn set_tracks(c: ns.Obj, on: bool)
-    @objc("setString:") priv fn set_string(t: ns.Obj, s: ns.Obj)
     @objc_class("NSOpenPanel") priv fn panel_cls() -> ns.Cls
     @objc("openPanel") priv fn open_panel(c: ns.Cls) -> ns.Obj
     @objc("setTitle:") priv fn set_title(p: ns.Obj, t: ns.Obj)

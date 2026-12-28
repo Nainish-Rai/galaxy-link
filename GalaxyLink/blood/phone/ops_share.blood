@@ -17,7 +17,7 @@ priv fn read_home(mut a: Args) -> HomeFacts fails { std.Malformed } {
         route: a.text()?, offline: a.text()?, radio: a.text()?, cellular: a.text()?, transfer: a.text()?, result: a.text()?,
         received: a.int()?, delivered: a.int()?,
         nearby: a.flag()?, continuity: a.flag()?, ringing: a.flag()?, busy: a.flag()?, file: a.flag()?, document: a.flag()?,
-        photo: a.flag()?, webcam: a.flag()?, hotspot: a.flag()?, page: a.flag()?, listening: a.flag()?, detecting: a.flag()?,
+        photo: a.flag()?, webcam: a.flag()?, hotspot: a.flag()?, listening: a.flag()?, detecting: a.flag()?,
         nearby_allowed: a.flag()?, notices_allowed: a.flag()?,
         bond: match a.int()? { 1 => .None, 2 => .Bonding, 3 => .Bonded, _ => .Hidden },
         sync: a.flag()?, drop: a.flag()?, handoff: a.flag()?, clip: a.flag()?, alerts: a.flag()?, preview: a.flag()?,

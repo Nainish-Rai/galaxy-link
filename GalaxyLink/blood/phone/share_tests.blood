@@ -374,8 +374,8 @@ test "the home screen reflects connection, sharing and requests" {
     assert busy.press == .Nothing && !slot(busy, "primary").enabled && slot(busy, "CANCEL").shown && slot(busy, "transfer").shown
     let old = home(HomeFacts { continuity: false, ..on.clone() })
     assert slot(old, "transfer").text == "Update Galaxy Link on your Mac to share files."
-    let asks = home(HomeFacts { photo: true, page: true, ringing: true, handoff: false, ..on.clone() })
-    assert slot(asks, "CAMERA").shown && !slot(asks, "PAGE").shown && slot(asks, "inbox").shown && slot(asks, "STOP").shown
+    let asks = home(HomeFacts { photo: true, ringing: true, handoff: false, ..on.clone() })
+    assert slot(asks, "CAMERA").shown && slot(asks, "inbox").shown && slot(asks, "STOP").shown
     assert !slot(home(HomeFacts { alerts: false, ..on.clone() }), "replies").enabled && slot(h, "replies").enabled
     assert !slot(h, "PAIR").shown && slot(home(HomeFacts { bond: .None, ..on.clone() }), "PAIR").enabled && !slot(home(HomeFacts { bond: .Bonded, ..on.clone() }), "PAIR").enabled
 }

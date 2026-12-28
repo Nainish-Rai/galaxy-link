@@ -267,7 +267,7 @@ test "a whole session through real notification objects" {
             frame_in("{\"kind\":\"handoff\",\"id\":\"$t1\",\"at\":${now_ms()},\"url\":\"https://example.invalid/private\"}")
             assert last() == "{\"kind\":\"handoffResult\",\"id\":\"$t1\",\"ok\":true}" && figure("webpagePending") == "true"
             assert sent().contains("local.galaxylink.web.$t1")
-            assert handoff_rows()[0].title == "Continue from Galaxy…" && titles(handoff_menu()).ends_with("-|Review Webpage…|Dismiss Webpage")
+            assert handoff_rows()[0].title == "Open Webpage from Galaxy" && titles(handoff_menu()).ends_with("-|Open Webpage|Dismiss Webpage")
             assert !handle_notification("unrelated") && handle_notification("local.galaxylink.web.$t1")
             offer("https://example.invalid/dropped")
             act(handoff_rows()[0].action)
@@ -282,26 +282,4 @@ test "a whole session through real notification objects" {
             assert status().len() == 11
         }
     }
-}
-
-test "the review dialog shows the whole address" {
-    provide { ns.Rt, Un, Probe, Look } {
-        ns.pooled() {
-            let _ = Un.shared(Un.app_cls())
-            let .Some(a) = Address.parse("https://example.org/a?token=long#end") else { assert false; return }
-            let alert = confirm_alert(a, "Open the webpage from your Galaxy?", "Open")
-            let box = Look.accessory(alert) ?? ns.text("")
-            assert ns.str_of(Probe.text_in(Probe.document(box))) == a.url
-            assert ns.str_of(Look.detail(alert)) == "https://example.org"
-            let buttons = Look.buttons(alert)
-            assert Un.count(buttons) == 2 && ns.str_of(Look.title(Un.at(buttons, 0))) == "Open" && ns.str_of(Look.title(Un.at(buttons, 1))) == "Cancel"
-        }
-    }
-}
-
-priv extern service Look {
-    @objc("accessoryView") fn accessory(a: ns.Obj) -> Option<ns.Obj>
-    @objc("informativeText") fn detail(a: ns.Obj) -> ns.Obj
-    @objc("buttons") fn buttons(a: ns.Obj) -> ns.Obj
-    @objc("title") fn title(b: ns.Obj) -> ns.Obj
 }

@@ -24,6 +24,10 @@ priv extern service Look {
     @objc("segmentCount") fn segments(s: ns.Obj) -> i64
     @objc("toolTipForSegment:") fn tip(s: ns.Obj, i: i64) -> Option<ns.Obj>
     @objc("imageForSegment:") fn segment_image(s: ns.Obj, i: i64) -> Option<ns.Obj>
+    @objc_class("NSWindow") fn window_cls() -> ns.Cls
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: ns.Obj, move r: ns.Rect, style: u64, backing: u64, later: bool) -> ns.Obj
+    @objc("setReleasedWhenClosed:") fn keep_window(w: ns.Obj, on: bool)
+    @objc("contentView") fn content(w: ns.Obj) -> ns.Obj
     @objc("isEnabledForSegment:") fn segment_on(s: ns.Obj, i: i64) -> bool
 }
 
@@ -105,5 +109,23 @@ test "opening, clicking and closing the installed menu" {
         event() { mut c => c.will_quit() }
         Look.forget_prefs(Kit.standard(Kit.defaults_cls()), ns.text("local.galaxylink.tests"))
         assert std.sys.Fs.read_text(t.join("status.json")?)?.contains("\"ready\":false")
+    }
+}
+
+test "the pointer is found over a view, in a window that is never shown" {
+    provide { ns.Rt, Kit, Look } {
+        ns.pooled() {
+            let _ = Kit.shared(Kit.app_cls())
+            let at = Kit.pointer(Kit.event_cls())
+            for (dx, over) in [(-100.0f64, true), (900.0, false), (-900.0, false)] {
+                let w = Kit.autorelease(Look.init_window(ns.Rt.alloc(Look.window_cls()), ns.rect(at.x + dx, at.y - 100.0, 200.0, 200.0), 0, 2, false))
+                Look.keep_window(w, false)
+                assert pointer_over(Look.content(w)) == over
+            }
+            let menu = Kit.autorelease(ns.Rt.new(Kit.menu_cls()))
+            assert Kit.highlighted(menu) is .None
+            // Closing a menu that already closed does nothing.
+            Kit.cancel_menu(menu)
+        }
     }
 }

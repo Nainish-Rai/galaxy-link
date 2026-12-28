@@ -93,7 +93,6 @@ pub struct HomeFacts {
     pub photo: bool = false
     pub webcam: bool = false
     pub hotspot: bool = false
-    pub page: bool = false
     /// The Mac accepts a lock request.
     pub lockable: bool = false
     /// Android lets the app open a browser from the background.
@@ -142,8 +141,7 @@ pub fn home(f: HomeFacts) -> Home {
     let main = if !f.sync { "Resume connection" } else if !connected { "Retry connection" } else if !f.drop { "Open sharing settings" } else { "Send a file" }
     let place = if connected { "${f.route}${if f.nearby { " · Nearby" } else { "" }}" } else if f.sync { f.offline.clone() } else { "Automatic connection is off" }
     let request = if connected && !ready && (f.drop || f.handoff) { "Update Galaxy Link on your Mac to share files." } else { f.transfer.clone() }
-    let page = f.page && f.handoff
-    let asks = f.photo || f.webcam || f.hotspot || page
+    let asks = f.photo || f.webcam || f.hotspot
     let copies = f.drop && f.handoff
     let notices = !f.notices_allowed && (f.drop || f.handoff || f.find || f.webcams || f.hotspots)
     let bond = if f.calls { f.bond } else { Bond.Hidden }
@@ -155,7 +153,6 @@ pub fn home(f: HomeFacts) -> Home {
         shown("STOP", f.ringing),
         Slot { shown: !request.is_empty(), ..words("transfer", request) },
         shown("CANCEL", f.busy),
-        shown("PAGE", page),
         shown("CAMERA", f.photo),
         shown("WEBCAM", f.webcam),
         shown("HOTSPOT", f.hotspot),

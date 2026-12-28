@@ -69,9 +69,8 @@ final class Handoff {
             boolean accepted = r.flag();
             String id = r.text();
             if (accepted) {
-                // Main offers Review even without notification permission.
                 if (!openNow(c,id)) {
-                    try { notifyPage(c,id); } catch (RuntimeException disabled) { /* In-app review remains available. */ }
+                    try { notifyPage(c,id); } catch (RuntimeException disabled) { /* It opens with Galaxy Link instead. */ }
                     timer.postDelayed(Handoff::pending, HandoffLink.LIFETIME);
                 }
             }
@@ -102,11 +101,13 @@ final class Handoff {
     }
 
     private static Intent intent(Context c, String id) {
-        return new Intent(c,HandoffPage.class).putExtra("id",id).setAction("local.galaxylink.REVIEW." + id);
+        return new Intent(c,HandoffPage.class).putExtra("id",id).setAction("local.galaxylink.PAGE." + id);
     }
-    static void review(Activity activity) {
+    /** Opening Galaxy Link also opens a page that could not open by itself. */
+    static void resume(Activity activity) {
         String id = waiting();
-        if (!id.isEmpty() && enabled(activity)) activity.startActivity(intent(activity,id));
+        HandoffLink page = id.isEmpty() || !automatic(activity) || !Bridge.unlocked(activity) ? null : page(activity,id);
+        if (page != null && view(activity,page)) dismiss(activity,id);
     }
     static void dismiss(Context c, String id) {
         if (id != null && !id.isEmpty() && id.equals(waiting())) clear(c);
@@ -126,7 +127,7 @@ final class Handoff {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
         Notification n = new Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.tile)
                 .setContentTitle("Continue from your Mac")
-                .setContentText(automatic(c) ? "Tap to open the webpage." : "Tap to review a webpage in Galaxy Link.")
+                .setContentText("Tap to open the webpage.")
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setTimeoutAfter(HandoffLink.LIFETIME)
                 .setContentIntent(tap).setAutoCancel(true).build();
         manager.notify(NOTICE,n);
