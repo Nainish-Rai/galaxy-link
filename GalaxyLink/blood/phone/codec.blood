@@ -24,6 +24,18 @@ pub fn Args.text(mut a: Args) -> str fails { std.Malformed } {
     std.text.from_utf8_slice(a.b.view_range(from, from + n))?
 }
 
+/// Raw bytes, such as a frame or a file chunk.
+pub fn Args.bytes(mut a: Args) -> Vec<u8> fails { std.Malformed } {
+    if a.b.len() - a.at < 4 { fail std.Malformed { at: a.at } }
+    let n = std.bytes.load_u32_le(a.b.view_of(), a.at).to_u64()
+    let from = a.at + 4
+    if n > a.b.len() - from { fail std.Malformed { at: a.at } }
+    a.at = from + n
+    let out = std.bytes.Bytes.with_capacity(n)
+    out.push_bytes(a.b.view_range(from, from + n))
+    std.bytes.Bytes.into_vec(move out)
+}
+
 pub struct Reply { priv b: std.bytes.Bytes }
 
 pub fn Reply.new() -> Reply { Reply { b: std.bytes.Bytes.new() } }

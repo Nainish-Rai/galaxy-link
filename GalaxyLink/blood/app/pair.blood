@@ -13,9 +13,25 @@ struct PairViews {
     window: ns.Obj, title: ns.Obj, card: ns.Obj, code: ns.Obj, digits: ns.Obj, body: ns.Obj, foot: ns.Obj, yes: ns.Obj, no: ns.Obj
 }
 
+priv fn PairViews.each(w: PairViews, f: |ns.Obj| -> ()) {
+    for v in [w.title, w.card, w.code, w.digits, w.body, w.foot, w.yes, w.no] { f(v) }
+}
+
 /// What the window says for a view. `yes` and `no` are button titles, empty when hidden.
 @derive(Eq, Show)
 struct PairWords { title: str, body: str, foot: str = "", digits: str = "", yes: str = "", no: str = "", act: u64 = 0, icon: str = "" }
+
+/// A long name would push the end of the title out of the window.
+priv fn title_name(name: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for x in name.chars() {
+        if n == 20 { return "${out.trim()}…" }
+        out.push_char(x)
+        n += 1
+    }
+    out
+}
 
 fn pair_words(v: pairing.View) -> PairWords {
     match v {
@@ -25,12 +41,12 @@ fn pair_words(v: pairing.View) -> PairWords {
             foot: "Keep both on the same Wi-Fi. The code works once, for two minutes."
         }
         .Ask { name, digits } => PairWords {
-            title: "Pair with $name?", digits: digits.clone()
+            title: "Pair with ${title_name(name)}?", digits: digits.clone()
             body: "Check that your phone shows the same number. If it doesn’t, someone else may have scanned your code."
             yes: "Pair", no: "Don’t Pair", act: PAIR_YES
         }
         .Done { name } => PairWords {
-            title: "$name is paired", body: "They connect by themselves from now on. Finish setting up on your phone."
+            title: "${title_name(name)} is paired", body: "They connect by themselves from now on. Finish setting up on your phone."
             yes: "Done", act: PAIR_CLOSE, icon: "checkmark.circle"
         }
         .Expired => PairWords {
@@ -135,8 +151,13 @@ fn open_pairing() needs { Mac } {
     let cfg = peek() { a => .Some((a.target, a.cfg.dir.clone(), a.cfg.pair_port)) }
     let .Some(c) = cfg else { return }
     if pair_views().is_none() {
-        let w = ns.pooled() { make_pair_window(c.0) }
-        for v in [w.title, w.card, w.code, w.digits, w.body, w.foot, w.yes, w.no] { let _ = ns.Rt.retain(v) }
+        // The buttons have no superview until they are first shown, so own every view before the
+        // pool that made them ends.
+        let w = ns.pooled() {
+            let made = make_pair_window(c.0)
+            made.each() { v => let _ = ns.Rt.retain(v) }
+            made
+        }
         edit(()) { mut a => a.pair = .Some(w) }
         Kit.center_window(w.window)
     }
@@ -173,7 +194,7 @@ pub fn on_window_closing(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
         let .Some(w) = take() { mut a => std.mem.replace(mut a.pair, .None) } else { return }
         pairing.end()
         Kit.set_delegate(w.window, .None)
-        for v in [w.title, w.card, w.code, w.digits, w.body, w.foot, w.yes, w.no] { ns.Rt.release(v) }
+        w.each() { v => ns.Rt.release(v) }
         // The window is still closing, so let the pool free it afterwards.
         let _ = ns.Rt.autorelease(w.window)
     }

@@ -1,10 +1,9 @@
 #!/bin/bash
 # Builds the Blood version of the Android app into build/blood-phone.
 #
-# By default it uses a throwaway signing key and Mac certificate, so the APK can be inspected but
-# not installed over the paired app. To build the real one:
+# The same APK pairs with any Mac by scanning its code. By default it is signed with a throwaway key,
+# so it cannot update an installed app. To use your own key, which `bash keys.sh` makes once:
 #   GALAXY_REAL_IDENTITY=1 bash build-phone-blood.sh
-# GALAXY_HOST=<address> seeds the Mac's address in a throwaway build, for an emulator.
 # GALAXY_P2P=/path/to/binary packages another mobile data helper, such as the Go one.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -21,15 +20,9 @@ trap 'rm -rf "$work"' EXIT
 
 if [[ "${GALAXY_REAL_IDENTITY:-0}" == 1 ]]; then
   config="$HOME/Library/Application Support/Galaxy Link"
-  host=$(ipconfig getifaddr en0 || true)
 else
   config="$out/throwaway"
-  host="${GALAXY_HOST:-}"
   mkdir -p "$config"
-  if [[ ! -f "$config/mac.der" ]]; then
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj '/CN=Throwaway' \
-      -keyout "$config/mac.key" -outform der -out "$config/mac.der" 2>/dev/null
-  fi
   if [[ ! -f "$config/signing.p12" ]]; then
     openssl rand -hex 32 > "$config/signing.pass"
     keytool -genkeypair -alias throwaway -keyalg RSA -keysize 3072 -validity 30 -dname 'CN=Throwaway' \
@@ -37,14 +30,20 @@ else
   fi
 fi
 
-mkdir -p "$work"/{res/raw,gen,classes,assets,lib/arm64-v8a}
+# ZXing reads the QR code. Only its QR reader goes into the app.
+zxing="${GALAXY_ZXING:-$HOME/.cache/galaxylink-deps/core-3.5.3.jar}"
+if [[ ! -f "$zxing" ]]; then
+  mkdir -p "$(dirname "$zxing")"
+  curl -fsSL -o "$zxing.part" https://repo1.maven.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar
+  mv "$zxing.part" "$zxing"
+fi
+echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | shasum -a 256 -c - >/dev/null
+
+mkdir -p "$work"/{gen,classes,assets,lib/arm64-v8a}
 cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt "$work/assets/"
-cp "$config/mac.der" "$work/res/raw/mac.der"
-printf 'package local.galaxylink; final class BuildSeed { static final String HOST="%s"; }\n' "$host" > "$work/gen/BuildSeed.java"
 aapt2 compile --dir android/res -o "$work/base.zip"
-aapt2 compile --dir "$work/res" -o "$work/device.zip"
-aapt2 link -A "$work/assets" -I "$jar" --manifest android/AndroidManifest.xml --java "$work/gen" -o "$work/app.apk" "$work/base.zip" "$work/device.zip"
-javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar" -d "$work/classes" $(find blood/phone/java -name '*.java') "$work/gen/BuildSeed.java" "$work/gen/local/galaxylink/R.java"
+aapt2 link -A "$work/assets" -I "$jar" --manifest android/AndroidManifest.xml --java "$work/gen" -o "$work/app.apk" "$work/base.zip"
+javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar:$zxing" -d "$work/classes" $(find blood/phone/java -name '*.java') "$work/gen/local/galaxylink/R.java"
 
 (cd blood && blood build phone --emit cdylib --target android-arm64 --opt z --lto full -o "$work/lib/arm64-v8a/libgalaxy.so")
 # Android 16 devices can use 16 KB pages, and an undersized segment fails to load there.
@@ -57,6 +56,9 @@ else
 fi
 
 cd "$work"
+(cd classes && jar xf "$zxing" com/google/zxing/common com/google/zxing/qrcode/{decoder,detector,QRCodeReader.class} \
+  com/google/zxing/{BarcodeFormat,BinaryBitmap,Binarizer,ChecksumException,DecodeHintType,FormatException,LuminanceSource}.class \
+  com/google/zxing/{NotFoundException,PlanarYUVLuminanceSource,Reader,ReaderException,Result,ResultMetadataType,ResultPoint,ResultPointCallback}.class)
 jar cf classes.jar -C classes .
 d8 --release --min-api 30 --lib "$jar" --output . classes.jar
 zip -q -0 app.apk classes.dex

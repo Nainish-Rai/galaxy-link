@@ -56,6 +56,7 @@ public final class Main extends Activity implements GalaxyHome.Actions {
                 Bridge.result=Bridge.sendClipboard(this,false,false,0);
                 break;
             case PAIR: pairForCalls(); return;
+            case PAIR_MAC: startActivity(new Intent(this,PairActivity.class)); return;
             case COPY_DETECTION:
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                 return;
@@ -185,6 +186,7 @@ public final class Main extends Activity implements GalaxyHome.Actions {
         state.route=Link.transportName();
         state.offline=Link.status();
         state.nearby=Link.nearby();
+        state.paired=Pairing.paired(this);
         state.continuity=Bridge.continuity;
         state.ringing=PhoneFinder.isRinging();
         state.busy=UniversalDrop.busy();

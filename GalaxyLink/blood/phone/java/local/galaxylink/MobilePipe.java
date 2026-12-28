@@ -64,22 +64,23 @@ final class MobilePipe implements Runnable {
                     .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1")).build());
             gen.generateKeyPair();
         }
-        File dir = app.getExternalFilesDir(null);
-        if (dir == null) throw new IOException();
-        File tmp = new File(dir, "discovery.der.tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(store.getCertificate(ALIAS).getPublicKey().getEncoded());
-        }
-        if (!tmp.renameTo(new File(dir, "discovery.der"))) throw new IOException();
         return (PrivateKey)store.getKey(ALIAS, null);
+    }
+
+    /** What the Mac needs to recognize this phone over mobile data. */
+    static byte[] publicKey() throws Exception {
+        provision(null);
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        return store.getCertificate(ALIAS).getPublicKey().getEncoded();
     }
 
     private byte[] sharedSecret(PrivateKey key) throws Exception {
         KeyAgreement agreement = KeyAgreement.getInstance("ECDH", "AndroidKeyStore");
         agreement.init(key);
-        try (InputStream in = app.getResources().openRawResource(R.raw.mac)) {
-            agreement.doPhase(CertificateFactory.getInstance("X.509").generateCertificate(in).getPublicKey(), true);
-        }
+        byte[] mac = Pairing.mac(app);
+        if (mac == null) throw new GeneralSecurityException();
+        agreement.doPhase(CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(mac)).getPublicKey(), true);
         byte[] secret = agreement.generateSecret();
         if (secret.length != 32) throw new GeneralSecurityException();
         return secret;

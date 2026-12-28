@@ -21,6 +21,7 @@ final class Core {
     static final int COPY_EVENT = 121, CLIP_CHOICE = 122;
     static final int PRESENCE = 125, PRESENCE_ANSWER = 126, LOCK = 127, LOCK_ANSWER = 128, IS_SHOP = 129;
     static final int TOGGLES = 134, TOGGLE_RESULT = 135, IS_RIDE = 136;
+    static final int PAIR_SCAN = 140, PAIR_CLAIM = 141, PAIR_CODE = 142, PAIR_ANSWER = 143;
     static final int BACKOFF = 130, LINK_STATUS = 131, RADIO_STATUS = 132, MOBILE_STATUS = 133;
     static final int WIFI = 1, BLUETOOTH = 2, MOBILE = 3;
 

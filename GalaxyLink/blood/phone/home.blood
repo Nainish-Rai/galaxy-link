@@ -17,7 +17,7 @@ priv fn row_action(key: str, text: str) -> Row { Row { kind: .Action, key: key.c
 
 /// The settings page, in order. Bluetooth and mobile fallback need Android 12.
 pub fn settings(sdk: i64) -> Vec<Row> {
-    let rows: Vec<Row> = [row_section("connection", "Connection"), row_option("sync", "Connect automatically")]
+    let rows: Vec<Row> = [row_section("connection", "Connection"), row_option("sync", "Connect automatically"), row_action("PAIR_MAC", "Pair with another Mac")]
     if sdk >= 31 {
         rows.push(row_option("bluetooth", "Bluetooth fallback"))
         rows.push(row_live("radio"))
@@ -116,6 +116,8 @@ pub struct HomeFacts {
     pub nearby_allowed: bool = true
     pub notices_allowed: bool = true
     pub bond: Bond = .Hidden
+    /// A Mac was paired at some point.
+    pub paired: bool = true
     // Preferences.
     pub sync: bool = true
     pub drop: bool = true
@@ -132,7 +134,7 @@ pub struct HomeFacts {
 
 /// What the main button does.
 @derive(Copy, Eq, Show)
-pub enum Press { Nothing, Resume, Retry, Sharing, File }
+pub enum Press { Nothing, Resume, Retry, Sharing, File, Pair }
 /// The status dot: connected, waiting or paused.
 @derive(Copy, Eq, Show)
 pub enum Tone { Good, Waiting, Off }
@@ -150,9 +152,9 @@ priv fn usable(key: str, on: bool) -> Slot { Slot { key: key.clone(), enabled: o
 pub fn home(f: HomeFacts) -> Home {
     let connected = !f.route.is_empty()
     let ready = connected && f.continuity && f.sync
-    let press: Press = if !f.sync { .Resume } else if !connected { .Retry } else if !f.drop { .Sharing } else if ready && !f.busy { .File } else { .Nothing }
-    let main = if !f.sync { "Resume connection" } else if !connected { "Retry connection" } else if !f.drop { "Open sharing settings" } else { "Send a file" }
-    let place = if connected { "${f.route}${if f.nearby { " · Nearby" } else { "" }}" } else if f.sync { f.offline.clone() } else { "Automatic connection is off" }
+    let press: Press = if !f.paired { .Pair } else if !f.sync { .Resume } else if !connected { .Retry } else if !f.drop { .Sharing } else if ready && !f.busy { .File } else { .Nothing }
+    let main = if !f.paired { "Pair with your Mac" } else if !f.sync { "Resume connection" } else if !connected { "Retry connection" } else if !f.drop { "Open sharing settings" } else { "Send a file" }
+    let place = if !f.paired { "Open Galaxy Link on your Mac to see its code" } else if connected { "${f.route}${if f.nearby { " · Nearby" } else { "" }}" } else if f.sync { f.offline.clone() } else { "Automatic connection is off" }
     let request = if connected && !ready && (f.drop || f.handoff) { "Update Galaxy Link on your Mac to share files." } else { f.transfer.clone() }
     let asks = f.photo || f.webcam || f.hotspot
     let copies = f.drop && f.handoff
@@ -160,7 +162,7 @@ pub fn home(f: HomeFacts) -> Home {
     let bond = if f.calls { f.bond } else { Bond.Hidden }
     let pair = match bond { .Bonded => "Mac paired for Bluetooth", .Bonding => "Check the pairing code", _ => "Pair Mac for Bluetooth calls" }
     let slots: Vec<Slot> = [
-        words("status", if connected { "Connected" } else if f.sync { "Waiting" } else { "Paused" }),
+        words("status", if !f.paired { "Not paired" } else if connected { "Connected" } else if f.sync { "Waiting" } else { "Paused" }),
         words("route", place),
         Slot { enabled: !connected || !f.drop || (ready && !f.busy), ..words("primary", main) },
         shown("STOP", f.ringing),
@@ -178,7 +180,7 @@ pub fn home(f: HomeFacts) -> Home {
         Slot { shown: !f.result.is_empty(), ..words("feedback", f.result) },
         words("clipState", if !f.clip { "Off" } else if f.detecting { "Automatic" } else { "Manual" }),
         words("alertState", if !f.alerts { "Off" } else if f.listening { "On" } else { "Set up" }),
-        shown("hint", f.sync && !f.listening),
+        shown("hint", f.paired && f.sync && !f.listening),
         usable("replies", f.listening && f.alerts && f.preview),
         usable("openPages", f.handoff),
         shown("OVERLAY", f.handoff && f.open_pages && !f.can_open),
@@ -197,5 +199,5 @@ pub fn home(f: HomeFacts) -> Home {
         usable("TEST", connected && f.listening && f.alerts),
         words("detail", "Text received  ${f.received}   ·   Sent to Mac  ${f.delivered}"),
     ]
-    Home { press, tone: if connected { .Good } else if f.sync { .Waiting } else { .Off }, slots }
+    Home { press, tone: if !f.paired { .Off } else if connected { .Good } else if f.sync { .Waiting } else { .Off }, slots }
 }

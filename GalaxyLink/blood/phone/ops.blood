@@ -73,6 +73,19 @@ priv fn read_posts(mut a: Args) -> Vec<Post> fails { std.Malformed } {
     out
 }
 
+/// The scanned code, then who this phone is.
+priv fn read_claim(mut a: Args) -> Option<(wire.Offer, wire.Claim)> fails { std.Malformed } {
+    let offer = wire.Offer.parse(a.text()?)
+    let hash = a.bytes()?
+    let discovery = a.bytes()?
+    let name = a.text()?
+    let .Some(o) = move offer else { return .None }
+    if hash.len() != 32 { return .None }
+    let phone: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { phone[i] = hash[i] }
+    .Some((move o, wire.Claim { phone, discovery: move discovery, name }))
+}
+
 /// Runs operation `op`. An unknown one answers nothing, which Java reads as "no".
 pub fn run(mut s: App, op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
     match op {
@@ -265,6 +278,23 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
                 .Feature { kind } => { r.int(8); r.text(kind) }
                 .Ack { job, progress, diagnostic, offset } => { r.int(6); r.text(job); r.flag(progress); r.flag(diagnostic); r.int(offset) }
                 .Clip { text } => { r.int(7); r.text(if wire.allowed(text) { text } else { "" }) }
+            }
+        }
+        140 => {
+            let .Some(o) = wire.Offer.parse(a.text()?) else { return }
+            r.flag(true)
+            r.bytes(o.mac)
+            r.int(o.port.to_i64())
+            r.int(o.hosts.len().to_i64())
+            for h in o.hosts { r.bytes([(h >> 24).to_u8(), ((h >> 16) & 0xFF).to_u8(), ((h >> 8) & 0xFF).to_u8(), (h & 0xFF).to_u8()]) }
+        }
+        141 => if read_claim(mut a)? is .Some(p) { r.bytes(std.bytes.of_str("${p.0.claim(p.1)}\n")) }
+        142 => if read_claim(mut a)? is .Some(p) { r.text(p.0.code(p.1)) }
+        143 => if read_claim(mut a)? is .Some(p) {
+            match p.0.answer(p.1, a.bytes()?) {
+                .Wait => r.int(1)
+                .Yes { name } => { r.int(2); r.text(name) }
+                .No | .Bad => r.int(0)
             }
         }
         101 => r.bytes(status_frame(Health {

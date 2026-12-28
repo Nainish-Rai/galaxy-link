@@ -30,6 +30,11 @@ test "every view says what happened and what to do" {
     }
 }
 
+test "a long phone name leaves the question whole" {
+    assert pair_words(.Ask { name: "Android SDK built for arm64", digits: "1" }).title == "Pair with Android SDK built fo…?"
+    assert pair_words(.Done { name: "Galaxy S25 Ultra" }).title == "Galaxy S25 Ultra is paired"
+}
+
 test "the pairing window draws in both appearances and is hidden from recordings" {
     provide { Mac, PairProbe, std.sys.SystemEnv } {
         ns.pooled() {

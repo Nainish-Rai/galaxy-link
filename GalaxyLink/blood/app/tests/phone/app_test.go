@@ -85,7 +85,8 @@ func start(t *testing.T) *mac {
 		check(t, os.WriteFile(filepath.Join(m.dir, name), data, 0700))
 	}
 	check(t, os.Mkdir(filepath.Join(m.dir, "downloads"), 0700))
-	m.cmd = exec.Command(os.Getenv("SMOKE"))
+	// Pages wait for a click here, so that no test opens the browser.
+	m.cmd = exec.Command(os.Getenv("SMOKE"), "-ReviewHandoffPages", "YES")
 	m.cmd.Env = append(os.Environ(), "GL_SMOKE_DIR="+m.dir, "GL_SMOKE_PORT="+m.port, "GL_SMOKE_COMMANDS=1")
 	m.cmd.Stderr = os.Stderr
 	check(t, m.cmd.Start())
@@ -168,6 +169,12 @@ func (m *mac) quiet(d time.Duration) {
 func (m *mac) do(command string) {
 	m.t.Helper()
 	path := filepath.Join(m.dir, "command")
+	// The app removes a command when it takes it. Writing over an earlier one would lose it.
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			break
+		}
+	}
 	check(m.t, os.WriteFile(path+".new", []byte(command+"\n"), 0600))
 	check(m.t, os.Rename(path+".new", path))
 }
@@ -426,7 +433,7 @@ func TestModernPhone(t *testing.T) {
 		menu := m.seen("menu")
 		for _, want := range []string{
 			"Galaxy Link|Connected over Wi-Fi  ·  71% battery|", "|Bluetooth Calls[", "|Send Files to Galaxy…|", "|Web Handoff[",
-			"|Camera & Photos[", "Galaxy Hotspot[", "|Automations[", "|Connection[Bluetooth Fallback|Mobile Data Fallback|]|", "|Quit Galaxy Link|",
+			"|Camera & Photos[", "Galaxy Hotspot[", "|Automations[", "|Connection[Bluetooth Fallback|Mobile Data Fallback||Pair a New Phone…|]|", "|Quit Galaxy Link|",
 		} {
 			if !strings.Contains(menu, want) {
 				t.Errorf("missing %q in\n%s", want, menu)

@@ -22,7 +22,7 @@ priv fn read_home(mut a: Args) -> HomeFacts fails { std.Malformed } {
         bond: match a.int()? { 1 => .None, 2 => .Bonding, 3 => .Bonded, _ => .Hidden },
         sync: a.flag()?, drop: a.flag()?, handoff: a.flag()?, clip: a.flag()?, alerts: a.flag()?, preview: a.flag()?,
         calls: a.flag()?, bluetooth: a.flag()?, find: a.flag()?, webcams: a.flag()?, hotspots: a.flag()?, lockable: a.flag()?, can_open: a.flag()?, open_pages: a.flag()?,
-        codes: a.flag()?, sees_codes: a.flag()?, toggles: a.flag()?, policy: a.flag()?,
+        codes: a.flag()?, sees_codes: a.flag()?, toggles: a.flag()?, policy: a.flag()?, paired: a.flag()?,
     }
 }
 
@@ -218,7 +218,7 @@ pub fn run_share(mut s: Share, op: i32, mut a: Args, mut r: Reply) fails { std.M
         }
         281 => {
             let h = home(read_home(mut a)?)
-            r.int(match h.press { .Nothing => 0, .Resume => 1, .Retry => 2, .Sharing => 3, .File => 4 })
+            r.int(match h.press { .Nothing => 0, .Resume => 1, .Retry => 2, .Sharing => 3, .File => 4, .Pair => 5 })
             r.int(match h.tone { .Good => 1, .Waiting => 2, .Off => 0 })
             r.int(h.slots.len().to_i64())
             for x in h.slots {
@@ -231,16 +231,4 @@ pub fn run_share(mut s: Share, op: i32, mut a: Args, mut r: Reply) fails { std.M
         }
         _ => {}
     }
-}
-
-/// Raw bytes, such as a frame or a file chunk.
-priv fn Args.bytes(mut a: Args) -> Vec<u8> fails { std.Malformed } {
-    if a.b.len() - a.at < 4 { fail std.Malformed { at: a.at } }
-    let n = std.bytes.load_u32_le(a.b.view_of(), a.at).to_u64()
-    let from = a.at + 4
-    if n > a.b.len() - from { fail std.Malformed { at: a.at } }
-    a.at = from + n
-    let out = std.bytes.Bytes.with_capacity(n)
-    out.push_bytes(a.b.view_range(from, from + n))
-    std.bytes.Bytes.into_vec(move out)
 }

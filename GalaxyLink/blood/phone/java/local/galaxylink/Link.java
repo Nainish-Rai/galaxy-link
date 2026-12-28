@@ -115,6 +115,15 @@ final class Link implements Runnable {
         }
     }
 
+    private static final String UNPAIRED = "No Mac paired yet";
+
+    /** After pairing with another Mac, whose certificate the old sessions never checked. */
+    static void restart(Context context) {
+        stop();
+        if (Bridge.enabled(context, "sync")) start(context);
+        MAIN.post(() -> Bridge.stateChanged(context.getApplicationContext()));
+    }
+
     static void retry() {
         Link link = active;
         if (link != null) {
@@ -293,7 +302,7 @@ final class Link implements Runnable {
 
     // Only the public certificate leaves AndroidKeyStore. Serialize first-run generation
     // across rapid pause/resume cycles so an existing identity is never overwritten.
-    private static synchronized KeyStore.PrivateKeyEntry identity() throws Exception {
+    static synchronized KeyStore.PrivateKeyEntry identity() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         if (!store.containsAlias(ALIAS)) {
@@ -310,16 +319,8 @@ final class Link implements Runnable {
     private void prepare() throws Exception {
         KeyStore.PrivateKeyEntry key = identity();
         X509Certificate phone = (X509Certificate)key.getCertificate();
-        File dir = app.getExternalFilesDir(null);
-        if (dir != null) {
-            File tmp = new File(dir, "tls-phone.der.tmp");
-            try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(phone.getEncoded()); }
-            if (!tmp.renameTo(new File(dir, "tls-phone.der"))) throw new IOException();
-        }
-        byte[] pin;
-        try (InputStream in = app.getResources().openRawResource(R.raw.mac)) {
-            pin = readAll(in);
-        }
+        byte[] pin = Pairing.mac(app);
+        if (pin == null) throw new IllegalStateException();
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(pin);
         StringBuilder label = new StringBuilder("GalaxyLink-");
         for (int i = 0; i < 6; i++) label.append(String.format(java.util.Locale.ROOT, "%02x", digest[i]));
@@ -431,6 +432,12 @@ final class Link implements Runnable {
             while (active == this) {
                 boolean noNetwork = false;
                 try {
+                    // Nothing to find before the first pairing, which starts a new link.
+                    if (!Pairing.paired(app)) {
+                        setState(UNPAIRED);
+                        wake.poll(300, TimeUnit.SECONDS);
+                        continue;
+                    }
                     if (tls == null) { prepare(); mobile.refresh(); }
                     refreshRadio();
                     Network network = wifi();
@@ -443,7 +450,7 @@ final class Link implements Runnable {
                         setState("Looking for your Mac");
                         LinkedHashSet<InetAddress> targets = new LinkedHashSet<>();
                         if (discovered != null) targets.add(discovered);
-                        for (String ip : new String[]{prefs.getString("verified", ""), BuildSeed.HOST}) {
+                        for (String ip : new String[]{prefs.getString("verified", "")}) {
                             if (InetAddresses.isNumericAddress(ip)) targets.add(InetAddresses.parseNumericAddress(ip));
                         }
                         for (InetAddress target : targets) {
