@@ -89,6 +89,7 @@ fn apply_offer(o: Offered) needs { Mac } {
     photos.photos_configure(o.photos && share.available(), o.medium)
     photos.webcam_configure(o.webcam, o.medium)
     auto.hotspot_configure(o.hotspot)
+    auto.presence_configure(o.presence)
 }
 
 fn deliver(to: Feature, line: str) needs { Mac } {
@@ -150,6 +151,7 @@ fn parts() -> Parts needs { Mac } {
 priv fn automation_rows() -> Vec<state.Row> needs { Mac } {
     let out = auto.pause_rows()
     out.append_move(move auto.proximity_rows())
+    out.append_move(move auto.lock_rows())
     out.append_move(move notices.adaptive_rows())
     out
 }

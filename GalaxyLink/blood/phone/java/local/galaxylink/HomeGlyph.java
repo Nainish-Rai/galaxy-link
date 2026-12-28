@@ -5,7 +5,7 @@ import android.graphics.drawable.Drawable;
 
 /** Single-color 24-unit strokes. The laptop and header share the small menu bar mark. */
 final class HomeGlyph extends Drawable {
-    enum Kind { LINK, MAC, GEAR, BACK, NEXT, SEND, CLIPBOARD, PHOTO, DOCUMENT, BELL, WEB, CAMERA, HOTSPOT, FILE, DOT }
+    enum Kind { LINK, MAC, GEAR, BACK, NEXT, SEND, CLIPBOARD, PHOTO, DOCUMENT, BELL, WEB, CAMERA, HOTSPOT, FILE, LOCK, DOT }
 
     private final Kind kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -128,6 +128,12 @@ final class HomeGlyph extends Drawable {
                 path.reset(); path.moveTo(2,5); path.lineTo(9,5); path.lineTo(12,8);
                 path.lineTo(22,8); path.lineTo(22,20); path.lineTo(2,20); path.close();
                 c.drawPath(path,paint); break;
+            case LOCK:
+                c.drawRoundRect(4,10,20,22,2,2,paint);
+                path.reset(); path.moveTo(7.5f,10); path.lineTo(7.5f,7);
+                path.cubicTo(7.5f,.9f,16.5f,.9f,16.5f,7); path.lineTo(16.5f,10);
+                c.drawPath(path,paint);
+                c.drawLine(12,15,12,17,paint); break;
             case DOT:
                 paint.setStyle(Paint.Style.FILL);
                 c.drawCircle(12,12,12,paint);

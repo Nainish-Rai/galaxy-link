@@ -173,14 +173,18 @@ class BluetoothProfile { static int STATE_DISCONNECTED = 0, STATE_CONNECTED = 2;
 class BluetoothStatusCodes { static int SUCCESS = 0; }
 class BluetoothDevice {
     static int TRANSPORT_LE = 2, PHY_LE_1M_MASK = 1;
+    /** Android reports a service change to a bonded device as soon as it connects. */
+    static volatile boolean bonded;
     final BluetoothGatt gatt = new BluetoothGatt();
     BluetoothGatt connectGatt(Context app, boolean auto, BluetoothGattCallback cb, int tx, int phy, Handler h) {
         gatt.callback = cb;
         cb.onConnectionStateChange(gatt, 0, BluetoothProfile.STATE_CONNECTED);
+        if (bonded) cb.onServiceChanged(gatt);
         return gatt;
     }
 }
 abstract class BluetoothGattCallback {
+    void onReadRemoteRssi(BluetoothGatt g, int rssi, int status) {}
     abstract void onConnectionStateChange(BluetoothGatt g, int status, int state);
     abstract void onMtuChanged(BluetoothGatt g, int size, int status);
     abstract void onServicesDiscovered(BluetoothGatt g, int status);
@@ -198,6 +202,8 @@ class BluetoothGatt {
     BluetoothGattCharacteristic tx;
     volatile boolean closed;
     boolean requestConnectionPriority(int priority) { return priorities.add(priority); }
+    volatile int rssi = -60, status;
+    boolean readRemoteRssi() { callback.onReadRemoteRssi(this, rssi, status); return true; }
     boolean requestMtu(int size) { return false; }
     boolean discoverServices() { callback.onServicesDiscovered(this, 0); return true; }
     BluetoothGattService getService(UUID uuid) { return new BluetoothGattService(); }

@@ -28,7 +28,7 @@ fn wifi_changed(up: bool) needs { Glue } {
 @c_fn("gl_auto_consider")
 pub fn on_consider(ctx: u64) { provide { Mac, RealDesk } { ns.pooled() { consider() } } }
 
-priv fn fresh_id() -> str needs { ns.Rt, Ax } { ns.str_of(Ax.uuid_text(Ax.uuid(Ax.uuid_cls()))) }
+fn fresh_id() -> str needs { ns.Rt, Ax } { ns.str_of(Ax.uuid_text(Ax.uuid(Ax.uuid_cls()))) }
 
 fn consider() needs { Glue } {
     let now = Desk.uptime()
@@ -74,20 +74,28 @@ fn do_hotspot_configure(enabled: bool) needs { Glue } {
 /// Follows the alert switches on both devices. Turning alerts off takes back an offer on screen.
 fn do_hotspot_allow_alerts(on: bool) needs { Glue } { run(edit([]) { mut a => a.hotspot.allow(on) }) }
 
+fn wall_ms() -> i64 needs { ns.Rt, Ax } { (Ax.since_1970(Ax.date(Ax.date_cls())) * 1000.0).to_i64() }
+
 /// Asks the phone. It only opens a screen there, and its owner turns the hotspot on.
 fn do_hotspot_request() needs { Glue } {
     ns.pooled() {
         if !read(false, { a => a.hotspot.can_request() }) { return }
         run(edit([]) { mut a => a.hotspot.withdraw() })
         let id = fresh_id().lower()
-        let at = (Ax.since_1970(Ax.date(Ax.date_cls())) * 1000.0).to_i64()
+        let at = wall_ms()
         let sent = Os.app_send(request_frame(id, at))
         run(edit([]) { mut a => a.hotspot.requested(id, sent) })
     }
 }
 
-/// A `hotspotResult` frame.
-fn do_receive(line: [u8]) needs { Glue } { run(edit([]) { mut a => a.hotspot.receive(line) }) }
+/// A frame from the phone: `hotspotResult`, `presence` or `lockMac`.
+fn do_receive(line: [u8]) needs { Glue } {
+    match json_text(std.json.Cursor.new(line), "kind") ?? "" {
+        "presence" => signal_heard(line)
+        "lockMac" => lock_asked(line)
+        _ => run(edit([]) { mut a => a.hotspot.receive(line) })
+    }
+}
 
 pub fn hotspot_feedback() -> str needs { ns.Rt } { read("") { a => a.hotspot.feedback.clone() } }
 /// Whether a request can be made now.

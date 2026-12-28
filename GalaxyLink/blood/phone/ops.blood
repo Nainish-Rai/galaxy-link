@@ -218,13 +218,14 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
                 .Ping => r.int(2)
                 .Route { active } => { r.int(3); r.flag(active) }
                 .Control => r.int(4)
-                .Probe { address, continuity, v2, image } => {
+                .Probe { address, continuity, v2, image, presence } => {
                     r.int(5)
                     r.flag(image)
                     r.int(choice(continuity))
                     r.int(choice(v2))
                     r.flag(address.is_some())
                     r.text(address ?? "")
+                    r.flag(presence)
                 }
                 .Feature { kind } => { r.int(8); r.text(kind) }
                 .Ack { job, progress, diagnostic, offset } => { r.int(6); r.text(job); r.flag(progress); r.flag(diagnostic); r.int(offset) }
@@ -234,7 +235,7 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
         101 => r.bytes(status_frame(Health {
             battery: a.int()?, alerts: a.flag()?, auto: a.flag()?, previews: a.flag()?, clipboard: a.flag()?,
             continuity: a.flag()?, replies: a.flag()?, drop: a.flag()?, handoff: a.flag()?, v2: a.flag()?,
-            dismiss: a.flag()?, photos: a.flag()?, hotspot: a.flag()?, webcam: a.flag()?,
+            dismiss: a.flag()?, photos: a.flag()?, hotspot: a.flag()?, webcam: a.flag()?, presence: a.flag()?,
         }).view_of())
         102 => r.bytes(clip_frame(a.text()?).view_of())
         103 => {
@@ -292,6 +293,19 @@ pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
             automatic: a.flag()?, image_only: a.flag()?, empty: a.flag()?, sensitive: a.flag()?, from_mac: a.flag()?,
             image: a.flag()?, uri: a.flag()?, time: a.int()?, since: a.int()?, last: a.int()?, now: a.int()?,
         }) { .Refuse => 0, .Empty => 1, .Wait => 2, .Sensitive => 3, .Image => 4, .Text => 5 })
+        125 => r.text(presence_question(std.bytes.of_str(a.text()?)))
+        126 => {
+            let id = a.text()?
+            r.bytes(presence_answer(id, a.int()?).view_of())
+        }
+        127 => {
+            let id = a.text()?
+            r.bytes(lock_request(id, a.int()?).view_of())
+        }
+        128 => {
+            let line = a.text()?
+            r.text(lock_answer(std.bytes.of_str(line), a.text()?))
+        }
         130 => {
             let which: Retry = match a.int()? { 1 => .Wifi, 2 => .Bluetooth, _ => .Mobile }
             r.int(backoff(which, a.int()?))

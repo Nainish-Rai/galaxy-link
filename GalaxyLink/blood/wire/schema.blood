@@ -109,9 +109,9 @@ priv fn one_of(d: [u8], words: [str]) -> bool {
 
 priv fn as_text(d: [u8]) -> str { try { std.bytes.to_str(d)? } catch { std.Malformed { .. } => "" } }
 
-priv const PROBE_FLAGS: [str; 3] = ["continuity", "v2", "imageTest"]
-priv const STATUS_FLAGS: [str; 13] = [
-    "alerts", "auto", "previews", "clipboard", "continuity", "drop", "replies", "handoff", "v2", "photos", "webcam", "hotspot", "dismiss",
+priv const PROBE_FLAGS: [str; 4] = ["continuity", "v2", "imageTest", "presence"]
+priv const STATUS_FLAGS: [str; 14] = [
+    "alerts", "auto", "previews", "clipboard", "continuity", "drop", "replies", "handoff", "v2", "photos", "webcam", "hotspot", "dismiss", "presence",
 ]
 
 /// Capabilities stay optional for older releases.
@@ -224,6 +224,14 @@ priv fn valid_message(line: [u8], p: Parsed, s: Strict, kind: str, from_phone: b
         "hotspot" => !from_phone && count == 3 && recent
         "hotspotResult" => from_phone && count == 3
             && one_of(reason, ["ready", "waiting", "opened", "denied", "failed", "expired", "busy", "unavailable"])
+        // The Mac asks for the Bluetooth signal, and the phone answers with its loss in dB.
+        "presence" => {
+            if !from_phone { return count == 3 && recent }
+            let signal = number_at(line, p, s, "signal")
+            count == 3 && signal > 0 && signal <= 127
+        }
+        "lockMac" => from_phone && count == 3 && recent
+        "lockResult" => !from_phone && count == 3 && one_of(reason, ["locked", "permission", "expired", "failed"])
         "dismiss" => !from_phone && count == 4 && recent && is_canonical_uuid(token)
         "dismissResult" => from_phone && count == 3 && has(line, p, s, "ok", .Flag)
         _ => false

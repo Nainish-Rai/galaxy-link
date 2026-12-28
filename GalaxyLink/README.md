@@ -54,7 +54,11 @@ Turn on **Automations → Automatic Audio Pause → Pause During Incoming Calls*
 
 ### Proximity Lock
 
-Turn on **Automations → Proximity Lock** and grant macOS Accessibility access if prompted. Leave Bluetooth fallback enabled. After 30 seconds of authenticated Bluetooth proximity, the Mac watches for sustained absence. When both the nearby link and hands-free connection are gone for 30 seconds, a 20-second warning appears. Click **Keep Mac Unlocked**, use the Mac or reconnect the phone to cancel.
+Turn on **Automations → Proximity Lock** and grant macOS Accessibility access if prompted. Leave Bluetooth fallback enabled. After 30 seconds of authenticated Bluetooth proximity, the Mac watches for the phone leaving. While nobody uses the Mac, it asks the phone for its Bluetooth signal every three seconds. A signal that stays beyond the limit for about 20 seconds, or a link that is gone for 30 seconds, shows a 20-second warning. Click **Keep Mac Unlocked**, use the Mac or bring the phone back to cancel.
+
+The limit starts at a signal that is typical 5 meters away indoors. Bluetooth cannot measure distance: walls, pockets and the room all change the signal. For your own room, put the phone 5 meters away and choose **Set Limit to Phone’s Current Distance**.
+
+To lock at once, choose **Automations → Lock Mac Now** or tap **Lock Mac** in the phone helper. The phone’s request travels over the paired connection, works once and expires after 20 seconds.
 
 This sends the macOS Lock Screen shortcut. It never unlocks the computer. Signal loss or turning off Bluetooth on the phone can look like walking away. Wi-Fi and mobile data alone cannot arm it. Keep your usual macOS lock and password settings.
 

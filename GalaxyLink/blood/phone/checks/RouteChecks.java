@@ -12,6 +12,7 @@ class Link {
     private final BlePipe radio = new BlePipe();
     private class BlePipe {
         boolean standby;
+        void readSignal(java.util.function.IntConsumer result) {}
         void setStandby(Object socket, boolean value) {
             check(socket == bluetooth, "Wrong BLE pipe");
             standby = value;

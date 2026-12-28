@@ -91,6 +91,8 @@ pub struct HomeFacts {
     pub webcam: bool = false
     pub hotspot: bool = false
     pub page: bool = false
+    /// The Mac accepts a lock request.
+    pub lockable: bool = false
     pub listening: bool = false
     pub detecting: bool = false
     pub nearby_allowed: bool = true
@@ -153,10 +155,11 @@ pub fn home(f: HomeFacts) -> Home {
         shown("HOTSPOT", f.hotspot),
         Slot { shown: f.file, ..words("RECEIVED", if f.document { "Review document from Mac" } else { "View received file" }) },
         shown("inbox", asks || f.busy || !request.is_empty() || f.file),
-        shown("quick", f.clip || copies),
+        shown("quick", f.clip || copies || f.lockable),
         Slot { shown: f.clip, ..usable("CLIPBOARD", connected && f.sync) },
         Slot { shown: f.clip, ..usable("PHOTO", connected && f.sync) },
         Slot { shown: copies, ..usable("DOCUMENT", ready && !f.busy) },
+        Slot { shown: f.lockable, ..usable("LOCK", connected && f.sync) },
         Slot { shown: !f.result.is_empty(), ..words("feedback", f.result) },
         words("clipState", if !f.clip { "Off" } else if f.detecting { "Automatic" } else { "Manual" }),
         words("alertState", if !f.alerts { "Off" } else if f.listening { "On" } else { "Set up" }),

@@ -16,7 +16,7 @@ final class Bridge {
     static boolean listening, detecting;
     static String result = "";
     static String pairingAddress = "";
-    static volatile boolean continuity, v2;
+    static volatile boolean continuity, v2, presence;
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("options", 0); }
     static boolean enabled(Context c, String key) { return prefs(c).getBoolean(key, true); }
     static String fresh() { return UUID.randomUUID().toString(); }
@@ -74,7 +74,8 @@ final class Bridge {
         Link.send(Core.call(Core.STATUS, percent,
             listening && enabled(c,"alerts"), detecting && enabled(c,"clip"), enabled(c,"preview"), enabled(c,"clip"),
             continuity, AlertActions.replies(c), enabled(c,"drop"), enabled(c,"handoff"), v2, AlertActions.dismissals(c),
-            PhonePhotos.enabled(c), PhoneHotspot.enabled(c), PhoneWebcam.enabled(c)).bytes(), "status");
+            PhonePhotos.enabled(c), PhoneHotspot.enabled(c), PhoneWebcam.enabled(c),
+            presence).bytes(), "status");
     }
 
     // Saturated queues and temporary provider errors are retried here. Rebuild
@@ -129,6 +130,7 @@ final class Bridge {
         pairingAddress = Link.pairingAddress();
         continuity = Link.supportsContinuity();
         v2 = Link.supportsV2();
+        presence = Link.supportsPresence();
         Handoff.stateChanged(c, continuity);
         UniversalDrop.stateChanged(c);
         if (route != null) publishStatus(c);
@@ -186,6 +188,8 @@ final class Bridge {
             case "photoRequest": if (two) PhonePhotos.receive(c, line); break;
             case "webcam": if (two) PhoneWebcam.receive(c, line); break;
             case "hotspot": if (two) PhoneHotspot.receive(c, line); break;
+            case "presence": if (two) PhoneLock.answer(line); break;
+            case "lockResult": if (two) PhoneLock.finished(line); break;
             case "dismiss": if (two) AlertActions.dismiss(c, line); break;
             case "reply": if (continuity) AlertActions.reply(c, line); break;
             case "handoff": case "handoffResult": if (continuity) Handoff.receive(c, line); break;

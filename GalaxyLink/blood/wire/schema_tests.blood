@@ -154,14 +154,31 @@ test "malformed companion messages" {
     never(packet("dismissResult", [("ok", "1")]))
 }
 
+/// Valid from one side and refused from the other.
+priv fn only_from(line: str, phone: bool) -> bool { normal(line, phone) != "" && normal(line, !phone) == "" }
+
+test "presence and locking" {
+    assert only_from("{\"kind\":\"presence\",\"id\":\"$ID\",\"at\":7}", false)
+    assert only_from("{\"kind\":\"presence\",\"id\":\"$ID\",\"signal\":72}", true)
+    assert only_from("{\"kind\":\"lockMac\",\"id\":\"$ID\",\"at\":7}", true)
+    for reason in ["locked", "permission", "expired", "failed"] {
+        assert only_from("{\"kind\":\"lockResult\",\"id\":\"$ID\",\"reason\":\"$reason\"}", false)
+    }
+    for body in ["\"kind\":\"presence\",\"signal\":0", "\"kind\":\"presence\",\"signal\":128", "\"kind\":\"presence\",\"signal\":-60",
+        "\"kind\":\"presence\",\"signal\":60,\"at\":7", "\"kind\":\"presence\",\"at\":0", "\"kind\":\"lockMac\"", "\"kind\":\"lockMac\",\"at\":7,\"now\":true",
+        "\"kind\":\"lockResult\",\"reason\":\"unlocked\""] { never("{\"id\":\"$ID\",$body}") }
+    never(r#"{"kind":"lockMac","at":7}"#)
+    never(r#"{"kind":"probe","presence":1}"#)
+}
+
 test "capabilities" {
     for (phone, line) in [
         (true, r#"{"kind":"status","alerts":true,"auto":false,"battery":80}"#),
         (true, r#"{"kind":"status","continuity":true,"drop":true,"replies":true,"handoff":false}"#),
-        (true, r#"{"kind":"status","battery":-2147483648,"clipboard":true,"alerts":true,"auto":true,"previews":true,"drop":true,"replies":true,"handoff":true,"continuity":true,"v2":true,"webcam":true,"hotspot":true,"photos":true,"dismiss":true}"#),
+        (true, r#"{"kind":"status","battery":-2147483648,"clipboard":true,"alerts":true,"auto":true,"previews":true,"drop":true,"replies":true,"handoff":true,"continuity":true,"v2":true,"webcam":true,"hotspot":true,"photos":true,"dismiss":true,"presence":true}"#),
         (false, r#"{"kind":"probe","imageTest":false,"continuity":true}"#),
         (false, r#"{"kind":"probe","continuity":true,"pairingAddress":"","v2":true}"#),
-        (false, r#"{"kind":"probe","pairingAddress":"00:00:00:AB:AB:AB","imageTest":true,"continuity":true,"v2":true}"#),
+        (false, r#"{"kind":"probe","pairingAddress":"00:00:00:AB:AB:AB","imageTest":true,"continuity":true,"v2":true,"presence":true}"#),
     ] {
         std.test.assert_eq(line, normal(line, phone) != "", true)
         std.test.assert_eq(line, normal(line, !phone), "")

@@ -74,6 +74,18 @@ final class BlePipe {
         });
     }
 
+    /** One reading of the live connection. Nothing is reported without one. */
+    void readSignal(java.util.function.IntConsumer result) {
+        Session session = live;
+        if (session == null) return;
+        session.handler.post(() -> {
+            if (session != live || session.ended.getCount() == 0) return;
+            session.signal = result;
+            try { if (!session.gatt.readRemoteRssi()) session.signal = null; }
+            catch (RuntimeException unavailable) { session.signal = null; }
+        });
+    }
+
     private boolean permitted() {
         return Build.VERSION.SDK_INT < 31 ||
                 (app.checkSelfPermission("android.permission.BLUETOOTH_SCAN") == PackageManager.PERMISSION_GRANTED
@@ -193,6 +205,8 @@ final class BlePipe {
         final Handler handler;
         boolean standby;
         volatile boolean discovering;
+        /** Handler thread only. */
+        java.util.function.IntConsumer signal;
         final CompletableFuture<Void> connected = new CompletableFuture<>();
         final CompletableFuture<Integer> mtu = new CompletableFuture<>();
         final CompletableFuture<Void> discovered = new CompletableFuture<>();
@@ -224,6 +238,12 @@ final class BlePipe {
 
         @Override public void onMtuChanged(BluetoothGatt g, int size, int status) {
             mtu.complete(status == 0 ? size : 23);
+        }
+
+        @Override public void onReadRemoteRssi(BluetoothGatt g, int rssi, int status) {
+            java.util.function.IntConsumer waiting = signal;
+            signal = null;
+            if (status == 0 && waiting != null) waiting.accept(rssi);
         }
 
         @Override public void onServicesDiscovered(BluetoothGatt g, int status) {

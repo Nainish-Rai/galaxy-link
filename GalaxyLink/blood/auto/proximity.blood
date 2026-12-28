@@ -2,6 +2,59 @@
 namespace auto
 
 pub const WARNING_SECONDS: f64 = 20.0
+/// How long the phone may be out of range before the warning. A signal that is gone could be a
+/// passing drop, while a weak one has already been weak for several readings.
+priv const LOST_SECONDS: f64 = 30.0
+priv const FAR_SECONDS: f64 = 10.0
+
+/// Signal loss in dB at roughly 5 m indoors. Rooms, walls and pockets move it, so it can be set.
+pub const DEFAULT_LIMIT: i64 = 72
+pub const POLL_SECONDS: f64 = 3.0
+priv const FRESH_SECONDS: f64 = 16.0
+priv const KEPT: u64 = 5
+priv const ENOUGH: u64 = 3
+/// How much stronger than the limit the signal must be to count as back.
+priv const RETURN_MARGIN: i64 = 4
+
+fn valid_limit(limit: i64) -> bool { limit >= 40 && limit <= 100 }
+
+/// The phone's recent Bluetooth signal, as loss in dB: a larger number is farther away. Bluetooth
+/// cannot measure distance, and one reading can be off by 10 dB, so only the median counts.
+struct Range {
+    priv readings: Vec<(f64, i64)> = []
+    /// Beyond the limit. Holds until enough readings say otherwise, or they stop.
+    far: bool = false
+    /// The question the phone has not answered yet.
+    asked: str = ""
+    asked_at: f64 = -1000.0
+}
+
+fn Range.hear(mut r: Range, now: f64, loss: i64, limit: i64) {
+    r.asked = ""
+    r.readings.push((now, loss))
+    while r.readings.len() > KEPT { try { let _ = r.readings.remove(0)? } catch { NotFound { .. } => return } }
+    r.judge(now, limit)
+}
+
+/// Forgets old readings and decides again.
+fn Range.judge(mut r: Range, now: f64, limit: i64) {
+    r.readings.retain { x => now - x.0 <= FRESH_SECONDS && now >= x.0 }
+    if r.readings.is_empty() { r.far = false }
+    let .Some(loss) = r.median() else { return }
+    if loss > limit { r.far = true } else if loss <= limit - RETURN_MARGIN { r.far = false }
+}
+
+/// Nothing until there are enough readings.
+fn Range.median(r: Range) -> Option<i64> {
+    if r.readings.len() < ENOUGH { return .None }
+    let all: Vec<i64> = []
+    for x in r.readings { all.push(x.1) }
+    all.sort()
+    .Some(all[all.len() / 2])
+}
+
+fn Range.full(r: Range) -> bool { r.readings.len() >= KEPT }
+fn Range.due(r: Range, now: f64, every: f64) -> bool { now - r.asked_at >= every || now < r.asked_at }
 
 @derive(Copy, Eq, Show)
 enum Phase {
@@ -22,6 +75,8 @@ struct Sample {
     eligible: bool = true
     nearby: bool = false
     hands_free: bool = false
+    /// Still connected, but beyond the limit.
+    far: bool = false
     /// Someone used the keyboard or pointer just now.
     active: bool = false
     /// The warning is really on screen.
@@ -37,17 +92,18 @@ fn Proximity.sample(mut p: Proximity, now: f64, s: Sample) -> bool {
     p.last = .Some(now)
     if !s.eligible || stalled { p.phase = .Waiting }
     if !s.eligible { return false }
-    let back = s.nearby || s.hands_free
+    let near = s.nearby && !s.far
+    let back = near || (s.hands_free && !s.far)
     match p.phase {
-        .Waiting => if s.nearby { p.phase = .Present { since: now } }
+        .Waiting => if near { p.phase = .Present { since: now } }
         .Present { since } => {
-            if !s.nearby { p.phase = .Waiting } else if now - since >= 30.0 { p.phase = .Armed }
+            if !near { p.phase = .Waiting } else if now - since >= 30.0 { p.phase = .Armed }
         }
         .Armed => if !back { p.phase = .Absent { since: now } }
         .Absent { since } => {
             if back { p.phase = .Armed }
             else if s.active { p.phase = .Waiting }
-            else if now - since >= 30.0 { p.phase = .Warning { deadline: now + WARNING_SECONDS } }
+            else if now - since >= (if s.far { FAR_SECONDS } else { LOST_SECONDS }) { p.phase = .Warning { deadline: now + WARNING_SECONDS } }
         }
         .Warning { deadline } => {
             if back { p.phase = .Armed }

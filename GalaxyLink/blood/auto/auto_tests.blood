@@ -47,7 +47,7 @@ priv extern service Look {
 }
 @repr(C) struct Used { n: i64 }
 
-struct Room { now: f64 = 1000.0, trusted: bool = true, input: bool = false, locks: u64 = 0, warning: str = "", hidden: bool = false }
+struct Room { now: f64 = 1000.0, trusted: bool = true, input: bool = false, locks: u64 = 0, asked: u64 = 0, warning: str = "", hidden: bool = false }
 
 service Scene {
     fn get() -> Room
@@ -65,6 +65,12 @@ layer FakeDesk: Desk needs { Scene } {
     fn lock() -> bool {
         let r = Scene.get()
         r.locks += 1
+        Scene.set(r)
+        true
+    }
+    fn lock_now() -> bool {
+        let r = Scene.get()
+        r.asked += 1
         Scene.set(r)
         true
     }
@@ -96,6 +102,21 @@ priv fn seconds(n: u64, nearby: bool, linked: bool) needs { Glue, Scene } {
         r.now += 1.0
         Scene.set(r)
         do_proximity_observe(nearby, true, linked)
+    }
+}
+
+priv fn ask_lock(id: str, at: i64) needs { Glue } { do_receive(std.bytes.of_str("{\"at\":$at,\"id\":\"$id\",\"kind\":\"lockMac\"}")) }
+
+/// The phone answers each question with this loss, for `n` questions.
+priv fn reply_signal(n: u64, loss: i64) needs { Glue, Scene } {
+    let left = n
+    for _ in 0..200u64 {
+        if left == 0 { return }
+        seconds(1, true, true)
+        let id = read("") { a => a.range.asked.clone() }
+        if id.is_empty() { continue }
+        signal_heard(std.bytes.of_str("{\"id\":\"$id\",\"kind\":\"presence\",\"signal\":$loss}"))
+        left -= 1
     }
 }
 
@@ -206,6 +227,50 @@ test "the automations from switch to lock, on a fake desk" {
             assert Scene.get().locks == 1 && do_proximity_rows()[0].subtitle == "Lock shortcut sent"
             seconds(200, false, false)
             assert Scene.get().locks == 1
+
+            // Distance. The phone is only asked while nobody uses the Mac.
+            seconds(31, true, true)
+            assert value("proximityLockArmed") == "true" && ns.Rt.cell_get(13) == 0
+            do_presence_configure(true)
+            let busy = Scene.get()
+            busy.input = true
+            Scene.set(busy)
+            seconds(30, true, true)
+            assert ns.Rt.cell_get(13) == 0
+            busy = Scene.get()
+            busy.input = false
+            Scene.set(busy)
+            reply_signal(5, 60)
+            assert value("proximityFar") == "false" && value("proximitySignal") == "-60" && value("proximityLockArmed") == "true"
+            // An answer to an older question is ignored.
+            signal_heard(std.bytes.of_str("{\"id\":\"old\",\"kind\":\"presence\",\"signal\":99}"))
+            assert value("proximitySignal") == "-60"
+            reply_signal(9, 85)
+            assert value("proximityFar") == "true" && value("proximityLockPending") == "true" && !Scene.get().warning.is_empty()
+            reply_signal(5, 60)
+            assert value("proximityFar") == "false" && Scene.get().warning.is_empty() && Scene.get().locks == 1
+            reply_signal(16, 85)
+            assert Scene.get().locks == 2
+            // A new limit, measured where the phone is.
+            assert do_proximity_rows()[2].action == LOCK_LIMIT && do_proximity_rows()[1].title == "Locks beyond about 5 m"
+            do_act(LOCK_LIMIT)
+            reply_signal(8, 66)
+            assert limit() == 66 && do_proximity_rows()[1].title == "Locks beyond the distance you set"
+            do_act(LOCK_LIMIT)
+            seconds(30, true, true)
+            assert limit() == 66 && !read(true) { a => a.measuring.is_some() }
+
+            // Locking on request
+            let one = fresh_id().lower()
+            ask_lock(one, wall_ms())
+            assert Scene.get().asked == 1
+            ask_lock(one, wall_ms())
+            ask_lock(fresh_id().lower(), wall_ms() - 60_000)
+            assert Scene.get().asked == 1
+            do_presence_configure(false)
+            ask_lock(fresh_id().lower(), wall_ms())
+            assert Scene.get().asked == 1 && Scene.get().locks == 2
+            ns.Rt.cell_set(13, 0)
 
             // Hotspot
             do_hotspot_request()

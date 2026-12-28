@@ -23,8 +23,9 @@ run "$d" FrameReaderChecks
 
 d="$out/ble"; mkdir "$d"
 plain BlePipe "$d"
-javac -encoding UTF-8 -d "$d" "$d/BlePipe.java" "$src/Core.java" "$tests/BlePower.java"
+javac -encoding UTF-8 -d "$d" "$d/BlePipe.java" "$src/Core.java" "$tests/BlePower.java" "$checks/BleSignal.java"
 run "$d" BlePower
+run "$d" BleSignal
 
 d="$out/mobile"; mkdir "$d"
 # The same edits as tests/mobile.sh: no services, keys or subprocess.

@@ -72,6 +72,9 @@ pub extern service Os {
     @objc("objectForKey:") priv fn get_any(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
     @objc("setBool:forKey:") priv fn set_flag(d: ns.Obj, v: bool, k: ns.Obj)
 
+    @objc("integerForKey:") priv fn get_int(d: ns.Obj, k: ns.Obj) -> i64
+    @objc("setInteger:forKey:") priv fn set_int(d: ns.Obj, v: i64, k: ns.Obj)
+
     priv fn idle_for(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
     priv fn modifiers(state: i32) -> u64 = "CGEventSourceFlagsState"
     priv fn may_post() -> bool = "CGPreflightPostEventAccess"
@@ -150,6 +153,7 @@ pub extern service Os {
     @c_symbol("gl_auto_cancel") priv fn cb_cancel() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
     @c_symbol("gl_auto_call_tick") priv fn cb_call_tick() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_lock_tick") priv fn cb_lock_tick() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_lock_now") priv fn cb_lock_now() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_enable_lock") priv fn cb_enable_lock() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_wifi") priv fn cb_wifi() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("gl_auto_consider") priv fn cb_consider() -> std.ffi.CFn<fn(u64) -> ()>

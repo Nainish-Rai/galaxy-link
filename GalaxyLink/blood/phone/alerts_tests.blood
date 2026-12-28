@@ -285,7 +285,7 @@ test "hotspot requests are fresh, single and bound to their session" {
 
 test "probes and feature frames" {
     match inbound("{\"kind\":\"probe\",\"continuity\":true,\"v2\":\"yes\"}") {
-        .Probe { address, continuity, v2, image } => assert address.is_none() && continuity == .Some(true) && v2 == .Some(false) && !image
+        .Probe { address, continuity, v2, image, .. } => assert address.is_none() && continuity == .Some(true) && v2 == .Some(false) && !image
         _ => assert false
     }
     for kind in FEATURES {

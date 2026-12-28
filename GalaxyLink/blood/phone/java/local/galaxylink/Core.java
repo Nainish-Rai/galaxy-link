@@ -18,6 +18,7 @@ final class Core {
     static final int REPLY_RESULT = 107, DISMISS_RESULT = 108, HOTSPOT_RESULT = 109;
     static final int FIND = 110, RING_ALLOWED = 111, CHIME = 112, PULSES = 113, FINDER = 114;
     static final int COPY_EVENT = 121, CLIP_CHOICE = 122;
+    static final int PRESENCE = 125, PRESENCE_ANSWER = 126, LOCK = 127, LOCK_ANSWER = 128;
     static final int BACKOFF = 130, LINK_STATUS = 131, RADIO_STATUS = 132, MOBILE_STATUS = 133;
     static final int WIFI = 1, BLUETOOTH = 2, MOBILE = 3;
 

@@ -204,7 +204,7 @@ priv fn carry_out(move e: Effect) needs { Mac } {
         .Send { line, then } => if link_send(line) { event() { mut core => core.accepted(then) } }
         .SendAddress => {
             let address = if system() { calls.pairing_address() } else { "" }
-            let _ = link_send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"pairingAddress\":${quoted(address)}}\n")
+            let _ = link_send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"pairingAddress\":${quoted(address)}}\n")
         }
         .After { ms, timer, token } => ns.main_after(ms, timer_code(timer) + token * 8, Kit.cb_timer())
         .Publish => publish()

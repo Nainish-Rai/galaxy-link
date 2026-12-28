@@ -299,7 +299,7 @@ test "lines from the Mac decode or end the session" {
     }
     match inbound("{\"kind\":\"ack\"}") { .Ack { job, .. } => assert job == "", _ => assert false }
     match inbound("{\"kind\":\"probe\",\"pairingAddress\":\"AA\",\"imageTest\":true}") {
-        .Probe { address, continuity, v2, image } => assert address == .Some("AA") && image && continuity.is_none() && v2.is_none()
+        .Probe { address, continuity, v2, image, .. } => assert address == .Some("AA") && image && continuity.is_none() && v2.is_none()
         _ => assert false
     }
     match inbound("{\"kind\":\"clip\",\"text\":\"h\\u00e9\"}") { .Clip { text } => assert text == "hé", _ => assert false }
@@ -412,4 +412,21 @@ test "the filter agrees with v1.6 on the shared samples" {
     for s in ["", "   ", "verification code 123456", "password: sample", "Authorization: sample", "https://sample:sample@example.invalid"] {
         assert !wire.allowed(s)
     }
+}
+
+test "the phone answers signal questions and asks for a lock" {
+    let ask = "{\"at\":7,\"id\":\"$A\",\"kind\":\"presence\"}"
+    assert presence_question(std.bytes.of_str(ask)) == A
+    for bad in ["", "{}", ask.replace("7", "\"7\""), ask.replace(A, "x"), ask.replace("presence", "hotspot"), ask.replace("7", "7,\"b\":1")] {
+        assert presence_question(std.bytes.of_str(bad)) == ""
+    }
+    assert said(presence_answer(A, -72), "\"signal\":72")
+    for rssi in [0i64, 127, -128] { assert presence_answer(A, rssi).len() == 0 }
+    assert presence_answer("", -60).len() == 0
+    assert said(lock_request(A, 9), "\"at\":9")
+    let answer = "{\"id\":\"$A\",\"kind\":\"lockResult\",\"reason\":\"locked\"}"
+    assert lock_answer(std.bytes.of_str(answer), A) == "Mac locked" && lock_answer(std.bytes.of_str(answer), B) == "" && lock_answer(std.bytes.of_str(answer), "") == ""
+    assert lock_answer(std.bytes.of_str(answer.replace("locked", "permission")), A).contains("Accessibility")
+    // An older Mac never sees the new member.
+    assert !said(status_frame(Health { v2: true }), "presence") && said(status_frame(Health { v2: true, presence: true }), "\"presence\":true")
 }

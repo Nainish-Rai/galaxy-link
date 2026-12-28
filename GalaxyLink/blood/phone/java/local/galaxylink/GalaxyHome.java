@@ -18,7 +18,7 @@ import static local.galaxylink.HomeGlyph.Kind.*;
 final class GalaxyHome extends LinearLayout {
     enum Action {
         RETRY, FILE, DOCUMENT, PHOTO, CLIPBOARD, CANCEL, RECEIVED, STOP, PAGE, CAMERA, WEBCAM,
-        HOTSPOT, BLUETOOTH, REQUEST_NOTICES, LISTENER, COPY_DETECTION, TEST, PAIR
+        HOTSPOT, LOCK, BLUETOOTH, REQUEST_NOTICES, LISTENER, COPY_DETECTION, TEST, PAIR
     }
 
     interface Actions {
@@ -34,7 +34,7 @@ final class GalaxyHome extends LinearLayout {
         /** 0 hidden, 1 not paired, 2 pairing, 3 paired. */
         int bond;
         int received, delivered;
-        boolean nearby, continuity, ringing, busy, document, photo, webcam, hotspot, page;
+        boolean nearby, continuity, ringing, busy, document, photo, webcam, hotspot, page, lockable;
         boolean listening, detecting, missingBluetooth, missingNotices;
     }
 
@@ -128,6 +128,7 @@ final class GalaxyHome extends LinearLayout {
         keep("CLIPBOARD",row(home,CLIPBOARD,"Send clipboard","Text or an image",SEND,v->perform(Action.CLIPBOARD)));
         keep("PHOTO",row(home,PHOTO,"Send a photo","Paste on your Mac",NEXT,v->perform(Action.PHOTO)));
         keep("DOCUMENT",row(home,DOCUMENT,"Continue a document","Send a copy with Handoff",NEXT,v->perform(Action.DOCUMENT)));
+        keep("LOCK",row(home,LOCK,"Lock Mac","Lock the screen now",NEXT,v->perform(Action.LOCK)));
         section(home,"Sync");
         keep("clipState",summaryRow(home,CLIPBOARD,"Clipboard",v->openSettings("clipboard")));
         keep("alertState",summaryRow(home,BELL,"Notifications",v->openSettings("notifications")));
@@ -391,7 +392,7 @@ final class GalaxyHome extends LinearLayout {
                 s.nearby,s.continuity,s.ringing,s.busy,s.receivedID!=null,s.document,s.photo,s.webcam,s.hotspot,s.page,
                 s.listening,s.detecting,!s.missingBluetooth,!s.missingNotices,s.bond,
                 on("sync"),on("drop"),on("handoff"),on("clip"),on("alerts"),on("preview"),on("calls"),on("bluetooth"),
-                on("find"),on("webcam"),on("hotspot"));
+                on("find"),on("webcam"),on("hotspot"),s.lockable);
         if (r.raw.length==0 || Arrays.equals(r.raw,drawn)) return;
         drawn=r.raw;
         press=(int)r.number();

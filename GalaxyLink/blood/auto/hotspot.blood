@@ -142,7 +142,7 @@ fn Hotspot.expire(mut h: Hotspot, token: u64) -> Vec<HotspotEffect> {
     [.Changed]
 }
 
-priv fn json_text(c: std.json.Cursor, key: str) -> Option<str> {
+fn json_text(c: std.json.Cursor, key: str) -> Option<str> {
     try { .Some(c.field(key)?.as_str()?) } catch { std.json.Bad { .. } => .None }
 }
 

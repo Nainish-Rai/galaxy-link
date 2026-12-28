@@ -32,7 +32,7 @@ pub enum Inbound {
     Route { active: bool },
     Control,
     /// Older Macs leave out `continuity` and `v2`. An absent field keeps what the session already said.
-    Probe { address: Option<str>, continuity: Option<bool>, v2: Option<bool>, image: bool },
+    Probe { address: Option<str>, continuity: Option<bool>, v2: Option<bool>, image: bool, presence: bool },
     /// For the feature that owns `kind`, which reads the line itself.
     Feature { kind: str },
     /// `job` is empty for a text receipt.
@@ -64,6 +64,7 @@ pub fn inbound(line: [u8]) -> Inbound {
         let address: Option<str> = if v.get_view("pairingAddress") is .Some(_) { .Some(text_at(v, "pairingAddress") ?? "") } else { .None }
         return .Probe {
             address, continuity: offered(v, "continuity"), v2: offered(v, "v2"), image: flag_at(v, "imageTest") ?? false,
+            presence: flag_at(v, "presence") ?? false,
         }
     }
     if kind == "clip" { return .Clip { text: text_at(v, "text") ?? "" } }
@@ -79,8 +80,8 @@ pub fn inbound(line: [u8]) -> Inbound {
     .Ignored
 }
 
-priv const FEATURES: [str; 12] = [
-    "reply", "dismiss", "hotspot", "photoRequest", "webcam", "handoff", "handoffResult",
+priv const FEATURES: [str; 14] = [
+    "reply", "dismiss", "hotspot", "photoRequest", "webcam", "handoff", "handoffResult", "presence", "lockResult",
     "dropStart", "dropChunk", "dropEnd", "dropAck", "dropCancel",
 ]
 
@@ -105,6 +106,8 @@ pub struct Health {
     pub photos: bool = false
     pub hotspot: bool = false
     pub webcam: bool = false
+    /// Only sent to a Mac that said it understands it.
+    pub presence: bool = false
 }
 
 pub fn status_frame(h: Health) -> std.bytes.Bytes {
@@ -123,6 +126,7 @@ pub fn status_frame(h: Health) -> std.bytes.Bytes {
     f.flag("photos", h.v2 && h.photos)
     f.flag("hotspot", h.v2 && h.hotspot)
     f.flag("webcam", h.v2 && h.webcam)
+    if h.v2 && h.presence { f.flag("presence", true) }
     f.done()
 }
 

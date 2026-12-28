@@ -157,6 +157,17 @@ final class Link implements Runnable {
         Channel route = channel();
         return route != null && route.continuity && route.v2;
     }
+    /** The Mac asks for the Bluetooth signal and accepts lock requests. */
+    static boolean supportsPresence() {
+        Channel route = channel();
+        return route != null && route.continuity && route.v2 && route.presence;
+    }
+    /** Reads the live Bluetooth signal in dBm, if there is one, on the radio's own thread. */
+    static void readSignal(java.util.function.IntConsumer result) {
+        Link link = active;
+        BlePipe pipe = link == null || !link.nearby ? null : link.radio;
+        if (pipe != null) pipe.readSignal(result);
+    }
     static String pairingAddress() {
         Channel route = channel();
         return route == null ? "" : route.pairingAddress;
@@ -473,7 +484,7 @@ final class Link implements Runnable {
         final long id = last.incrementAndGet();
         final Medium medium;
         final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(32);
-        boolean continuity, v2;
+        boolean continuity, v2, presence;
         String pairingAddress = "";
         Channel(Medium medium) { this.medium = medium; }
 
@@ -569,10 +580,13 @@ final class Link implements Runnable {
                         case 5: {
                             boolean image = message.flag();
                             long continuity = message.number(), v2 = message.number();
-                            String address = message.flag() ? message.text() : null;
+                            boolean named = message.flag();
+                            String text = message.text(), address = named ? text : null;
+                            boolean presence = message.flag();
                             MAIN.post(() -> {
                                 if (active != this) return;
                                 channel.probe(continuity, v2, address);
+                                channel.presence = presence;
                                 if (selected == channel) Bridge.probed(app, image);
                             });
                             break;

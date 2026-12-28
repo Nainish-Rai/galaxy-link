@@ -23,7 +23,7 @@ Package {
             "AESizeOfFlattenedDesc", "AEFlattenDesc", // tests
             // Time, identifiers and preferences
             "NSProcessInfo", "processInfo", "systemUptime", "NSDate", "date", "timeIntervalSince1970", "NSUUID", "UUID", "UUIDString",
-            "NSUserDefaults", "standardUserDefaults", "boolForKey:", "setBool:forKey:", "objectForKey:",
+            "NSUserDefaults", "standardUserDefaults", "boolForKey:", "setBool:forKey:", "objectForKey:", "integerForKey:", "setInteger:forKey:",
             "alloc", "initWithSuiteName:", "removePersistentDomainForName:", // tests
             // Input, session and screen lock
             "CGEventSourceSecondsSinceLastEventType", "CGEventSourceFlagsState", "CGPreflightPostEventAccess", "CGRequestPostEventAccess",

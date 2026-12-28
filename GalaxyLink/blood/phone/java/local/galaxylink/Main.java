@@ -42,6 +42,7 @@ public final class Main extends Activity implements GalaxyHome.Actions {
             case CAMERA: PhonePhotos.review(this); return;
             case WEBCAM: PhoneWebcam.review(this); return;
             case HOTSPOT: PhoneHotspot.review(this); return;
+            case LOCK: PhoneLock.lock(this); break;
             case STOP: PhoneFinder.stop(this); break;
             case RETRY: Bridge.start(this); Link.retry(); break;
             case CLIPBOARD:
@@ -176,6 +177,7 @@ public final class Main extends Activity implements GalaxyHome.Actions {
         state.photo=PhonePhotos.pending();
         state.webcam=PhoneWebcam.pending();
         state.hotspot=PhoneHotspot.pending(this);
+        state.lockable=Bridge.presence;
         state.receivedID=UniversalDrop.hasReceived()?UniversalDrop.receivedID():null;
         state.document=UniversalDrop.receivedDocument();
         state.listening=Bridge.listening;

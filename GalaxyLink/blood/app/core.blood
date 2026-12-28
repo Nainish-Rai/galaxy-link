@@ -38,6 +38,8 @@ struct Offered {
     photos: bool = false
     webcam: bool = false
     hotspot: bool = false
+    /// The phone reports its Bluetooth signal and can ask for a lock.
+    presence: bool = false
     medium: str = ""
 }
 
@@ -285,7 +287,7 @@ fn Core.link_frame(mut c: Core, line: [u8], now_ms: u64, board: i64) {
             if c.m.connected && c.m.version_two && !c.m.sleeping && (!video || c.m.medium == "wifi") { c.frame(.Photos, line) }
             return
         }
-        "hotspotResult" => {
+        "hotspotResult" | "presence" | "lockMac" => {
             if c.m.connected && c.m.version_two { c.frame(.Auto, line) }
             return
         }
@@ -380,7 +382,8 @@ priv fn Core.phone_status(mut c: Core, j: std.json.Cursor) {
         drop: c.m.continuity && j_flag(j, "drop")
         handoff: if c.m.continuity || legacy { .Some(web) } else { .None }
         photos: camera && j_flag(j, "photos"), webcam: camera && j_flag(j, "webcam")
-        hotspot: c.m.version_two && j_flag(j, "hotspot"), medium: c.m.medium.clone()
+        hotspot: c.m.version_two && j_flag(j, "hotspot"), presence: c.m.version_two && j_flag(j, "presence")
+        medium: c.m.medium.clone()
     } })
     c.share_preferences()
     c.m.phone_auto = j_flag(j, "auto")
@@ -437,7 +440,7 @@ fn Core.slept(mut c: Core) {
 
 fn Core.woke(mut c: Core) {
     c.m.sleeping = false
-    if c.m.connected { c.send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true}") }
+    if c.m.connected { c.send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true}") }
     c.dirty = true
 }
 
@@ -560,7 +563,7 @@ fn Core.test_fallback(mut c: Core) {
 fn Core.test_link(mut c: Core) {
     if !c.m.connected { return }
     c.m.probe = "Checking…"
-    c.send("{\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true}")
+    c.send("{\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true,\"presence\":true}")
     c.push(.After { ms: 5_000, timer: .Probe, token: 0 })
     c.dirty = true
 }

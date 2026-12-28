@@ -1,0 +1,38 @@
+/// Answers the Mac's signal questions and asks it to lock. The Mac decides what a signal means.
+namespace phone
+
+/// The question's ID, or empty for anything malformed.
+pub fn presence_question(line: [u8]) -> str {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return "" }
+    if v.len() != 3 || (text_at(v, "kind") ?? "") != "presence" || int_at(v, "at") is .None { return "" }
+    let id = text_at(v, "id") ?? ""
+    if lower_uuid(id) { id } else { "" }
+}
+
+/// `rssi` is what Android reports, in dBm. An impossible value answers nothing.
+pub fn presence_answer(id: str, rssi: i64) -> std.bytes.Bytes {
+    if id.is_empty() || rssi >= 0 || rssi < -127 { return std.bytes.Bytes.new() }
+    let f = Frame.new("presence")
+    f.text("id", id)
+    f.int("signal", -rssi)
+    f.done()
+}
+
+pub fn lock_request(id: str, now: i64) -> std.bytes.Bytes {
+    let f = Frame.new("lockMac")
+    f.text("id", id)
+    f.int("at", now)
+    f.done()
+}
+
+/// What to tell the owner about the request `want`, or empty for another one's answer.
+pub fn lock_answer(line: [u8], want: str) -> str {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return "" }
+    if want.is_empty() || (text_at(v, "id") ?? "") != want { return "" }
+    match text_at(v, "reason") ?? "" {
+        "locked" => "Mac locked"
+        "permission" => "Allow Galaxy Link in Accessibility settings on your Mac first"
+        "expired" => "The request was too late. Check that both clocks are right."
+        _ => "Your Mac couldn’t lock"
+    }
+}

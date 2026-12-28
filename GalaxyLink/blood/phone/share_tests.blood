@@ -367,6 +367,7 @@ test "the home screen reflects connection, sharing and requests" {
     assert paused.press == .Resume && slot(paused, "primary").text == "Resume connection"
     let closed = home(HomeFacts { drop: false, ..on.clone() })
     assert closed.press == .Sharing && !slot(closed, "DOCUMENT").shown
+    assert !slot(h, "LOCK").shown && slot(home(HomeFacts { lockable: true, clip: false, drop: false, ..on.clone() }), "LOCK").shown
     let busy = home(HomeFacts { busy: true, transfer: "Sending to Mac · 5%", ..on.clone() })
     assert busy.press == .Nothing && !slot(busy, "primary").enabled && slot(busy, "CANCEL").shown && slot(busy, "transfer").shown
     let old = home(HomeFacts { continuity: false, ..on.clone() })
