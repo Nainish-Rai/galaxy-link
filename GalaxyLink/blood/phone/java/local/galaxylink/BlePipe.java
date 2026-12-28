@@ -192,6 +192,7 @@ final class BlePipe {
     private final class Session extends BluetoothGattCallback implements AutoCloseable {
         final Handler handler;
         boolean standby;
+        volatile boolean discovering;
         final CompletableFuture<Void> connected = new CompletableFuture<>();
         final CompletableFuture<Integer> mtu = new CompletableFuture<>();
         final CompletableFuture<Void> discovered = new CompletableFuture<>();
@@ -229,7 +230,9 @@ final class BlePipe {
             if (status == 0) discovered.complete(null); else fail();
         }
 
-        @Override public void onServiceChanged(BluetoothGatt g) { fail(); }
+        // Android can report this for a bonded Mac as soon as it connects. Until discovery starts
+        // there is nothing stale to drop.
+        @Override public void onServiceChanged(BluetoothGatt g) { if (discovering) fail(); }
 
         @Override public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
             if (status == 0 && CCCD.equals(d.getUuid()) && TX.equals(d.getCharacteristic().getUuid()))
@@ -261,6 +264,7 @@ final class BlePipe {
                 try { size = mtu.get(5, SECONDS); }
                 catch (TimeoutException ignored) { /* Use the minimum ATT MTU. */ }
             }
+            discovering = true;
             if (!gatt.discoverServices()) throw new IOException();
             discovered.get(15, SECONDS);
             BluetoothGattService server = gatt.getService(service);
