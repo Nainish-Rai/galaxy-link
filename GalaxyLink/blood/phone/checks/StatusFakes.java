@@ -12,6 +12,7 @@ class Link {
     static boolean connected(){return route!=null;}
     static boolean supportsContinuity(){return connected();}
     static boolean supportsV2(){return connected();}
+    static boolean supportsPresence(){return false;}
     static boolean send(byte[] frame,String kind){
         assert connected() && frame.length>0;
         if(blocked){Bridge.retrySnapshot(Context.APP,kind);return false;}
