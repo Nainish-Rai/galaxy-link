@@ -1,6 +1,7 @@
 /// `auto`: pausing playback for calls, locking when the phone leaves, and asking for its hotspot.
 Package {
     name: "auto"
+    version: "2.0.0-beta.1"
     caps: []
     test_caps: [.Env]
     deps: [

@@ -1,6 +1,7 @@
 /// `photos`: phone photos on request, the webcam preview and the optional camera sink.
 Package {
     name: "photos"
+    version: "2.0.0-beta.1"
     caps: [.Clock, .Random]
     test_caps: [.Fs, .Env]
     deps: [

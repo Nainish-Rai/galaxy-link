@@ -1,6 +1,7 @@
 /// `panel`: the menu bar popover.
 Package {
     name: "panel"
+    version: "2.0.0-beta.1"
     caps: []
     test_caps: [.Env, .Stdio]
     deps: [

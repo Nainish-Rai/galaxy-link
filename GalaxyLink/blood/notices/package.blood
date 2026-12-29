@@ -1,6 +1,7 @@
 /// `notices`: replying to and dismissing mirrored phone alerts, adaptive hiding, and web Handoff.
 Package {
     name: "notices"
+    version: "2.0.0-beta.1"
     caps: [.Clock, .Random]
     deps: [
         Dep { name: "ns", allow_ffi: true }

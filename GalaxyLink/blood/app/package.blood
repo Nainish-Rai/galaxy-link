@@ -1,6 +1,7 @@
 /// `app`: the Galaxy Link menu bar app.
 Package {
     name: "app"
+    version: "2.0.0-beta.1"
     entry: "app.main"
     caps: [.Fs, .Env, .Clock, .Random]
     deps: [

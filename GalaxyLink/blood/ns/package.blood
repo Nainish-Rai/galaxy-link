@@ -1,6 +1,7 @@
 /// `ns`: the Objective-C runtime, Foundation and main-queue basics every Mac package shares.
 Package {
     name: "ns"
+    version: "2.0.0-beta.1"
     caps: []
     ffi: Ffi {
         symbols: [

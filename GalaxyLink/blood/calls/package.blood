@@ -1,6 +1,7 @@
 /// `calls`: the optional Bluetooth hands-free connection to the paired phone.
 Package {
     name: "calls"
+    version: "2.0.0-beta.1"
     caps: []
     deps: [
         Dep { name: "ns", allow_ffi: true }

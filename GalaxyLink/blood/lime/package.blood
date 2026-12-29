@@ -1,6 +1,7 @@
 /// `lime`: colors, type and drawn controls shared by the Mac windows.
 Package {
     name: "lime"
+    version: "2.0.0-beta.1"
     caps: []
     deps: [Dep { name: "ns", allow_ffi: true }, Dep { name: "objc", source: .Blood, allow_ffi: true }]
     ffi: Ffi {

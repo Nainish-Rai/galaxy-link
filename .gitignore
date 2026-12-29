@@ -17,3 +17,5 @@
 *.pass
 .env
 .env.*
+# Blood build store
+.blood/

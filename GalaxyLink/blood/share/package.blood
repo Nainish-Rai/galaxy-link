@@ -1,6 +1,7 @@
 /// `share`: Universal Drop file transfers, the drop target on the status item, and the Finder services.
 Package {
     name: "share"
+    version: "2.0.0-beta.1"
     caps: []
     test_caps: [.Fs, .Env]
     deps: [

@@ -1,6 +1,7 @@
 /// `pairing`: the Mac's identity, and meeting a new phone over a QR code.
 Package {
     name: "pairing"
+    version: "2.0.0-beta.1"
     caps: [.Fs, .Random, .Clock]
     deps: [
         Dep { name: "ns", allow_ffi: true }
