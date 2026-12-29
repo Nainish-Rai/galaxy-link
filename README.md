@@ -36,7 +36,7 @@
 | <img src="docs/copy.jpg" alt="A photo copied on a Galaxy phone, pasted into a document on a Mac"> | <img src="docs/files.jpg" alt="A video file on its way from a Galaxy phone to a Mac"> |
 | **Shared clipboard.** Copy text or a picture on the phone and paste it on the Mac. Text also goes the other way. | **Send files.** Up to 256 MB each, in both directions, from Finder or the Android share menu. |
 | <img src="docs/reply.jpg" alt="Replying on a Mac to a message that arrived on a Galaxy phone"> | <img src="docs/code.jpg" alt="A login code from a phone message offered for typing on a Mac"> |
-| **Notifications and replies.** See phone alerts on the Mac, answer them, and clear them on both. | **Login codes.** One click types the code from a message. Off until you turn it on. |
+| **Notifications and replies.** See phone alerts on the Mac, answer them, and clear them on both. | **Login codes.** One click types the code from a message. Off until you turn it on. Android 15 and newer also need [one command over USB](GalaxyLink/README.md#login-codes). |
 | <img src="docs/find.jpg" alt="Find my phone with a Ring button on a Mac"> | <img src="docs/bluetooth.jpg" alt="Galaxy Link switching to Bluetooth when Wi-Fi is off"> |
 | **Find my phone.** Make it ring from the Mac. | **Works without Wi-Fi.** It switches to Bluetooth, or to mobile data, by itself. |
 
