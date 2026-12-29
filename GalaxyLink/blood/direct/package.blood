@@ -1,6 +1,7 @@
 /// `galaxyp2p`: the direct Internet path, as a separate process. Run `build-deps.sh` first.
 Package {
     name: "direct"
+    version: "2.0.0-beta.1"
     entry: "direct.main"
     caps: [.Fs, .Env, .Stdio, .Clock]
     deps: [Dep { name: "state" }]

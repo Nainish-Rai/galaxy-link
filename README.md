@@ -19,6 +19,7 @@
   <a href="#features">Features</a> ·
   <a href="#written-in-blood">Written in Blood</a> ·
   <a href="#questions">Questions</a> ·
+  <a href="https://nainish-rai.github.io/galaxy-link/">Website</a> ·
   <a href="GalaxyLink/README.md">Full guide</a> ·
   <a href="https://github.com/Nainish-Rai/galaxy-link/releases/download/v2.0.0-beta.1/galaxy-link-launch.mp4">Launch film (1 min)</a>
 </p>
@@ -175,6 +176,10 @@ Yes, after pairing. It uses Bluetooth when the devices are near each other, and 
 ### Does it work with Pixel, OnePlus or other Android phones?
 
 It might, but nobody has tested it. Galaxy Link is made for Samsung Galaxy phones. [KDE Connect](https://kdeconnect.kde.org) supports Android phones of any brand, with Linux, Windows and macOS.
+
+### How does it compare with KDE Connect, AirSync and Droppy?
+
+See the [comparison of apps that connect Android to a Mac](https://nainish-rai.github.io/galaxy-link/android-mac-apps.html). It says when to choose the others.
 
 ### Does it mirror the phone's screen or send SMS from the Mac?
 

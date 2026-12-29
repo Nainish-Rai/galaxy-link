@@ -1,6 +1,7 @@
 /// `ble`: the CoreBluetooth peripheral that carries the phone's TLS bytes to a loopback socket.
 Package {
     name: "ble"
+    version: "2.0.0-beta.1"
     caps: []
     test_caps: [.Net, .Clock]
     deps: [

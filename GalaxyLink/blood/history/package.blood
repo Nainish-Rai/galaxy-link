@@ -1,6 +1,7 @@
 /// `history`: Smart Clipboard, the opt-in list of recent copies.
 Package {
     name: "history"
+    version: "2.0.0-beta.1"
     caps: []
     test_caps: [.Env, .Stdio]
     deps: [

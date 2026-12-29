@@ -1,1 +1,1 @@
-Package { name: "wire", caps: [] }
+Package { name: "wire", version: "2.0.0-beta.1", caps: [] }

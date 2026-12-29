@@ -2,6 +2,7 @@
 /// framework callbacks, Keystore and TLS.
 Package {
     name: "phone"
+    version: "2.0.0-beta.1"
     caps: []
     deps: [Dep { name: "wire" }]
     ffi: Ffi {
