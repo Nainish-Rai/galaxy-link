@@ -79,6 +79,7 @@ questions, questions_data = faq([
     ('Does it work without Wi-Fi?', 'Yes, after pairing. It uses Bluetooth when the devices are near each other, and mobile data when they are apart. Pairing itself needs both on the same Wi-Fi.'),
     ('Does it work with Pixel, OnePlus or other Android phones?', 'It might, but nobody has tested it. Galaxy Link is made for Samsung Galaxy phones.'),
     ('Is my data sent to a server?', 'Your clipboard, messages and files go straight from one device to the other over TLS 1.3. For the mobile data connection, the public services PeerJS and Google STUN help the devices find each other. They can see connection details such as IP addresses, but not what you send.'),
+    ('Why does Google Play Protect block Galaxy Link?', 'In many countries, India included, Play Protect blocks any app downloaded in a browser that can ask for notification or accessibility access. Galaxy Link needs notification access to show phone alerts on the Mac. You can <a href="' + REPO + '#play-protect-blocks-the-app">install it from the Mac over USB</a> with Play Protect left on.'),
     ('Is Galaxy Link free?', 'Yes. It is open source under the Apache 2.0 licence, with no paid version, account, ads or tracking.'),
     ('What is Galaxy Link written in?', 'About 74% <a href="https://blood-lang.org">Blood</a>, a programming language from Anomaly, with Java for Android’s screens and some C. The Mac app is 3.8 MB.'),
 ])
@@ -110,7 +111,7 @@ home = page('index.html', 'Galaxy Link: use a Samsung Galaxy with your Mac', 'Fr
 <li>Put both on the same Wi-Fi and scan the QR code the Mac shows.</li>
 <li>Check that both show the same six digits, then click <b>Pair</b> on the Mac.</li>
 </ol>
-<p>The <a href="{REPO}#install">full instructions</a> cover the disk image, Samsung’s Auto Blocker and Android’s restricted settings.</p>
+<p>The <a href="{REPO}#install">full instructions</a> cover the disk image, Samsung’s Auto Blocker and Android’s restricted settings. If Google says <b>App blocked to protect your device</b>, <a href="{REPO}#play-protect-blocks-the-app">install it from the Mac instead</a>.</p>
 <h2>Questions</h2>
 {questions}
 ''', [SOFTWARE, questions_data, {'@type': 'WebSite', 'name': 'Galaxy Link', 'url': URL}])
@@ -142,19 +143,21 @@ copy = page('copy-paste-samsung-mac.html', 'How to copy and paste between a Sams
 APPS = [
     ('Galaxy Link', URL, 'A Samsung Galaxy and a Mac that should feel like one set', 'Free, open source', 'Clipboard, notifications and replies, files, tabs, calls, camera, auto lock. Falls back to Bluetooth and mobile data.', 'New beta. One phone and one Mac. No screen mirroring. Not notarized by Apple.'),
     ('KDE Connect', 'https://kdeconnect.kde.org', 'Any Android phone, and people who also use Linux or Windows', 'Free, open source', 'Files, links, notifications and replies, media control, remote input, commands.', 'Also runs on Linux and Windows.'),
+    ('NectarLink', 'https://nectarlink.org', 'Any Android phone, mostly with a Windows or Linux PC', 'Free, open source', 'Notifications and replies, calls, clipboard, files, photos, screen mirroring, phone apps in windows.', 'The Mac version is a preview. Needs macOS 14.4 or newer.'),
+    ('TwinDesk', 'https://github.com/InukaAsith/TwinDesk', 'Several computers and phones, including iPhone', 'Free, open source', 'One mouse and keyboard for every computer, plus clipboard, files, notifications, calls, camera and phone apps in windows.', 'Runs on Mac, Windows, Linux, Android and in a browser.'),
     ('AirSync', 'https://sameerasw.com/airsync', 'Screen mirroring and any Android phone', 'Free, with a paid AirSync+', 'Notifications and replies, clipboard, files, and mirroring in the paid tier.', 'Works over your local network or a private network such as Tailscale.'),
     ('Droppy', 'https://getdroppy.app', 'A notch or Dynamic Island on the Mac', 'Paid once, free trial', 'File and clipboard sharing with Android and iPhone, plus many Mac extras.', 'Not open source as far as we could find.'),
     ('LocalSend', 'https://localsend.org', 'Sending files between any devices now and then', 'Free, open source', 'Files and text over the local network.', 'Made for sending things, not for a shared clipboard or notifications.'),
 ]
 rows = ''.join(f'<tr><th scope="row"><a href="{u}">{n}</a></th><td>{b}</td><td>{p}</td><td>{d}</td><td>{l}</td></tr>\n' for n, u, b, p, d, l in APPS)
 apps_questions, apps_data = faq([
-    ('What is the best app to connect a Samsung phone to a Mac?', 'For one Galaxy and one Mac, Galaxy Link covers much of what an iPhone does with a Mac, for free. We make it, and it is a beta. For an established app that works with any Android phone, choose KDE Connect. For screen mirroring, choose AirSync.'),
+    ('What is the best app to connect a Samsung phone to a Mac?', 'For one Galaxy and one Mac, Galaxy Link covers much of what an iPhone does with a Mac, for free. We make it, and it is a beta. For an established app that works with any Android phone, choose KDE Connect. For screen mirroring, look at NectarLink, or at AirSync’s paid tier. To share one mouse and keyboard between computers, choose TwinDesk.'),
     ('Is there an AirDrop for Android and Mac?', 'Many recent Android phones, including Samsung ones, can use AirDrop through Quick Share. For other phones, LocalSend and Galaxy Link send files between Android and a Mac.'),
-    ('Which of these are open source?', 'Galaxy Link, KDE Connect, AirSync and LocalSend publish their source code.'),
+    ('Which of these are open source?', 'Galaxy Link, KDE Connect, NectarLink, TwinDesk, AirSync and LocalSend publish their source code.'),
 ])
-apps = page('android-mac-apps.html', 'Best apps to connect an Android phone to a Mac (2026)', 'Galaxy Link, KDE Connect, AirSync, Droppy and LocalSend compared: what each does, what it costs, and which to choose.', f'''
+apps = page('android-mac-apps.html', 'Best apps to connect an Android phone to a Mac (2026)', 'Galaxy Link, KDE Connect, NectarLink, TwinDesk, AirSync, Droppy and LocalSend compared: what each does, what it costs, and which to choose.', f'''
 <h1>Apps that connect an Android phone to a Mac</h1>
-<p class="lead">For a Samsung Galaxy and a Mac, try Galaxy Link. For any Android phone, KDE Connect is the established free choice. For screen mirroring, look at AirSync. To send a file now and then, LocalSend is enough.</p>
+<p class="lead">For a Samsung Galaxy and a Mac, try Galaxy Link. For any Android phone, KDE Connect is the established free choice. For screen mirroring, look at NectarLink or AirSync. To share a mouse and keyboard between several computers, look at TwinDesk. To send a file now and then, LocalSend is enough.</p>
 <p class="small">We make Galaxy Link, so read this with that in mind. The rest comes from each project’s own website on 29 December 2026.</p>
 <div class="scroll"><table>
 <thead><tr><th>App</th><th>Best for</th><th>Price</th><th>What it does</th><th>Good to know</th></tr></thead>

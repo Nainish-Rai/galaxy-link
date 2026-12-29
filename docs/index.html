@@ -89,6 +89,14 @@
     },
     {
      "@type": "Question",
+     "name": "Why does Google Play Protect block Galaxy Link?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "In many countries, India included, Play Protect blocks any app downloaded in a browser that can ask for notification or accessibility access. Galaxy Link needs notification access to show phone alerts on the Mac. You can install it from the Mac over USB with Play Protect left on."
+     }
+    },
+    {
+     "@type": "Question",
      "name": "Is Galaxy Link free?",
      "acceptedAnswer": {
       "@type": "Answer",
@@ -146,7 +154,7 @@
 <li>Put both on the same Wi-Fi and scan the QR code the Mac shows.</li>
 <li>Check that both show the same six digits, then click <b>Pair</b> on the Mac.</li>
 </ol>
-<p>The <a href="https://github.com/Nainish-Rai/galaxy-link#install">full instructions</a> cover the disk image, Samsung’s Auto Blocker and Android’s restricted settings.</p>
+<p>The <a href="https://github.com/Nainish-Rai/galaxy-link#install">full instructions</a> cover the disk image, Samsung’s Auto Blocker and Android’s restricted settings. If Google says <b>App blocked to protect your device</b>, <a href="https://github.com/Nainish-Rai/galaxy-link#play-protect-blocks-the-app">install it from the Mac instead</a>.</p>
 <h2>Questions</h2>
 <h3>Does Samsung have Phone Link or Link to Windows for Mac?</h3>
 <p>No. Link to Windows connects Galaxy phones to Windows PCs. Galaxy Link is an independent app that offers similar features on a Mac.</p>
@@ -158,6 +166,8 @@
 <p>It might, but nobody has tested it. Galaxy Link is made for Samsung Galaxy phones.</p>
 <h3>Is my data sent to a server?</h3>
 <p>Your clipboard, messages and files go straight from one device to the other over TLS 1.3. For the mobile data connection, the public services PeerJS and Google STUN help the devices find each other. They can see connection details such as IP addresses, but not what you send.</p>
+<h3>Why does Google Play Protect block Galaxy Link?</h3>
+<p>In many countries, India included, Play Protect blocks any app downloaded in a browser that can ask for notification or accessibility access. Galaxy Link needs notification access to show phone alerts on the Mac. You can <a href="https://github.com/Nainish-Rai/galaxy-link#play-protect-blocks-the-app">install it from the Mac over USB</a> with Play Protect left on.</p>
 <h3>Is Galaxy Link free?</h3>
 <p>Yes. It is open source under the Apache 2.0 licence, with no paid version, account, ads or tracking.</p>
 <h3>What is Galaxy Link written in?</h3>
