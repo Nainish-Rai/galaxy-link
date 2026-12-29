@@ -131,6 +131,7 @@ To open it at login, add it in **System Settings → General → Login Items**.
 
 1. Download the `.apk` from [Releases](https://github.com/Nainish-Rai/galaxy-link/releases) in the phone's browser and open it. Allow the browser to install apps when Android asks.
 2. If Samsung's **Auto Blocker** stops it, turn that off in **Settings → Security and privacy**, install, and turn it on again.
+3. If Google says **App blocked to protect your device**, see [Play Protect blocks the app](#play-protect-blocks-the-app).
 
 ### 3. Pair them
 
@@ -177,13 +178,32 @@ Yes, after pairing. It uses Bluetooth when the devices are near each other, and 
 
 It might, but nobody has tested it. Galaxy Link is made for Samsung Galaxy phones. [KDE Connect](https://kdeconnect.kde.org) supports Android phones of any brand, with Linux, Windows and macOS.
 
-### How does it compare with KDE Connect, AirSync and Droppy?
+### How does it compare with KDE Connect, NectarLink, TwinDesk, AirSync and Droppy?
 
 See the [comparison of apps that connect Android to a Mac](https://nainish-rai.github.io/galaxy-link/android-mac-apps.html). It says when to choose the others.
 
 ### Does it mirror the phone's screen or send SMS from the Mac?
 
 No screen mirroring. You can reply to a message that arrives as a notification, but you can't start a new conversation from the Mac.
+
+### Play Protect blocks the app
+
+In many countries, India included, Google Play Protect blocks any app downloaded in a browser that can ask for notification or accessibility access. Galaxy Link asks for notification access to show your phone's alerts on the Mac, and for accessibility only if you turn on copy detection. [Google explains the rule here](https://developers.google.com/android/play-protect/warning-dev-guidance).
+
+The rule covers browsers, messaging apps and file managers, so install it from the Mac over USB instead. This keeps Play Protect on:
+
+1. On the phone, turn on **USB debugging** in Developer options and connect the cable.
+2. On the Mac, with [Homebrew](https://brew.sh), run:
+
+```sh
+brew install --cask android-platform-tools
+curl -fLO https://github.com/Nainish-Rai/galaxy-link/releases/download/v2.0.0-beta.1/GalaxyLink-2.0.0-beta.1-android.apk
+adb install GalaxyLink-2.0.0-beta.1-android.apk
+```
+
+3. Turn USB debugging off again.
+
+Without a cable, you can pause **Scan apps with Play Protect** in **Play Store → your profile → Play Protect → Settings** while you install, then turn it back on. Do that only if you trust the file: its checksum is in `SHA256SUMS` on the release page.
 
 ### Why can't I turn on notification access?
 
