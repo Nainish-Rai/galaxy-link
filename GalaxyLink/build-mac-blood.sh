@@ -13,6 +13,7 @@ rm -rf "$out"
 resources="$app/Contents/Resources"
 mkdir -p "$bin" "$resources"
 cp mac/Info.plist "$app/Contents/"
+cp ../LICENSE THIRD_PARTY_LICENSES.txt "$resources/"
 cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt brand/GalaxyLink.icns brand/GalaxyLinkTemplate.pdf "$resources/"
 [[ -e blood/direct/vendor/macos/lib/libdatachannel-static.a ]] || bash blood/direct/build-deps.sh macos
 (cd blood && blood --db "$db" build app.main -o "$bin/GalaxyLink")

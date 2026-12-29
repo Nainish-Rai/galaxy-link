@@ -4,6 +4,7 @@
 # The same APK pairs with any Mac by scanning its code. By default it is signed with a throwaway key,
 # so it cannot update an installed app. To use your own key, which `bash keys.sh` makes once:
 #   GALAXY_REAL_IDENTITY=1 bash build-phone-blood.sh
+# GALAXY_SIGNING_DIR names another folder with signing.p12 and signing.pass. release.sh uses it.
 # GALAXY_P2P=/path/to/binary packages another mobile data helper, such as the Go one.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -18,7 +19,9 @@ mkdir -p "$out"
 work=$(mktemp -d "$out/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-if [[ "${GALAXY_REAL_IDENTITY:-0}" == 1 ]]; then
+if [[ -n "${GALAXY_SIGNING_DIR:-}" ]]; then
+  config="$GALAXY_SIGNING_DIR"
+elif [[ "${GALAXY_REAL_IDENTITY:-0}" == 1 ]]; then
   config="$HOME/Library/Application Support/Galaxy Link"
 else
   config="$out/throwaway"
@@ -40,7 +43,7 @@ fi
 echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | shasum -a 256 -c - >/dev/null
 
 mkdir -p "$work"/{gen,classes,assets,lib/arm64-v8a}
-cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt "$work/assets/"
+cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt ../LICENSE THIRD_PARTY_LICENSES.txt "$work/assets/"
 aapt2 compile --dir android/res -o "$work/base.zip"
 aapt2 link -A "$work/assets" -I "$jar" --manifest android/AndroidManifest.xml --java "$work/gen" -o "$work/app.apk" "$work/base.zip"
 javac --release 8 -Xlint:-options -encoding UTF-8 -cp "$jar:$zxing" -d "$work/classes" $(find blood/phone/java -name '*.java') "$work/gen/local/galaxylink/R.java"

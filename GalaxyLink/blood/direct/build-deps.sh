@@ -33,7 +33,8 @@ if [[ ! -e "$src/ready" ]]; then
   touch "$src/ready"
 fi
 
-flags="-Os -ffunction-sections -fdata-sections -fvisibility=hidden -g0"
+# The prefix map keeps the builder's folder names out of the binaries.
+flags="-Os -ffunction-sections -fdata-sections -fvisibility=hidden -g0 -ffile-prefix-map=$src=src"
 args=(-G Ninja -DCMAKE_BUILD_TYPE=None -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
 case "$target" in
   macos) args+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_OSX_ARCHITECTURES=arm64) ;;

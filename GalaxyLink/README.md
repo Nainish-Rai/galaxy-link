@@ -1,6 +1,8 @@
-# Galaxy Link
+# Galaxy Link guide
 
-Galaxy Link connects one Samsung phone to one Mac over shared Wi-Fi, Bluetooth Low Energy or a direct mobile data connection. No account, cloud relay, screen mirroring or wireless debugging is needed. The Mac runs a menu bar helper at login. Android binds the notification listener in the background. After installation, you can unplug USB.
+How every feature works, its limits and its permissions. To install, see the [front page](../README.md#install).
+
+Galaxy Link connects one Samsung phone to one Mac over shared Wi-Fi, Bluetooth Low Energy or a direct mobile data connection. No account, cloud relay, screen mirroring or wireless debugging is needed. The Mac runs a menu bar helper at login. Android binds the notification listener in the background.
 
 ## Pair your phone and Mac
 
@@ -227,11 +229,13 @@ Media, ring and call controls are restricted to nine named actions. The phone ch
 
 For mobile setup, PeerJS Cloud (`0.peerjs.com`) exchanges authenticated WebRTC connection details, including opaque pair-specific IDs, public addresses and ports. Google STUN (`stun.l.google.com`) helps discover public network addresses. These services can observe connection metadata. The Mac can wait on PeerJS while local routes are unavailable. The signaling connection closes when the direct channel opens. Galaxy Link has no TURN server configured and rejects relayed connections. Clipboard text, images and notifications travel directly between the paired devices.
 
-The Mac advertises a common Bluetooth service UUID. The Bluetooth Low Energy data service carries TLS traffic. A local socket on 127.0.0.1 connects the Mac Bluetooth service to the same authenticated transport as Wi-Fi. The service sends user data on one route at a time. Content in flight can be lost on an abrupt disconnect and is never stored for replay. The Mac advertises Wi-Fi availability through Bonjour. Android tries the advertised address, last verified address and installation address only on the current local Wi-Fi subnet. Each device makes its own certificate, and QR pairing pins them to each other. The code carries the hash of the Mac’s certificate and a one-time secret, and both messages are authenticated with that secret. Nothing in the app is specific to one Mac. Android stores the client private key in Android Keystore. The Mac private key and APK signing identity are kept under the owner's private Application Support directory outside this project. Back up that directory securely to retain the ability to update this installation. Do not publish the personalized build directory.
+The Mac advertises a common Bluetooth service UUID. The Bluetooth Low Energy data service carries TLS traffic. A local socket on 127.0.0.1 connects the Mac Bluetooth service to the same authenticated transport as Wi-Fi. The service sends user data on one route at a time. Content in flight can be lost on an abrupt disconnect and is never stored for replay. The Mac advertises Wi-Fi availability through Bonjour. Android tries the advertised address, last verified address and installation address only on the current local Wi-Fi subnet. Each device makes its own certificate, and QR pairing pins them to each other. The code carries the hash of the Mac’s certificate and a one-time secret, and both messages are authenticated with that secret. Nothing in the app is specific to one Mac. Android stores the client private key in Android Keystore. The Mac keeps its private key in `~/Library/Application Support/Galaxy Link`, readable only by your user account.
 
 Clipboard sync replaces the receiving clipboard. It supports text up to 16 KiB. Sensitivity markers and pattern filters skip common codes and credentials and may also skip ordinary text. The phone skips items marked sensitive. Clipboard images are re-encoded without the original URI or EXIF metadata. Text visible inside pictures is not checked for secrets. Detection is imperfect. Pause sync and disable clipboard history before copying sensitive material. Notification previews may include private information and appear in macOS Notification Center. Disable previews on the phone to send app names only. Galaxy Link keeps optional clipboard history in memory only. It writes no clipboard or alert history to disk. The local status file contains only flags, counts, battery level and service status.
 
-## Rebuild on the original Mac
+## Build the older version
+
+This is the earlier Swift, Java and Go version, kept for reference. It pairs over USB with one phone. To build the current apps, see the [front page](../README.md#build-it-yourself).
 
 Requires Homebrew OpenJDK 17, Android SDK platform and build tools 34, adb, Go 1.26, Swift, OpenSSL and Xcode command line tools. This build targets the paired ARM64 Samsung. Mobile fallback needs Android 12 or later. Connect the authorized Samsung for installation. Install the phone first so the Mac gets its public discovery key and TLS certificate. Run from this directory.
 

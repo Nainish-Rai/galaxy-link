@@ -33,7 +33,7 @@ These counts cannot establish a battery-life multiplier. Radio traffic, actual t
 
 ## Isolated checks
 
-Run the [verification commands](README.md#rebuild-on-the-original-mac) on the build Mac. The host checks and both Go modules’ integrity, race and vet checks passed. The [cross-language test](tests/interop.sh) connected Swift and Java over local pipes through the Go frame validator. Under the Wi-Fi, Bluetooth and mobile settings, it returned files, handed off webpages, replied to and dismissed synthetic alerts, simulated a hotspot request and retrieved a generated photo from a thumbnail. It verified the JPEG bytes. Only the Wi-Fi case accepted a webcam request and acknowledged a decoded frame.
+Run the [verification commands](README.md#build-the-older-version) on the build Mac. The host checks and both Go modules’ integrity, race and vet checks passed. The [cross-language test](tests/interop.sh) connected Swift and Java over local pipes through the Go frame validator. Under the Wi-Fi, Bluetooth and mobile settings, it returned files, handed off webpages, replied to and dismissed synthetic alerts, simulated a hotspot request and retrieved a generated photo from a thumbnail. It verified the JPEG bytes. Only the Wi-Fi case accepted a webcam request and acknowledged a decoded frame.
 
 | Area | What the tests exercised |
 | --- | --- |
@@ -66,7 +66,7 @@ The Mac app passed signature verification. macOS registered one **Send to Galaxy
 
 ## Isolated checks
 
-The [setup guide](README.md#rebuild-on-the-original-mac) lists the commands. The interoperability test connected Swift and Java through the production Go frame validator using local pipes. It verified byte-for-byte file returns, webpage offers and acknowledgments both ways and a synthetic notification reply. The three cases used Wi-Fi, Bluetooth and mobile protocol settings. Separate tests covered invalid offsets, interrupted and corrupt transfers, duplicate filenames, temporary storage cleanup, document handling, drag-and-drop, unsafe addresses, expiry, replay, changed conversations, disabled controls and replacement connections. The Go race, module and vet checks passed for both modules.
+The [setup guide](README.md#build-the-older-version) lists the commands. The interoperability test connected Swift and Java through the production Go frame validator using local pipes. It verified byte-for-byte file returns, webpage offers and acknowledgments both ways and a synthetic notification reply. The three cases used Wi-Fi, Bluetooth and mobile protocol settings. Separate tests covered invalid offsets, interrupted and corrupt transfers, duplicate filenames, temporary storage cleanup, document handling, drag-and-drop, unsafe addresses, expiry, replay, changed conversations, disabled controls and replacement connections. The Go race, module and vet checks passed for both modules.
 
 ## Limits
 
@@ -74,7 +74,7 @@ These checks do not establish delivery by a particular messaging app or exercise
 
 # Galaxy Link 1.6 verification
 
-Tested with a Galaxy S25 and an Apple silicon Mac. The commands in the [setup guide](README.md#rebuild-on-the-original-mac) cover the repeatable checks.
+Tested with a Galaxy S25 and an Apple silicon Mac. The commands in the [setup guide](README.md#build-the-older-version) cover the repeatable checks.
 
 ## On the paired devices
 

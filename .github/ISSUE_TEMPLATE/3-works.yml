@@ -1,0 +1,15 @@
+name: It works on my phone
+description: Tell others which phones are fine
+labels: [compatibility]
+body:
+  - type: input
+    id: phone
+    attributes:
+      label: "Phone and Android version"
+      placeholder: "Galaxy A55, Android 16"
+    validations: { required: true }
+  - type: textarea
+    id: notes
+    attributes:
+      label: "What works, and what doesn't?"
+    validations: { required: true }

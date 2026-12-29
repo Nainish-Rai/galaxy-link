@@ -1,0 +1,36 @@
+name: Something doesn't work
+description: A bug, or a phone or Mac that won't connect
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out message text, login codes, phone numbers and other private details. Report security problems [privately](https://github.com/Nainish-Rai/galaxy-link/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: "What happened, and what did you expect?"
+      placeholder: "What you did, step by step"
+    validations: { required: true }
+  - type: input
+    id: phone
+    attributes:
+      label: "Phone and Android version"
+      placeholder: "Galaxy S24, Android 16"
+    validations: { required: true }
+  - type: input
+    id: mac
+    attributes:
+      label: "Mac and macOS version"
+      placeholder: "MacBook Air M2, macOS 15.5"
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: "Galaxy Link version"
+      placeholder: "2.0.0-beta.1"
+    validations: { required: true }
+  - type: dropdown
+    id: route
+    attributes:
+      label: "Connection at the time"
+      options: [Not paired yet, Wi-Fi, Bluetooth, Mobile data, Not connected, Not sure]
