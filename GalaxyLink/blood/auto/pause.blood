@@ -1,0 +1,230 @@
+/// Pausing playback for a call: the timer and menu on the main thread, players on the worker.
+namespace auto
+
+/// A box, so the worker's list can be named by one handle.
+struct HeldList { items: Vec<Held> }
+
+@derive(Copy)
+enum Task { Pause, Resume, Forget, Allow }
+
+/// Work for the serial queue. It owns its references to `players`.
+struct Job { task: Task, check: Check, players: Vec<Player>, held: u64 }
+struct Report { generation: u64, text: str }
+
+/// The current call states. Pass `.None` for a source that cannot tell right now.
+fn do_pause_observe(phone: Option<str>, hands_free: Option<str>) needs { Glue } {
+    ns.pooled() {
+        if !flag(PAUSE_KEY) { return }
+        let now = Desk.uptime()
+        let next = edit(Transition.Nothing) { mut a =>
+            if a.stopped || a.sleeping || a.inactive { return .Nothing }
+            a.phone = phone.clone()
+            a.hands_free = hands_free.clone()
+            a.window.sample(phone, hands_free, now)
+        }
+        match next {
+            .Nothing => {}
+            .Abandon => abandon()
+            .Pause => {
+                let web = flag(WEB_KEY)
+                let players = Desk.players(web)
+                let ids = edit((0u64, 0u64)) { mut a =>
+                    a.generation += 1
+                    a.pause_said = ""
+                    a.next += 1
+                    a.call_tick = a.next
+                    (a.generation, a.next)
+                }
+                ns.main_after(500, ids.1, Os.cb_call_tick())
+                submit(.Pause, Check { why: .Pausing, generation: ids.0, began: now }, move players)
+            }
+            .Resume => {
+                let generation = edit(0u64) { mut a =>
+                    a.call_tick = 0
+                    a.generation
+                }
+                submit(.Resume, Check { why: .Resuming, generation, began: now }, [])
+            }
+        }
+    }
+}
+
+/// Forgets the call without resuming anything.
+fn abandon() needs { Glue } {
+    let generation = edit(0u64) { mut a =>
+        a.call_tick = 0
+        a.generation += 1
+        a.window = CallWindow {}
+        a.generation
+    }
+    submit(.Forget, Check { why: .Pausing, generation, began: 0.0 }, [])
+}
+
+priv fn submit(task: Task, check: Check, move players: Vec<Player>) needs { ns.Rt, Ax } {
+    let to: Option<(ns.Obj, u64)> = read(.None) { a => .Some((a.worker, a.held)) }
+    let .Some(t) = to else { return }
+    Ax.on_queue(t.0, std.hot.box_new_shared<Job>(Job { task, check, players: move players, held: t.1 }), Ax.cb_work())
+}
+
+/// The call timer: samples again, because an ending call needs two quiet seconds.
+@c_fn("gl_auto_call_tick")
+pub fn on_call_tick(token: u64) {
+    provide { Mac, RealDesk } {
+        let last: Option<(Option<str>, Option<str>)> = read(.None) { a =>
+            if a.call_tick == token { .Some((a.phone.clone(), a.hands_free.clone())) } else { .None }
+        }
+        let .Some(l) = last else { return }
+        ns.main_after(500, token, Os.cb_call_tick())
+        do_pause_observe(l.0, l.1)
+    }
+}
+
+/// Answers a worker's `Remote.current` on the main thread.
+@c_fn("gl_auto_current")
+pub fn on_current(question: u64) {
+    provide { Mac, RealDesk } {
+        ns.pooled() {
+            let asked: Option<Check> = std.hot.try_with_box<Question, Option<Check>>(question) { q => .Some(q.check) } ?? Option.None
+            let .Some(c) = asked else { return }
+            let yes = still_valid(c)
+            let _ = std.hot.try_with_box_mut<Question, bool>(question) { mut q =>
+                q.yes = yes
+                yes
+            }
+        }
+    }
+}
+
+fn still_valid(c: Check) -> bool needs { Glue } {
+    let enabled = flag(PAUSE_KEY)
+    let age = Desk.uptime() - c.began
+    read(false) { a =>
+        if a.generation != c.generation { return false }
+        match c.why {
+            .Pausing => a.window.can_pause() && age < 5.0
+            .Resuming => a.window.can_resume(a.phone, a.hands_free) && age < 6.0
+            .Allowing => enabled
+        }
+    }
+}
+
+@c_fn("gl_auto_work")
+pub fn on_work(job: u64) {
+    provide { ns.Rt, Ax } {
+        let .Some(j) = std.hot.try_box_into_inner<Job>(job) else { return }
+        let text = provide { Live(j.check) } { ns.pooled() { work(j) } }
+        if text is .Some(t) {
+            ns.main_async(std.hot.box_new_shared<Report>(Report { generation: j.check.generation, text: t.clone() }), Ax.cb_report())
+        }
+    }
+}
+
+/// Does one job on the worker, answering what the menu should say.
+fn work(j: Job) -> Option<str> needs { ns.Rt, Remote } {
+    match j.task {
+        .Allow => {
+            let allowed: u64 = 0
+            for p in j.players {
+                if !Remote.current() {
+                    let_go(j.players)
+                    return .None
+                }
+                if Remote.permitted(p, true) { allowed += 1 }
+            }
+            let_go(j.players)
+            if j.players.is_empty() { return .None }
+            .Some(if allowed == j.players.len() { "Automation allowed for open players" } else { "Check Privacy & Security → Automation" })
+        }
+        .Forget => {
+            forget(swap_held(j.held, []))
+            .None
+        }
+        .Resume => {
+            let mine = swap_held(j.held, [])
+            resume_all(mine)
+            forget(move mine)
+            .None
+        }
+        .Pause => {
+            forget(swap_held(j.held, []))
+            let (held, denied) = pause_all(j.players)
+            for h in held { let _ = ns.Rt.retain(h.player.app) }
+            let_go(j.players)
+            forget(swap_held(j.held, move held))
+            if denied { .Some("Allow Automation for open players") } else { .None }
+        }
+    }
+}
+
+priv fn swap_held(handle: u64, move next: Vec<Held>) -> Vec<Held> {
+    let .Some(l) = std.hot.try_box_take<HeldList>(handle) else { return [] }
+    let HeldList { items } = move l
+    let _ = std.hot.try_box_put<HeldList>(handle, HeldList { items: move next })
+    items
+}
+
+priv fn forget(move held: Vec<Held>) needs { ns.Rt } { for h in held { ns.Rt.release(h.player.app) } }
+
+@c_fn("gl_auto_report")
+pub fn on_report(report: u64) {
+    provide { Mac, RealDesk } {
+        let .Some(r) = std.hot.try_box_into_inner<Report>(report) else { return }
+        let mine = edit(false) { mut a =>
+            if a.generation != r.generation { return false }
+            a.pause_said = r.text.clone()
+            true
+        }
+        if mine { Os.app_changed() }
+    }
+}
+
+priv fn toggle_pause() needs { Glue } {
+    if flag(PAUSE_KEY) {
+        abandon()
+        set_flag(PAUSE_KEY, false)
+    } else {
+        set_flag(PAUSE_KEY, true)
+        authorize()
+    }
+    Os.app_changed()
+}
+
+priv fn toggle_web() needs { Glue } {
+    abandon()
+    let on = !flag(WEB_KEY)
+    set_flag(WEB_KEY, on)
+    if on { authorize() }
+    Os.app_changed()
+}
+
+/// Asks for Automation permission, for players that are already open.
+priv fn authorize() needs { Glue } {
+    let players = Desk.players(flag(WEB_KEY))
+    let none = players.is_empty()
+    let generation = edit(0u64) { mut a =>
+        a.pause_said = if none { "Open a supported player to allow access" } else { "Checking Automation permissions…" }
+        a.generation
+    }
+    Os.app_changed()
+    submit(.Allow, Check { why: .Allowing, generation, began: 0.0 }, move players)
+}
+
+fn do_pause_rows() -> Vec<state.Row> needs { Glue } {
+    ns.pooled() {
+        let on = flag(PAUSE_KEY)
+        let web = flag(WEB_KEY)
+        let said = read("") { a => a.pause_said.clone() }
+        [pause_menu(on, web, said)]
+    }
+}
+
+fn pause_menu(on: bool, web: bool, said: str) -> state.Row {
+    let rows: Vec<state.Row> = [
+        state.Row { title: "Pause During Incoming Calls", subtitle: "Music, TV and Spotify", action: PAUSE_TOGGLE, enabled: true, checked: on },
+    ]
+    if on {
+        rows.push(state.Row { title: "Include Browser Media", subtitle: "Active tabs with JavaScript automation permission", action: PAUSE_WEB, enabled: true, checked: web })
+        rows.push(state.Row { title: "Allow Open Players…", subtitle: said.clone(), action: PAUSE_ALLOW, enabled: true })
+    }
+    state.Row { title: "Automatic Audio Pause", subtitle: if on { "On" } else { "Off" }, enabled: true, kind: .Submenu, children: move rows }
+}

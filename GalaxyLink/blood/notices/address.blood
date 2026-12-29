@@ -1,0 +1,117 @@
+/// The web address the person reviews is the one sent or opened, so its authority has to mean the
+/// same thing to Foundation, Android and browsers.
+namespace notices
+
+@derive(Eq, Show)
+struct Address { url: str, origin: str }
+
+priv fn alnum(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// Characters RFC 3986 allows in a path. Queries and fragments also take `?`.
+priv fn plain(b: u8, in_path: bool) -> bool {
+    if alnum(b) || b == '%' || b == '/' { return true }
+    if b == '?' { return !in_path }
+    b == '-' || b == '.' || b == '_' || b == '~' || b == '!' || b == '$' || b == '&' || b == '\'' || b == '(' ||
+        b == ')' || b == '*' || b == '+' || b == ',' || b == ';' || b == '=' || b == ':' || b == '@'
+}
+
+/// Percent encodes what a URL cannot hold, as `NSURL` does. `%` escapes were checked before.
+priv fn encode_rest(rest: str) -> str {
+    let hex = b"0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(rest.len() + 16)
+    let path = true
+    let fragment = false
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '#' && !fragment {
+            fragment = true
+            path = false
+            out.push_byte(b)
+            continue
+        }
+        if b == '?' && path {
+            path = false
+            out.push_byte(b)
+            continue
+        }
+        if plain(b, path) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex[(b >> 4).to_u64()])
+            out.push_byte(hex[(b & 15).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Valid `%` escapes only, and none that decode to NUL, tab or a line break.
+priv fn escapes_ok(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) != '%' { continue }
+        if i + 2 >= s.len() { return false }
+        let .Some(high) = std.enc.hex_nibble(s.byte(i + 1)) else { return false }
+        let .Some(low) = std.enc.hex_nibble(s.byte(i + 2)) else { return false }
+        let v = high * 16 + low
+        if v == 0 || v == 9 || v == 10 || v == 13 { return false }
+    }
+    true
+}
+
+priv fn small_number(s: str, most: u64) -> Option<u64> {
+    if s.is_empty() || s.len() > 20 { return .None }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
+    let v = std.num.parse_u64(s) ?? std.u64.MAX
+    if v > most { .None } else { .Some(v) }
+}
+
+/// DNS labels, or a strict four-part IPv4 address when the last label starts with a digit.
+priv fn host_ok(host: str) -> bool {
+    let name: str = if host.ends_with(".") { host[0..host.len() - 1].clone() } else { host.clone() }
+    let labels = name.split(".")
+    for l in labels {
+        if l.is_empty() || l.len() > 63 || l.starts_with("-") || l.ends_with("-") { return false }
+        for i in 0..l.len() { if !alnum(l.byte(i)) && l.byte(i) != '-' { return false } }
+    }
+    let last = labels[labels.len() - 1].byte(0)
+    if labels.len() > 1 && last >= '0' && last <= '9' {
+        if labels.len() != 4 { return false }
+        for l in labels { if small_number(l, 255) is .None { return false } }
+    }
+    true
+}
+
+priv fn authority_ok(a: str) -> bool {
+    if a.is_empty() { return false }
+    for i in 0..a.len() { if a.byte(i) >= 128 || a.byte(i) == '%' || a.byte(i) == '@' { return false } }
+    let split = if a.starts_with("[") {
+        let end = a.find("]") ?? 0
+        if end == 0 { return false }
+        match (try { std.sys.IpAddr.parse(a[1..end])? } catch { std.Malformed { .. } => return false }) { .V6(_) => {}, .V4(_) => return false }
+        end + 1
+    } else {
+        let end = a.find(":") ?? a.len()
+        if !host_ok(a[0..end]) { return false }
+        end
+    }
+    if split == a.len() { return true }
+    a.byte(split) == ':' && (small_number(a[split + 1..a.len()], 65_535) ?? 0) > 0
+}
+
+/// `.None` unless `raw` is an unambiguous HTTP or HTTPS address without credentials.
+fn Address.parse(raw: str) -> Option<Address> {
+    if raw.len() > MAX_URL || !wire.valid_url(raw) || !escapes_ok(raw) { return .None }
+    let at = raw.find("://") ?? 0
+    let scheme = raw[0..at].lower()
+    if scheme != "http" && scheme != "https" { return .None }
+    let start = at + 3
+    let end = start
+    while end < raw.len() && raw.byte(end) != '/' && raw.byte(end) != '?' && raw.byte(end) != '#' { end += 1 }
+    let authority: view str = raw[start..end]
+    if !authority_ok(authority) { return .None }
+    let origin = "$scheme://$authority"
+    let url = "$origin${encode_rest(raw[end..raw.len()])}"
+    if url.len() > MAX_URL { return .None }
+    .Some(Address { url, origin })
+}
+priv const MAX_URL: u64 = 4096

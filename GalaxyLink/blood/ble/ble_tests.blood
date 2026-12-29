@@ -1,0 +1,284 @@
+/// Drives the real delegate methods and real loopback sockets with one Objective-C object standing
+/// in for the peripheral manager, the central and every ATT request. No CoreBluetooth manager is
+/// ever created, so there is no permission prompt and nothing is advertised.
+namespace ble
+
+priv const CELL_FAKE: u32 = 14
+priv const PHONE: str = "0F0E0D0C-0B0A-4908-8706-050403020100"
+
+priv struct Fake {
+    power: i64 = 5
+    value: Vec<u8> = []
+    rx: ns.Obj
+    /// Notifications the transmit queue still accepts.
+    room: u64 = 1_000_000
+    limit: u64 = 100
+    subscribed: bool = true
+    log: Vec<str> = []
+    notified: Vec<u8> = []
+}
+
+@c_fn("gl_ble_test_int")
+pub fn fake_int(this: ns.Obj, cmd: ns.Sel) -> i64 { provide { ns.Rt } { fake() { mut f => f.power } } }
+@c_fn("gl_ble_test_limit")
+pub fn fake_limit(this: ns.Obj, cmd: ns.Sel) -> i64 { provide { ns.Rt } { fake() { mut f => f.limit.to_i64() } } }
+@c_fn("gl_ble_test_zero")
+pub fn fake_zero(this: ns.Obj, cmd: ns.Sel) -> i64 { 0 }
+@c_fn("gl_ble_test_self")
+pub fn fake_self(this: ns.Obj, cmd: ns.Sel) -> ns.Obj { this }
+@c_fn("gl_ble_test_rx")
+pub fn fake_rx(this: ns.Obj, cmd: ns.Sel) -> ns.Obj { provide { ns.Rt } { fake() { mut f => f.rx } } }
+@c_fn("gl_ble_test_value")
+pub fn fake_value(this: ns.Obj, cmd: ns.Sel) -> ns.Obj {
+    provide { ns.Rt } {
+        let v: Vec<u8> = fake() { mut f => f.value.clone() }
+        ns.data(v)
+    }
+}
+@c_fn("gl_ble_test_id")
+pub fn fake_id(this: ns.Obj, cmd: ns.Sel) -> ns.Obj {
+    provide { ns.Rt, T } { T.uuid(ns.Rt.alloc(T.uuid_cls()), ns.text(PHONE)) }
+}
+@c_fn("gl_ble_test_centrals")
+pub fn fake_centrals(this: ns.Obj, cmd: ns.Sel) -> ns.Obj {
+    provide { ns.Rt, Cb } {
+        if (fake() { mut f => f.subscribed }) { Cb.array(Cb.array_cls(), [this]) } else { Cb.array(Cb.array_cls(), []) }
+    }
+}
+@c_fn("gl_ble_test_respond")
+pub fn fake_respond(this: ns.Obj, cmd: ns.Sel, r: ns.Obj, code: i64) {
+    provide { ns.Rt } { fake() { mut f => f.log.push("respond $code") } }
+}
+@c_fn("gl_ble_test_update")
+pub fn fake_update(this: ns.Obj, cmd: ns.Sel, v: ns.Obj, c: ns.Obj, to: ns.Obj) -> bool {
+    provide { ns.Rt, Cb } {
+        let bytes = bytes_of(v, 1000)
+        assert_one(Cb.count(to))
+        fake() { mut f =>
+            if f.room == 0 { return false }
+            f.room -= 1
+            f.log.push("notify ${bytes.len()}")
+            f.notified.append_copy(bytes)
+            true
+        }
+    }
+}
+@c_fn("gl_ble_test_nothing")
+pub fn fake_nothing(this: ns.Obj, cmd: ns.Sel) {}
+@c_fn("gl_ble_test_nothing1")
+pub fn fake_nothing1(this: ns.Obj, cmd: ns.Sel, a: Option<ns.Obj>) {}
+
+priv fn assert_one(n: u64) requires n == 1 {}
+
+@export("gl_app_ble")
+pub fn hook(state: [u8]) {
+    provide { ns.Rt } {
+        let text = try { std.text.from_utf8_slice(state)? } catch { std.Malformed { .. } => "bad text" }
+        fake() { mut f => f.log.push("state $text") }
+    }
+}
+
+priv fn fake<R: ?Discard>(f: |mut Fake| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.with_box_mut<Fake, R>(ns.Rt.cell_get(CELL_FAKE), f)
+}
+
+priv extern service T {
+    @objc_class("NSUUID") fn uuid_cls() -> ns.Cls
+    @objc("initWithUUIDString:") fn uuid(o: ns.Obj, s: ns.Obj) -> ns.Obj
+    @objc("retainCount") fn count(o: ns.Obj) -> u64
+    @objc("peripheralManagerDidUpdateState:") fn power_changed(d: ns.Obj, m: ns.Obj)
+    @objc("peripheralManagerIsReadyToUpdateSubscribers:") fn can_notify(d: ns.Obj, m: ns.Obj)
+    @objc("peripheralManagerDidStartAdvertising:error:") fn advertising(d: ns.Obj, m: ns.Obj, e: Option<ns.Obj>)
+    @objc("peripheralManager:didAddService:error:") fn added(d: ns.Obj, m: ns.Obj, s: ns.Obj, e: Option<ns.Obj>)
+    @objc("peripheralManager:central:didSubscribeToCharacteristic:") fn subscribed(d: ns.Obj, m: ns.Obj, c: ns.Obj, t: ns.Obj)
+    @objc("peripheralManager:central:didUnsubscribeFromCharacteristic:") fn unsubscribed(d: ns.Obj, m: ns.Obj, c: ns.Obj, t: ns.Obj)
+    @objc("peripheralManager:didReceiveReadRequest:") fn read(d: ns.Obj, m: ns.Obj, r: ns.Obj)
+    @objc("peripheralManager:didReceiveWriteRequests:") fn writes(d: ns.Obj, m: ns.Obj, r: ns.Obj)
+    fn on_main() -> i32 = "pthread_main_np"
+    fn loop_for(mode: ns.Obj, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
+    fn add_int(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> i64>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_obj(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_respond(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, i64) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_update(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> bool>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_none(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_none1(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_ble_test_int") fn f_int() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> i64>
+    @c_symbol("gl_ble_test_limit") fn f_limit() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> i64>
+    @c_symbol("gl_ble_test_zero") fn f_zero() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> i64>
+    @c_symbol("gl_ble_test_self") fn f_self() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>
+    @c_symbol("gl_ble_test_rx") fn f_rx() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>
+    @c_symbol("gl_ble_test_value") fn f_value() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>
+    @c_symbol("gl_ble_test_id") fn f_id() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>
+    @c_symbol("gl_ble_test_centrals") fn f_centrals() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Obj>
+    @c_symbol("gl_ble_test_respond") fn f_respond() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, i64) -> ()>
+    @c_symbol("gl_ble_test_update") fn f_update() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, ns.Obj, ns.Obj) -> bool>
+    @c_symbol("gl_ble_test_nothing") fn f_none() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ()>
+    @c_symbol("gl_ble_test_nothing1") fn f_none1() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+}
+
+priv fn stand_in() -> Option<ns.Obj> needs { ns.Rt, T } {
+    let .Some(c) = ns.begin("GLBleStandIn") else { return .None }
+    let ok = T.add_int(c, ns.sel("state"), T.f_int(), c"q@:")
+        && T.add_int(c, ns.sel("maximumUpdateValueLength"), T.f_limit(), c"Q@:")
+        && T.add_int(c, ns.sel("offset"), T.f_zero(), c"Q@:")
+        && T.add_obj(c, ns.sel("central"), T.f_self(), c"@@:")
+        && T.add_obj(c, ns.sel("characteristic"), T.f_rx(), c"@@:")
+        && T.add_obj(c, ns.sel("value"), T.f_value(), c"@@:")
+        && T.add_obj(c, ns.sel("identifier"), T.f_id(), c"@@:")
+        && T.add_obj(c, ns.sel("subscribedCentrals"), T.f_centrals(), c"@@:")
+        && T.add_respond(c, ns.sel("respondToRequest:withResult:"), T.f_respond(), c"v@:@q")
+        && T.add_update(c, ns.sel("updateValue:forCharacteristic:onSubscribedCentrals:"), T.f_update(), c"B@:@@@")
+        && T.add_none(c, ns.sel("stopAdvertising"), T.f_none(), c"v@:")
+        && T.add_none(c, ns.sel("removeAllServices"), T.f_none(), c"v@:")
+        && T.add_none1(c, ns.sel("addService:"), T.f_none1(), c"v@:@")
+        && T.add_none1(c, ns.sel("startAdvertising:"), T.f_none1(), c"v@:@")
+        && T.add_none1(c, ns.sel("setDelegate:"), T.f_none1(), c"v@:@")
+    if ok { .Some(ns.finish(c)) } else { .None }
+}
+
+/// The last log line, or empty.
+priv fn last() -> str needs { ns.Rt } { fake() { mut f => if f.log.is_empty() { "" } else { f.log[f.log.len() - 1].clone() } } }
+
+/// Runs the main loop for about 10 ms.
+priv fn spin() needs { ns.Rt, T } { let _ = ns.pooled() { T.loop_for(ns.text("kCFRunLoopDefaultMode"), 0.01, false) } }
+
+priv fn notified() -> u64 needs { ns.Rt } { fake() { mut f => f.notified.len() } }
+/// Open sockets plus unanswered tickets.
+priv fn held() -> u64 needs { ns.Rt } { glue() { mut g => g.conns.len() + g.tickets.len() } ?? 99 }
+
+/// Runs the main loop until the log ends with `want`, for at most about four seconds.
+priv fn until(want: str) -> bool needs { ns.Rt, T } {
+    for _ in 0..400u64 {
+        if last() == want { return true }
+        spin()
+    }
+    false
+}
+
+/// The registered delegate object.
+priv fn bridge(other: ns.Obj) -> ns.Obj needs { ns.Rt } { glue() { mut g => g.delegate } ?? other }
+
+/// Delivers one write transaction of `requests` equal requests through the delegate method.
+priv fn deliver(who: ns.Obj, data: Vec<u8>, requests: u64) needs { ns.Rt, Cb, T } {
+    fake() { mut f => f.value = data.slice(0, data.len()) }
+    ns.pooled() {
+        let list: Vec<ns.Obj> = Vec.filled<ns.Obj>(requests, who)
+        T.writes(bridge(who), who, Cb.array(Cb.array_cls(), list))
+    }
+}
+
+test "delegate methods bridge a central to a real loopback socket" {
+    provide { ns.Rt, Cb, Nw, Hook, T, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.Net.Live } {
+        assert T.on_main() != 0
+        let rx = Cb.char_init(ns.Rt.alloc(Cb.char_cls()), cbuuid(RX), PROPERTY_WRITE, .None, PERMIT_WRITE)
+        let .Some(who) = stand_in() else { assert false; return }
+        ns.Rt.cell_set(CELL_FAKE, std.hot.box_new<Fake>(Fake { rx }))
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let owned = T.count(who)
+
+        start_with(.Some(who), std.sys.Net.local_port(listener)?)
+        let d = bridge(who)
+        T.power_changed(d, who)
+        // A real service object answers `named`, so check the UUID guard with one.
+        let service = Cb.service_init(ns.Rt.alloc(Cb.service_cls()), cbuuid(SERVICE), true)
+        let other = Cb.service_init(ns.Rt.alloc(Cb.service_cls()), cbuuid(RX), true)
+        T.added(d, who, other, .Some(who))
+        assert last() == ""
+        T.added(d, who, service, .None)
+        T.advertising(d, who, .None)
+        assert last() == "state Bluetooth ready"
+        assert ns.str_of(Cb.global(GLOBAL_UUIDS_KEY)) == "kCBAdvDataServiceUUIDs"
+
+        // A real main-queue timer reaches the machine. Same retry serial, without the five seconds.
+        T.advertising(d, who, .Some(who))
+        assert last() == "state Retrying Bluetooth"
+        let retry = glue() { mut g => g.radio.retry } ?? 0
+        assert retry != 0
+        run(.After { timer: retry, ms: 5 })
+        for _ in 0..50u64 { spin() }
+        assert (glue() { mut g => g.radio.retry } ?? 1) == 0
+        let tx = glue() { mut g => g.tx } ?? .None
+        let .Some(tx) = tx else { assert false; return }
+        assert named(tx, TX)
+        T.subscribed(d, who, who, tx)
+
+        // Not subscribed: refused before any socket opens. The real characteristic has no centrals.
+        deliver(who, [1, 2, 3], 1)
+        assert last() == "respond 3"
+        // From here the stand-in plays the characteristic whose centrals are listed.
+        let _ = glue() { mut g => g.tx = .Some(ns.Rt.retain(who)) }
+        ns.Rt.release(tx)
+
+        // Oversized values and oversized transactions.
+        deliver(who, Vec.filled<u8>(513, 1), 1)
+        assert last() == "respond 13"
+        deliver(who, Vec.filled<u8>(512, 1), 9)
+        assert last() == "respond 13"
+        assert held() == 0
+
+        // A write opens the socket. Its response arrives only once the socket took the bytes.
+        fake() { mut f => f.log.clear() }
+        let hello = fill(500, 5)
+        deliver(who, hello, 2)
+        assert last() == ""
+        deliver(who, hello, 1)
+        assert last() == "respond 17"
+        assert until("respond 0")
+        let peer = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        let got = std.bytes.Bytes.new()
+        while got.len() < 1000 { if std.sys.Net.recv(peer, mut got)? == 0 { break } }
+        assert got.len() == 1000
+        assert got.view_of()[0..500] == hello.view_of() && got.view_of()[500..1000] == hello.view_of()
+
+        // 20 KB back, in several reads, chunked to the central's limit, with a full queue midway.
+        fake() { mut f => f.room = 7 }
+        let reply = fill(20_000, 77)
+        std.sys.Net.send(peer, reply)?
+        for _ in 0..30u64 { spin() }
+        assert notified() == 700
+        fake() { mut f => f.room = 1_000_000 }
+        T.can_notify(d, who)
+        for _ in 0..400u64 {
+            if notified() == 20_000 { break }
+            spin()
+        }
+        assert (fake() { mut f => f.notified == reply })
+        T.read(d, who, who)
+        assert last() == "respond 2"
+
+        // Closing the transport's end drops the peer. The central must subscribe again.
+        std.sys.Net.shutdown_write(peer)?
+        for _ in 0..400u64 {
+            if held() == 0 { break }
+            spin()
+        }
+        deliver(who, [1], 1)
+        assert last() == "respond 3"
+
+        // Nothing listens on this port: the pending request is answered with an error.
+        let spare = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let closed = std.sys.Net.local_port(spare) ?? 1
+        std.sys.Net.close(move spare)?
+        let _ = glue() { mut g => g.port = closed }
+        post(.Subscribed { central: PHONE })
+        deliver(who, [1], 1)
+        assert until("respond 14")
+
+        // Power loss with a request in flight, then stop. Every retain is balanced.
+        post(.Subscribed { central: PHONE })
+        deliver(who, [1], 1)
+        fake() { mut f => f.power = 4 }
+        T.power_changed(d, who)
+        assert last() == "state Bluetooth is off"
+        post(.Stop)
+        assert last() == "state Bluetooth stopped"
+        for _ in 0..20u64 { spin() }
+        assert held() == 0
+        assert T.count(who) == owned
+        // Callbacks from a dropped manager are ignored.
+        T.power_changed(d, who)
+        assert last() == "state Bluetooth stopped"
+    }
+}

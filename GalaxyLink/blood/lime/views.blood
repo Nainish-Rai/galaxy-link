@@ -1,0 +1,233 @@
+/// `LimeSurface`, a filled rounded rectangle, and `LimeButton`, a borderless push button that draws
+/// itself in every style and state.
+namespace lime
+
+priv const SURFACE: str = "GLLimeSurface"
+priv const BUTTON: str = "GLLimeButton"
+
+@repr(C) priv struct Word { v: u64 }
+
+/// One machine word kept in an instance variable added by `add_word`.
+pub fn word(o: ns.Obj, name: std.ffi.CStr) -> u64 needs { Kit } {
+    let w = Word { v: 0 }
+    let _ = Kit.ivar_get(o, name, mut w)
+    w.v
+}
+pub fn set_word(o: ns.Obj, name: std.ffi.CStr, v: u64) needs { Kit } { let _ = Kit.ivar_set(o, name, v) }
+pub fn add_word(c: ns.Cls, name: std.ffi.CStr) needs { Kit } { let _ = Kit.add_ivar(c, name, 8, 3, c"Q") }
+
+/// Starts a subclass of `LimeSurface` or `LimeButton`. Add methods, then `ns.register` it.
+pub fn surface_sub(name: str) -> Option<ns.Cls> needs { Ui } {
+    let _ = cell()
+    ns.begin_sub(SURFACE, name)
+}
+pub fn button_sub(name: str) -> Option<ns.Cls> needs { Ui } {
+    let _ = cell()
+    ns.begin_sub(BUTTON, name)
+}
+
+/// The classes behind the two controls, for `@objc_super` calls from a subclass.
+pub fn button_class() -> Option<ns.Cls> needs { Ui } {
+    let _ = cell()
+    ns.class_named(BUTTON)
+}
+
+pub fn surface(fill: Role, radius: f64) -> ns.Obj needs { Ui } {
+    let _ = cell()
+    let .Some(c) = ns.class_named(SURFACE) else { return Kit.init_frame(ns.Rt.alloc(Kit.view_cls()), ZERO) }
+    surface_of(c, fill, radius)
+}
+
+/// A surface of a class made with `surface_sub`.
+pub fn surface_of(c: ns.Cls, fill: Role, radius: f64) -> ns.Obj needs { Ui } {
+    let v = ns.Rt.autorelease(Kit.init_frame(ns.Rt.alloc(c), ZERO))
+    set_word(v, c"_fill", index(fill))
+    set_word(v, c"_radius", radius.to_bits())
+    v
+}
+
+pub fn set_fill(surface: ns.Obj, fill: Role) needs { Ui } {
+    if word(surface, c"_fill") == index(fill) { return }
+    set_word(surface, c"_fill", index(fill))
+    Kit.redraw(surface, true)
+}
+
+/// `action` goes to `target` with the button as its argument.
+pub fn button(title: str, style: Style, target: Option<ns.Obj>, action: Option<ns.Sel>) -> ns.Obj needs { Ui } {
+    let _ = cell()
+    let c = ns.class_named(BUTTON) ?? Kit.button_cls()
+    button_of(c, title, style, target, action)
+}
+
+/// A button of a class made with `button_sub`.
+pub fn button_of(c: ns.Cls, title: str, style: Style, target: Option<ns.Obj>, action: Option<ns.Sel>) -> ns.Obj needs { Ui } {
+    let b = ns.Rt.autorelease(Kit.init_frame(ns.Rt.alloc(c), ZERO))
+    set_word(b, c"_style", style_code(style))
+    Kit.set_title(b, ns.text(title))
+    Kit.set_target(b, target)
+    Kit.set_action(b, action)
+    Kit.set_font(b, font(14.0, .Medium))
+    Kit.set_bordered(b, false)
+    Kit.button_type(b, MOMENTARY_CHANGE)
+    Kit.focus_ring(b, FOCUS_NONE)
+    b
+}
+
+pub fn set_style(button: ns.Obj, style: Style) needs { Ui } {
+    if word(button, c"_style") == style_code(style) { return }
+    set_word(button, c"_style", style_code(style))
+    Kit.redraw(button, true)
+}
+
+/// Whether the pointer is over a Lime button.
+pub fn hovered(button: ns.Obj) -> bool needs { Kit } { word(button, c"_hover") != 0 }
+
+/// Whether keyboard focus is on `view` in the key window, so it should draw a focus ring.
+pub fn focused(view: ns.Obj) -> bool needs { Kit } {
+    let .Some(w) = Kit.window(view) else { return false }
+    Kit.is_key(w) && Kit.first_responder(w) == .Some(view)
+}
+
+/// A rounded rectangle path.
+pub fn rounded(move r: ns.Rect, radius: f64) -> ns.Obj needs { Kit } { Kit.rounded(Kit.path_cls(), move r, radius, radius) }
+
+priv const ZERO: ns.Rect = ns.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+priv const MOMENTARY_CHANGE: u64 = 5
+priv const FOCUS_NONE: u64 = 1
+/// In the visible rectangle, entry and exit, in any window or application.
+priv const TRACKING: u64 = 0x200 | 0x01 | 0x80
+priv const SOURCE_OVER: u64 = 2
+priv const SOURCE_IN: u64 = 3
+
+priv fn style_code(s: Style) -> u64 { match s { .Primary => 0, .Secondary => 1, .Ghost => 2, .Ink => 3 } }
+
+priv fn pick(pressed: bool, hover: bool, down: Role, over: Role, rest: Role) -> Role {
+    if pressed { down } else if hover { over } else { rest }
+}
+
+/// Background and text for a button.
+fn look(style: u64, enabled: bool, pressed: bool, hover: bool) -> (Role, Role) {
+    let normal: (Role, Role) = match style {
+        0 => (pick(pressed, hover, .AccentActive, .AccentHover, .Accent), ON_ACCENT)
+        3 => (pick(pressed, hover, .Fg3, .Fg2, INK), .Page)
+        _ => (pick(pressed, hover, .Surface3, .Surface2, if style == 2 { .Clear } else { .Surface }), .Fg)
+    }
+    if enabled { normal } else { (if style == 2 { .Clear } else { .Surface2 }, .Disabled) }
+}
+
+priv fn define_views() needs { ns.Rt, Kit } {
+    if ns.begin_sub("NSView", SURFACE) is .Some(c) {
+        add_word(c, c"_fill")
+        add_word(c, c"_radius")
+        let _ = Kit.add_draw(c, ns.sel("drawRect:"), Kit.cb_surface(), DRAW)
+        let _ = Kit.add_plain(c, ns.sel("viewDidChangeEffectiveAppearance"), Kit.cb_surface_appearance(), c"v@:")
+        ns.register(c)
+    }
+    if ns.begin_sub("NSButton", BUTTON) is .Some(c) {
+        add_word(c, c"_style")
+        add_word(c, c"_hover")
+        add_word(c, c"_area")
+        let _ = Kit.add_draw(c, ns.sel("drawRect:"), Kit.cb_button(), DRAW)
+        let _ = Kit.add_plain(c, ns.sel("viewDidChangeEffectiveAppearance"), Kit.cb_button_appearance(), c"v@:")
+        let _ = Kit.add_plain(c, ns.sel("updateTrackingAreas"), Kit.cb_tracking(), c"v@:")
+        let _ = Kit.add_event(c, ns.sel("mouseEntered:"), Kit.cb_entered(), c"v@:@")
+        let _ = Kit.add_event(c, ns.sel("mouseExited:"), Kit.cb_exited(), c"v@:@")
+        let _ = Kit.add_size(c, ns.sel("intrinsicContentSize"), Kit.cb_size(), c"{CGSize=dd}@:")
+        ns.register(c)
+    }
+}
+pub const DRAW: std.ffi.CStr = c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
+
+@c_fn("gl_lime_surface")
+pub fn draw_surface(this: ns.Obj, cmd: ns.Sel, move dirty: ns.Rect) {
+    provide { Ui } {
+        ns.pooled() {
+            Kit.set_fill_color(color(BY_INDEX[word(this, c"_fill") % ROLES]))
+            Kit.fill(rounded(Kit.bounds(this), std.f64.from_bits(word(this, c"_radius"))))
+        }
+    }
+}
+
+priv fn appearance_changed(this: ns.Obj, name: str) needs { ns.Rt, Kit } {
+    if ns.class_named(name) is .Some(c) { Kit.super_appearance(this, c) }
+    Kit.redraw(this, true)
+}
+@c_fn("gl_lime_surface_appearance")
+pub fn surface_appearance(this: ns.Obj, cmd: ns.Sel) { provide { ns.Rt, Kit } { appearance_changed(this, SURFACE) } }
+@c_fn("gl_lime_button_appearance")
+pub fn button_appearance(this: ns.Obj, cmd: ns.Sel) { provide { ns.Rt, Kit } { appearance_changed(this, BUTTON) } }
+
+@c_fn("gl_lime_tracking")
+pub fn update_tracking(this: ns.Obj, cmd: ns.Sel) {
+    provide { ns.Rt, Kit } {
+        if ns.class_named(BUTTON) is .Some(c) { Kit.super_tracking(this, c) }
+        if Kit.object_in(this, c"_area") is .Some(old) { Kit.remove_area(this, old) }
+        let area = ns.Rt.autorelease(Kit.init_area(ns.Rt.alloc(Kit.area_cls()), ZERO, TRACKING, this, .None))
+        Kit.add_area(this, area)
+        Kit.keep_object(this, c"_area", area)
+    }
+}
+
+/// What entering and leaving do, for a subclass that handles either itself.
+pub fn hover(this: ns.Obj, on: bool) needs { Kit } {
+    set_word(this, c"_hover", if on { 1 } else { 0 })
+    Kit.redraw(this, true)
+}
+@c_fn("gl_lime_entered")
+pub fn mouse_entered(this: ns.Obj, cmd: ns.Sel, event: ns.Obj) { provide { Kit } { hover(this, true) } }
+@c_fn("gl_lime_exited")
+pub fn mouse_exited(this: ns.Obj, cmd: ns.Sel, event: ns.Obj) { provide { Kit } { hover(this, false) } }
+
+@c_fn("gl_lime_size")
+pub fn button_size(this: ns.Obj, cmd: ns.Sel) -> ns.Size {
+    provide { Ui } {
+        ns.pooled() {
+            let attrs = Kit.dict_one(Kit.dict_cls(), Kit.font_of(this) ?? font(14.0, .Regular), ns.text("NSFont"))
+            ns.Size { w: Kit.text_size(Kit.title(this), attrs).w.ceil() + 32.0, h: 40.0 }
+        }
+    }
+}
+
+@c_fn("gl_lime_button")
+pub fn draw_button(this: ns.Obj, cmd: ns.Sel, move dirty: ns.Rect) { provide { Ui } { ns.pooled() { paint_button(this) } } }
+
+priv fn paint_button(this: ns.Obj) needs { Ui } {
+    let b = Kit.bounds(this)
+    let paint = look(word(this, c"_style"), Kit.enabled(this), Kit.highlighted(this), hovered(this))
+    let radius = b.h / 2.0
+    Kit.set_fill_color(color(paint.0))
+    Kit.fill(rounded(b, radius))
+    if focused(this) {
+        Kit.set_stroke_color(color(ACCENT_LINE))
+        let ring = rounded(b.inset(1.0, 1.0), radius)
+        Kit.line_width(ring, 2.0)
+        Kit.stroke(ring)
+    }
+    let ink = color(paint.1)
+    let attrs = dict_pair(Kit.font_of(this) ?? font(14.0, .Regular), ns.text("NSFont"), ink, ns.text("NSColor"))
+    let title = Kit.title(this)
+    let size = Kit.text_size(title, attrs)
+    let picture = Kit.image_of(this)
+    let extra = if picture is .None { 0.0 } else if Kit.length(title) == 0 { 16.0 } else { 24.0 }
+    let x = (b.w - size.w - extra) / 2.0
+    if picture is .Some(p) { paint_icon(p, x, b.h, ink) }
+    Kit.draw_text(title, ns.Point { x: x + extra, y: (b.h - size.h) / 2.0 }, attrs)
+}
+
+/// The image fitted into 16 points and tinted.
+priv fn paint_icon(image: ns.Obj, x: f64, height: f64, ink: ns.Obj) needs { ns.Rt, Kit } {
+    let icon = ns.Rt.autorelease(Kit.copy(image))
+    Kit.set_template(icon, false)
+    let s = Kit.image_size(icon)
+    let aspect = s.w / std.num.max(1.0, s.h)
+    let w = 16.0 * std.num.min(1.0, aspect)
+    let h = 16.0 / std.num.max(1.0, aspect)
+    let r = ns.rect(x + (16.0 - w) / 2.0, (height - h) / 2.0, w, h)
+    let .Some(now) = Kit.context(Kit.context_cls()) else { return }
+    let cg = Kit.cg(now)
+    Kit.begin_layer(cg, .None)
+    Kit.draw_image(icon, r, ZERO, SOURCE_OVER, 1.0, true, .None)
+    Kit.set_fill_color(ink)
+    Kit.fill_using(r, SOURCE_IN)
+    Kit.end_layer(cg)
+}

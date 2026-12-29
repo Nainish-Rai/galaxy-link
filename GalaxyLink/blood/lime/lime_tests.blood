@@ -1,0 +1,105 @@
+namespace lime
+
+extern service Look {
+    @objc_class("NSApplication") fn app_cls() -> ns.Cls
+    @objc("sharedApplication") fn shared(c: ns.Cls) -> ns.Obj
+    @objc_class("NSAppearance") fn appearance_cls() -> ns.Cls
+    @objc("appearanceNamed:") fn appearance(c: ns.Cls, n: ns.Obj) -> Option<ns.Obj>
+    @objc("setAppearance:") fn set_appearance(v: ns.Obj, a: ns.Obj)
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn rep(v: ns.Obj, move r: ns.Rect) -> Option<ns.Obj>
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn paint(v: ns.Obj, move r: ns.Rect, to: ns.Obj)
+    @objc("colorAtX:y:") fn at(r: ns.Obj, x: i64, y: i64) -> Option<ns.Obj>
+    @objc("pixelsWide") fn wide(r: ns.Obj) -> i64
+    @objc_class("NSColorSpace") fn space_cls() -> ns.Cls
+    @objc("sRGBColorSpace") fn srgb(c: ns.Cls) -> ns.Obj
+    @objc("colorUsingColorSpace:") fn convert(c: ns.Obj, s: ns.Obj) -> Option<ns.Obj>
+    @objc("redComponent") fn red(c: ns.Obj) -> f64
+    @objc("blueComponent") fn blue(c: ns.Obj) -> f64
+    @objc("alphaComponent") fn alpha(c: ns.Obj) -> f64
+    @objc("mouseEntered:") fn enter(b: ns.Obj, e: ns.Obj)
+    @objc("mouseExited:") fn leave(b: ns.Obj, e: ns.Obj)
+    @objc("updateTrackingAreas") fn track(b: ns.Obj)
+    @objc("trackingAreas") fn areas(b: ns.Obj) -> ns.Obj
+    @objc("count") fn count(a: ns.Obj) -> u64
+}
+
+/// Red, blue and alpha of the pixel at the middle of `v`'s left part, in one appearance.
+priv fn sample(v: ns.Obj, x: f64, dark: bool) -> (f64, f64, f64) needs { Ui, Look } {
+    let name = if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }
+    if Look.appearance(Look.appearance_cls(), ns.text(name)) is .Some(a) { Look.set_appearance(v, a) }
+    let b = Kit.bounds(v)
+    let .Some(r) = Look.rep(v, b) else { return (-1.0, -1.0, -1.0) }
+    Look.paint(v, b, r)
+    let scale = Look.wide(r).to_f64() / b.w
+    let .Some(raw) = Look.at(r, (x * scale).to_i64(), (b.h / 2.0 * scale).to_i64()) else { return (-1.0, -1.0, -1.0) }
+    let .Some(c) = Look.convert(raw, Look.srgb(Look.space_cls())) else { return (-1.0, -1.0, -1.0) }
+    (Look.red(c), Look.blue(c), Look.alpha(c))
+}
+
+priv fn close_to(a: f64, b: f64) -> bool { (a - b).abs() < 0.02 }
+
+test "a surface follows the appearance it is drawn in" {
+    provide { Ui, Look } {
+        ns.pooled() {
+            let _ = Look.shared(Look.app_cls())
+            let v = surface(.Accent, 4.0)
+            Kit.set_frame(v, ns.rect(0.0, 0.0, 40.0, 20.0))
+            let light = sample(v, 20.0, false)
+            let dark = sample(v, 20.0, true)
+            assert close_to(light.0, 30.0 / 255.0) && close_to(light.1, 244.0 / 255.0)
+            assert close_to(dark.0, 92.0 / 255.0) && close_to(dark.1, 1.0)
+            set_fill(v, .Clear)
+            assert sample(v, 20.0, true).2 == 0.0
+        }
+    }
+}
+
+test "buttons look right in every style and state" {
+    assert look(0, true, false, false) == (Role.Accent, Role.Page)
+    assert look(0, true, false, true) == (Role.AccentHover, Role.Page)
+    assert look(0, true, true, true) == (Role.AccentActive, Role.Page)
+    assert look(1, true, false, false) == (Role.Surface, Role.Fg)
+    assert look(2, true, false, false) == (Role.Clear, Role.Fg)
+    assert look(2, true, false, true) == (Role.Surface2, Role.Fg)
+    assert look(3, true, false, true) == (Role.Fg2, Role.Page)
+    assert look(0, false, false, true) == (Role.Surface2, Role.Disabled)
+    assert look(2, false, true, false) == (Role.Clear, Role.Disabled)
+}
+
+test "a button measures itself, tracks the pointer and keeps one tracking area" {
+    provide { Ui, Look } {
+        ns.pooled() {
+            let _ = Look.shared(Look.app_cls())
+            let b = button("Send files", .Primary, .None, .None)
+            let size = Kit.natural_size(b)
+            assert size.h == 40.0 && size.w > 80.0 && size.w < 130.0
+            Kit.set_frame(b, ns.rect(0.0, 0.0, 120.0, 40.0))
+            assert !hovered(b)
+            Look.enter(b, b)
+            assert hovered(b)
+            assert close_to(sample(b, 8.0, false).0, 0.0)
+            Look.leave(b, b)
+            assert !hovered(b) && close_to(sample(b, 8.0, false).0, 30.0 / 255.0)
+            Look.track(b)
+            let n = Look.count(Look.areas(b))
+            Look.track(b)
+            assert Look.count(Look.areas(b)) == n && n >= 1
+            let other = button("", .Ghost, .None, .None)
+            assert !hovered(other)
+            set_style(other, .Ink)
+            assert word(other, c"_style") == 3 && word(b, c"_style") == 0
+        }
+    }
+}
+
+test "fonts and colors are cached, and a missing symbol is nothing" {
+    provide { Ui } {
+        ns.pooled() {
+            assert font(14.0, .Medium) == font(14.0, .Medium)
+            assert font(14.0, .Medium) != font(14.0, .Semibold)
+            assert color(.Fg2) == color(.Fg2)
+            assert symbol("gearshape", 16.0) is .Some
+            assert symbol("no.such.symbol", 16.0) is .None
+        }
+    }
+}

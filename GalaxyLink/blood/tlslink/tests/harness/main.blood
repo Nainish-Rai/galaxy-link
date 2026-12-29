@@ -1,0 +1,51 @@
+namespace harness
+
+extern service Pipe {
+    fn run() = "gl_harness_run"
+    fn write(b: [u8]) = "gl_harness_write"
+    fn flush() = "gl_harness_flush"
+    fn fail_now() = "gl_harness_fail"
+}
+
+@export("gl_app_link")
+pub fn on_link(kind: u32, line: [u8]) {
+    provide { Pipe } {
+        if kind == 3 { Pipe.fail_now() }
+        Pipe.write(line)
+        if line.len() == 0 || line[line.len() - 1] != '\n' { Pipe.write("\n") }
+        Pipe.flush()
+    }
+}
+
+@c_fn("gl_harness_line")
+pub fn on_line(line: [u8]) {
+    provide { std.sys.Host, ns.Rt, tlslink.Nw, Pipe } {
+        let text = std.text.from_utf8_slice(line) catch { _ => return }
+        let on = text.contains("true")
+        if text.starts_with("{\"kind\":\"wifi\"") { tlslink.enable(.Wifi, on) }
+        else if text.starts_with("{\"kind\":\"mobile\"") { tlslink.enable(.Mobile, on) }
+        else if text.starts_with("restart") {
+            tlslink.stop()
+            if !open() { Pipe.fail_now() }
+        } else { let _ = tlslink.send(line) }
+    }
+}
+
+@c_fn("gl_harness_end")
+pub fn on_end() { provide { ns.Rt, tlslink.Nw } { tlslink.stop() } }
+
+priv fn port(s: str) -> u16 { (std.num.parse_u64(s) catch { _ => 0 }).to_u16() }
+
+priv fn open() -> bool needs { std.sys.Env, std.sys.Fs, ns.Rt, tlslink.Nw } {
+    let a = std.os.args()
+    if a.len() != 4 { return false }
+    tlslink.start(a[0], tlslink.Ports { wifi: port(a[1]), bluetooth: port(a[2]), mobile: port(a[3]) })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ns.Rt, tlslink.Nw, Pipe } {
+        if !open() { return 1 }
+        Pipe.run()
+        0
+    }
+}

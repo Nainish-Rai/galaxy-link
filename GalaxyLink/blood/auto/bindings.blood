@@ -1,0 +1,168 @@
+/// What the glue needs from macOS.
+namespace auto
+
+/// Provide this to call the package.
+pub bundle Mac = { ns.Rt, Ax, Os, lime.Kit, objc.BlockSys, objc.DarwinBlockRuntime }
+
+/// Players and Apple events. Safe off the main thread.
+pub extern service Ax {
+    @objc_class("NSRunningApplication") priv fn app_cls() -> ns.Cls
+    @objc("runningApplicationsWithBundleIdentifier:") priv fn running(c: ns.Cls, id: ns.Obj) -> ns.Obj
+    @objc("isFinishedLaunching") priv fn launched(a: ns.Obj) -> bool
+    @objc("isTerminated") priv fn terminated(a: ns.Obj) -> bool
+    @objc("processIdentifier") priv fn pid(a: ns.Obj) -> i32
+    @objc("count") priv fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(a: ns.Obj, i: u64) -> ns.Obj
+
+    @objc_class("NSAppleEventDescriptor") priv fn ae() -> ns.Cls
+    @objc("recordDescriptor") priv fn record(c: ns.Cls) -> ns.Obj
+    @objc("nullDescriptor") priv fn null(c: ns.Cls) -> ns.Obj
+    @objc("descriptorWithProcessIdentifier:") priv fn of_pid(c: ns.Cls, pid: i32) -> ns.Obj
+    @objc("descriptorWithTypeCode:") priv fn of_type(c: ns.Cls, code: u32) -> ns.Obj
+    @objc("descriptorWithEnumCode:") priv fn of_enum(c: ns.Cls, code: u32) -> ns.Obj
+    @objc("descriptorWithInt32:") priv fn of_int(c: ns.Cls, v: i32) -> ns.Obj
+    @objc("descriptorWithString:") priv fn of_text(c: ns.Cls, s: ns.Obj) -> ns.Obj
+    @objc("setDescriptor:forKeyword:") priv fn put(r: ns.Obj, d: ns.Obj, key: u32)
+    @objc("coerceToDescriptorType:") priv fn coerce(d: ns.Obj, kind: u32) -> Option<ns.Obj>
+    @objc("appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:")
+    priv fn event(c: ns.Cls, suite: u32, id: u32, target: ns.Obj, reply: i16, transaction: i32) -> ns.Obj
+    @objc("setParamDescriptor:forKeyword:") priv fn put_param(e: ns.Obj, d: ns.Obj, key: u32)
+    @objc("paramDescriptorForKeyword:") priv fn param(e: ns.Obj, key: u32) -> Option<ns.Obj>
+    @objc("sendEventWithOptions:timeout:error:")
+    priv fn send(e: ns.Obj, options: u64, timeout: f64, error: Option<ns.Obj>) -> Option<ns.Obj>
+    @objc("int32Value") priv fn int_of(d: ns.Obj) -> i32
+    @objc("enumCodeValue") priv fn enum_of(d: ns.Obj) -> u32
+    @objc("doubleValue") priv fn double_of(d: ns.Obj) -> f64
+    @objc("stringValue") priv fn text_of(d: ns.Obj) -> Option<ns.Obj>
+    @objc("aeDesc") priv fn raw(d: ns.Obj) -> Option<std.ffi.Ptr<AeDesc>>
+    priv fn permission(target: std.ffi.Ptr<AeDesc>, suite: u32, id: u32, ask: bool) -> i32 = "AEDeterminePermissionToAutomateTarget"
+
+    @objc_class("NSProcessInfo") priv fn process_cls() -> ns.Cls
+    @objc("processInfo") priv fn process(c: ns.Cls) -> ns.Obj
+    @objc("systemUptime") priv fn uptime(p: ns.Obj) -> f64
+    @objc("beginActivityWithOptions:reason:") priv fn begin_activity(p: ns.Obj, options: u64, reason: ns.Obj) -> ns.Obj
+    @objc("endActivity:") priv fn end_activity(p: ns.Obj, activity: ns.Obj)
+    @objc_class("NSDate") priv fn date_cls() -> ns.Cls
+    @objc("date") priv fn date(c: ns.Cls) -> ns.Obj
+    @objc("timeIntervalSince1970") priv fn since_1970(d: ns.Obj) -> f64
+    @objc_class("NSUUID") priv fn uuid_cls() -> ns.Cls
+    @objc("UUID") priv fn uuid(c: ns.Cls) -> ns.Obj
+    @objc("UUIDString") priv fn uuid_text(u: ns.Obj) -> ns.Obj
+
+    priv fn serial_queue(name: std.ffi.CStr, attr: Option<ns.Obj>) -> ns.Obj = "dispatch_queue_create"
+    priv fn on_queue(q: ns.Obj, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    priv fn on_main_now(q: std.ffi.Ptr<ns.Queue>, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_sync_f"
+    @c_symbol("gl_auto_work") priv fn cb_work() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_current") priv fn cb_current() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_report") priv fn cb_report() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+/// `AEDesc`, only ever passed on by address.
+@derive(Copy)
+@repr(C) struct AeDesc { kind: u32, data: u64 }
+
+/// Main thread only.
+pub extern service Os {
+    priv fn app_send(line: [u8]) -> bool = "gl_app_send"
+    priv fn app_changed() = "gl_app_changed"
+    priv fn app_notify(id: [u8], title: [u8], body: [u8], category: [u8]) = "gl_app_notify"
+    priv fn app_unnotify(id: [u8]) = "gl_app_unnotify"
+
+    @objc_class("NSUserDefaults") priv fn defaults_cls() -> ns.Cls
+    @objc("standardUserDefaults") priv fn standard(c: ns.Cls) -> ns.Obj
+    @objc("boolForKey:") priv fn get_flag(d: ns.Obj, k: ns.Obj) -> bool
+    @objc("objectForKey:") priv fn get_any(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc("setBool:forKey:") priv fn set_flag(d: ns.Obj, v: bool, k: ns.Obj)
+
+    @objc("integerForKey:") priv fn get_int(d: ns.Obj, k: ns.Obj) -> i64
+    @objc("setInteger:forKey:") priv fn set_int(d: ns.Obj, v: i64, k: ns.Obj)
+
+    priv fn idle_for(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
+    priv fn modifiers(state: i32) -> u64 = "CGEventSourceFlagsState"
+    priv fn may_post() -> bool = "CGPreflightPostEventAccess"
+    priv fn ask_to_post() -> bool = "CGRequestPostEventAccess"
+    priv fn direct_lock(now: i32) -> i32 = "gl_auto_direct_lock"
+    priv fn session() -> Option<ns.Obj> = "CGSessionCopyCurrentDictionary"
+    @objc("boolValue") priv fn truth(n: ns.Obj) -> bool
+    priv fn event_source(state: i32) -> Option<ns.Obj> = "CGEventSourceCreate"
+    priv fn key_event(source: ns.Obj, key: u16, down: bool) -> Option<ns.Obj> = "CGEventCreateKeyboardEvent"
+    priv fn set_characters(e: ns.Obj, count: u64, @ptr units: [u16]) = "CGEventKeyboardSetUnicodeString"
+    priv fn set_modifiers(e: ns.Obj, flags: u64) = "CGEventSetFlags"
+    priv fn post(tap: u32, e: ns.Obj) = "CGEventPost"
+    priv fn cf_release(o: ns.Obj) = "CFRelease"
+
+    @objc_class("NSWorkspace") priv fn workspace_cls() -> ns.Cls
+    @objc("sharedWorkspace") priv fn workspace(c: ns.Cls) -> ns.Obj
+    @objc("notificationCenter") priv fn notices(w: ns.Obj) -> ns.Obj
+    @objc("addObserver:selector:name:object:") priv fn watch(c: ns.Obj, o: ns.Obj, s: ns.Sel, name: ns.Obj, from: Option<ns.Obj>)
+    @objc("removeObserver:") priv fn unwatch(c: ns.Obj, o: ns.Obj)
+    @objc("name") priv fn name(n: ns.Obj) -> ns.Obj
+    @objc("openURL:") priv fn open(w: ns.Obj, u: ns.Obj) -> bool
+    @objc_class("NSURL") priv fn url_cls() -> ns.Cls
+    @objc("URLWithString:") priv fn url(c: ns.Cls, s: ns.Obj) -> Option<ns.Obj>
+
+    @objc_class("NSScreen") priv fn screen_cls() -> ns.Cls
+    @objc("mainScreen") priv fn main_screen(c: ns.Cls) -> Option<ns.Obj>
+    @objc("visibleFrame") priv fn visible(s: ns.Obj) -> ns.Rect
+    @objc_class("NSPanel") priv fn panel_cls() -> ns.Cls
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    priv fn init_panel(p: ns.Obj, move r: ns.Rect, style: u64, backing: u64, later: bool) -> ns.Obj
+    @objc("setLevel:") priv fn set_level(p: ns.Obj, level: i64)
+    @objc("setHasShadow:") priv fn set_shadow(p: ns.Obj, on: bool)
+    @objc("setHidesOnDeactivate:") priv fn set_hides(p: ns.Obj, on: bool)
+    @objc("setCollectionBehavior:") priv fn set_behavior(p: ns.Obj, b: u64)
+    @objc("setOpaque:") priv fn set_opaque(p: ns.Obj, on: bool)
+    @objc("setBackgroundColor:") priv fn set_background(p: ns.Obj, c: ns.Obj)
+    @objc_class("NSColor") priv fn color_cls() -> ns.Cls
+    @objc("clearColor") priv fn clear(c: ns.Cls) -> ns.Obj
+    @objc("setContentView:") priv fn set_content(p: ns.Obj, v: ns.Obj)
+    @objc("orderFrontRegardless") priv fn show(p: ns.Obj)
+    @objc("orderOut:") priv fn hide(p: ns.Obj, sender: Option<ns.Obj>)
+    @objc("isVisible") priv fn is_visible(p: ns.Obj) -> bool
+    @objc("setStringValue:") priv fn set_text(v: ns.Obj, s: ns.Obj)
+
+    @objc_class("NSAlert") priv fn alert_cls() -> ns.Cls
+    @objc("setMessageText:") priv fn set_message(a: ns.Obj, t: ns.Obj)
+    @objc("setInformativeText:") priv fn set_detail(a: ns.Obj, t: ns.Obj)
+    @objc("addButtonWithTitle:") priv fn add_button(a: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("runModal") priv fn run_modal(a: ns.Obj) -> i64
+    @objc_class("NSApplication") priv fn application_cls() -> ns.Cls
+    @objc("sharedApplication") priv fn application(c: ns.Cls) -> ns.Obj
+    @objc("activateIgnoringOtherApps:") priv fn activate(a: ns.Obj, on: bool)
+
+    @objc_class("UNNotificationAction") priv fn action_cls() -> ns.Cls
+    @objc("actionWithIdentifier:title:options:") priv fn action(c: ns.Cls, id: ns.Obj, title: ns.Obj, options: u64) -> ns.Obj
+    @objc_class("UNNotificationCategory") priv fn category_cls() -> ns.Cls
+    @objc("categoryWithIdentifier:actions:intentIdentifiers:options:")
+    priv fn category(c: ns.Cls, id: ns.Obj, actions: ns.Obj, intents: ns.Obj, options: u64) -> ns.Obj
+    @objc_class("NSArray") priv fn array_cls() -> ns.Cls
+    @objc("array") priv fn empty(c: ns.Cls) -> ns.Obj
+    @objc("arrayWithObject:") priv fn one(c: ns.Cls, o: ns.Obj) -> ns.Obj
+    @objc("arrayByAddingObject:") priv fn also(a: ns.Obj, o: ns.Obj) -> ns.Obj
+    @objc("notification") priv fn notification(r: ns.Obj) -> ns.Obj
+    @objc("request") priv fn request(n: ns.Obj) -> ns.Obj
+    @objc("identifier") priv fn identifier(r: ns.Obj) -> ns.Obj
+    @objc("actionIdentifier") priv fn action_id(r: ns.Obj) -> ns.Obj
+
+    priv fn path_monitor(kind: i32) -> ns.Obj = "nw_path_monitor_create_with_type"
+    priv fn on_path(m: ns.Obj, b: objc.ObjcBlock<fn(ns.Obj) -> ()>) = "nw_path_monitor_set_update_handler"
+    priv fn path_queue(m: ns.Obj, q: std.ffi.Ptr<ns.Queue>) = "nw_path_monitor_set_queue"
+    priv fn start_paths(m: ns.Obj) = "nw_path_monitor_start"
+    priv fn stop_paths(m: ns.Obj) = "nw_path_monitor_cancel"
+    priv fn path_status(p: ns.Obj) -> i32 = "nw_path_get_status"
+    priv fn nw_release(o: ns.Obj) = "nw_release"
+    @objc_block("repeatable") priv fn path_block(f: ns.Obj -> ()) -> objc.ObjcBlock<fn(ns.Obj) -> ()>
+
+    priv fn add_method(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_auto_workspace") priv fn cb_workspace() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_auto_cancel") priv fn cb_cancel() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_auto_call_tick") priv fn cb_call_tick() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_lock_tick") priv fn cb_lock_tick() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_lock_now") priv fn cb_lock_now() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_lock_check") priv fn cb_lock_check() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_enable_lock") priv fn cb_enable_lock() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_wifi") priv fn cb_wifi() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_consider") priv fn cb_consider() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_hotspot_timer") priv fn cb_hotspot_timer() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_auto_withdraw") priv fn cb_withdraw() -> std.ffi.CFn<fn(u64) -> ()>
+}

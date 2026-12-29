@@ -1,0 +1,401 @@
+namespace app
+
+/// Drains the queue into names, answering what the outside would.
+priv fn Core.did(mut c: Core) -> str {
+    let out = ""
+    while c.todo.pop_front() is .Some(e) {
+        match e {
+            .Send { line, .. } => out.push("send ${line.trim()}|")
+            .After { ms, timer, .. } => out.push("$timer $ms|")
+            .LinkEnable { mobile, on } => out.push("${if mobile { "mobile" } else { "wifi" }} $on|")
+            .Ble { on } => out.push("ble $on|")
+            .Poll { on } => out.push("poll $on|")
+            .Pref { key, on } => out.push("$key $on|")
+            .Notify { id, title, body, .. } => out.push("notify $id/$title/$body|")
+            .Mirror { notice: n } => out.push("mirror ${n.id}/${n.title}/${n.body}${if n.reply.is_empty() { "" } else { " +reply" }}${if n.dismiss.is_empty() { "" } else { " +dismiss" }}|")
+            .Withdraw { id } => out.push("withdraw $id|")
+            .Remember { version } => out.push("remember $version|")
+            .EndSharing => out.push("end|")
+            .Share { how: h } => {
+                let r = if h.clear_replies { "clear" } else if h.replies is .Some(on) { "$on" } else { "-" }
+                let d = if h.clear_dismiss { "clear" } else if h.dismiss is .Some(on) { "$on" } else { "-" }
+                out.push("share $r $d ${h.announce}|")
+            }
+            .Offer { what: o } => out.push("offer ${o.drop} ${if o.handoff is .Some(on) { "$on" } else { "-" }} ${o.photos} ${o.webcam} ${o.hotspot} ${o.medium}|")
+            .Frame { to, line } => out.push("$to ${j_str(std.json.Cursor.new(std.bytes.of_str(line)), "kind") ?? "?"}|")
+            .FeatureAct { id } => out.push("act $id|")
+            .Announce { id, title, .. } => out.push("announce $id/$title|")
+            .ForgetProximity => out.push("forget|")
+            .Sleep => out.push("sleep|")
+            .StopFeatures => out.push("features off|")
+            .Unnotify { id } => out.push("unnotify $id|")
+            .PutText { text } => out.push("put $text|")
+            .LinkStart => out.push("start|")
+            .LinkStop => out.push("stop|")
+            .WorkerStart { .. } => out.push("worker|")
+            .WorkerStop => out.push("worker off|")
+            .MarkBoard => out.push("mark|")
+            .Publish => out.push("publish|")
+            .Unpublish => out.push("unpublish|")
+            .SendAddress => out.push("address|")
+            .ClearAlerts => out.push("clear|")
+            .CountAlerts => out.push("count|")
+            .CallsNearby => out.push("nearby|")
+            .CallsStop => out.push("calls off|")
+            .Ask { confirm, .. } => out.push("ask ${confirm.button}|")
+            .Perform { .. } => out.push("perform|")
+            .CallsAct { id } => out.push("calls $id|")
+            .Decode { .. } => out.push("decode|")
+            .CheckAuthorization => out.push("auth|")
+            .OpenSettings => out.push("settings|")
+            .Pair { act } => out.push("pair $act|")
+            .Quit => out.push("quit|")
+        }
+    }
+    out
+}
+
+priv fn Core.on(mut c: Core, medium: str, nearby: bool) { c.link_changed(std.bytes.of_str("{\"kind\":\"connected\",\"medium\":\"$medium\",\"nearby\":$nearby}")) }
+priv fn Core.say(mut c: Core, line: str) { c.link_frame(std.bytes.of_str(line), 0, 0) }
+priv const STATUS: str = "{\"kind\":\"status\",\"battery\":71,\"alerts\":true,\"auto\":true,\"previews\":true,\"clipboard\":true}"
+
+/// Connected over Wi-Fi with the phone's status in.
+priv fn linked() -> Core {
+    let c = Core.new(Model {})
+    c.link_ready()
+    c.on("wifi", true)
+    c.say(STATUS)
+    let _ = c.did()
+    c
+}
+
+test "starting up" {
+    let c = Core.new(Model {})
+    c.launched()
+    assert c.did() == "unnotify local.galaxylink.incoming-call|start|"
+    c.link_ready()
+    assert c.did() == "mobile true|Timer.Mobile 3000|publish|ble true|"
+    assert c.m.mobile_state == "starting"
+    let off = Core.new(Model { bluetooth_on: false, mobile_on: false })
+    assert off.m.mobile_state == "disabled"
+    off.link_ready()
+    assert off.did() == "mobile false|publish|ble false|" && off.m.radio == "Bluetooth fallback is off"
+}
+
+test "a phone connects, reports status and leaves" {
+    let c = Core.new(Model {})
+    c.link_ready()
+    let _ = c.did()
+    c.on("wifi", true)
+    assert c.did() == "end|nearby|mark|address|"
+    c.say(STATUS)
+    assert c.did() == "share clear clear true|offer false false false false false wifi|mark|poll true|" && c.m.legacy && c.m.battery == 71
+    c.on("bluetooth", true)
+    assert c.did() == "end|address|" && c.m.handoffs == 1 && c.m.phone_clipboard
+    c.link_changed(std.bytes.of_str("{\"kind\":\"disconnected\"}"))
+    assert c.did() == "end|Timer.Mobile 3000|mark|poll false|"
+    assert c.m.battery == -1 && !c.m.connected && !c.m.nearby
+}
+
+test "mobile discovery starts late, retries and stops for a local link" {
+    let c = Core.new(Model {})
+    c.link_ready()
+    let first = c.launch
+    let _ = c.did()
+    c.fire(.Mobile, first)
+    assert c.did() == "worker|"
+    let id = c.worker
+    c.worker_said(id, "looking")
+    assert c.m.mobile_state == "looking"
+    c.worker_said(id, "rm -rf")
+    c.worker_said(id + 1, "direct")
+    assert c.m.mobile_state == "looking"
+    c.worker_ended(id)
+    assert c.did() == "worker off|Timer.Mobile 8000|" && c.m.mobile_state == "failed"
+    c.fire(.Mobile, first)
+    assert c.did() == ""
+    c.fire(.Mobile, c.launch)
+    assert c.did() == "worker|"
+    c.on("mobile", false)
+    assert !c.did().contains("worker off") && c.worker != 0
+    c.on("wifi", false)
+    assert c.did().starts_with("end|worker off|") && c.m.mobile_state == "standby"
+    c.worker_ended(id)
+    assert c.did() == ""
+}
+
+test "text and alerts from the phone obey both devices' switches" {
+    let c = linked()
+    c.say("{\"kind\":\"clip\",\"text\":\"hello\"}")
+    assert c.did() == "put hello|"
+    c.text_applied(9)
+    assert c.did() == "remember 9|send {\"kind\":\"ack\"}|" && c.board == 9 && c.m.clips_applied == 1
+    c.say("{\"kind\":\"clip\",\"text\":\"password: sample\"}")
+    assert c.did() == ""
+    c.say("{\"kind\":\"notice\",\"id\":\"a\",\"title\":\"Chat\",\"body\":\"Lunch?\"}")
+    c.say("{\"kind\":\"notice\",\"id\":\"b\",\"title\":\"Bank\",\"body\":\"code 123456\"}")
+    assert c.did() == "mirror a/Chat/Lunch?|mirror b/Bank/New notification|"
+    c.say("{\"kind\":\"remove\",\"id\":\"a\"}")
+    assert c.did() == "withdraw a|count|"
+    c.say("{\"kind\":\"status\",\"battery\":70,\"alerts\":true,\"previews\":false,\"clipboard\":true}")
+    assert c.did() == "clear|count|share clear clear true|offer false false false false false wifi|"
+    c.say("{\"kind\":\"notice\",\"id\":\"c\",\"title\":\"Chat\",\"body\":\"Lunch?\"}")
+    assert c.did() == "mirror c/Chat/New notification|"
+    c.click(TOGGLE_ALERTS)
+    assert c.did() == "clear|count|SyncAlerts false|share clear clear false|"
+    c.say("{\"kind\":\"notice\",\"id\":\"d\",\"title\":\"Chat\",\"body\":\"x\"}")
+    assert c.did() == ""
+    c.click(TOGGLE_TEXT)
+    assert c.did() == "mark|SyncText false|poll false|"
+    c.say("{\"kind\":\"clip\",\"text\":\"hello\"}")
+    assert c.did() == ""
+}
+
+test "copying from the Mac counts only accepted sends" {
+    let c = linked()
+    c.copied("a \"quote\"\n")
+    assert c.did() == "send {\"kind\":\"clip\",\"text\":\"a \\\"quote\\\"\\n\"}|" && c.m.clips_sent == 0
+    c.accepted(.Clip)
+    c.accepted(.Nothing)
+    assert c.m.clips_sent == 1
+}
+
+test "the Bluetooth test turns Wi-Fi off and always back on" {
+    let c = linked()
+    c.click(TEST_FALLBACK)
+    assert c.did() == "wifi false|Timer.Fallback 20000|" && c.m.testing_fallback
+    c.click(TEST_FALLBACK)
+    assert c.did() == ""
+    let token = c.fallback
+    c.on("bluetooth", true)
+    assert c.m.testing_fallback
+    let _ = c.did()
+    c.fire(.Fallback, token)
+    assert c.did() == "wifi true|" && !c.m.testing_fallback
+    c.on("wifi", true)
+    c.click(TEST_FALLBACK)
+    let _ = c.did()
+    c.fire(.Fallback, token)
+    assert c.did() == ""
+    c.click(TOGGLE_BLUETOOTH)
+    assert c.did() == "wifi true|UseBluetooth false|ble false|"
+}
+
+test "a lost transport restarts, quitting does not" {
+    let c = linked()
+    c.link_failed()
+    assert c.did() == "forget|end|ble false|unpublish|stop|poll false|Timer.Restart 4000|"
+    assert c.m.last_error == "Connection service restarting" && !c.m.ready
+    c.on("wifi", true)
+    assert c.did() == "" && !c.m.connected
+    c.fire(.Restart, 0)
+    assert c.did() == "start|"
+    c.link_ready()
+    assert c.m.last_error == ""
+    let _ = c.did()
+    c.will_quit()
+    assert c.did() == "features off|calls off|forget|end|ble false|unpublish|stop|"
+    c.link_failed()
+    c.fire(.Restart, 0)
+    assert c.did() == ""
+}
+
+test "the connection test reports what came back" {
+    let c = linked()
+    c.click(TEST_LINK)
+    assert c.did() == "send {\"kind\":\"probe\",\"imageTest\":true,\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true,\"extras\":true}|Timer.Probe 5000|" && c.m.probe == "Checking…"
+    c.say("{\"kind\":\"test\"}")
+    assert c.m.probe == "Phone responded" && c.m.tests == 1
+    c.fire(.Probe, 0)
+    assert c.m.probe == "Phone responded"
+    c.click(TEST_LINK)
+    c.fire(.Probe, 0)
+    assert c.m.probe == "No response yet"
+    c.image_applied("i", .None)
+    assert c.m.probe == "Test image received" && c.m.image_tests == 1
+}
+
+test "Bonjour failure retries only while it is needed" {
+    let c = linked()
+    c.published(true)
+    assert c.m.bonjour && c.did() == ""
+    c.published(false)
+    assert c.did() == "unpublish|Timer.Publish 10000|" && c.m.last_error == "Check Local Network permission"
+    c.fire(.Publish, 0)
+    assert c.did() == "publish|"
+}
+
+test "destructive controls ask first and hands-free hides them" {
+    let c = linked()
+    let call = "{\"kind\":\"call\",\"enabled\":true,\"target\":\"0b0c8e6a-1f1e-4d7a-9a52-3d3e1f6a7b8c\",\"state\":\"ringing\",\"canAnswer\":true,\"canDecline\":true}"
+    c.say(call)
+    assert c.did() == "notify local.galaxylink.incoming-call/Incoming call on your Galaxy/Open Galaxy Link in the menu bar for available controls.|"
+    let shown = c.controls.rows()
+    for r in shown {
+        if r.title == "Answer on Phone" { c.click(r.action) }
+        if r.title == "Decline Call…" { c.click(r.action) }
+    }
+    assert c.did() == "perform|ask Decline|"
+    c.calls_changed(true)
+    for r in c.controls.rows() { assert r.title != "Answer on Phone" }
+    c.click(1210)
+    assert c.did() == "calls 1210|"
+}
+
+test "status.json merges every package's keys, sorted, without content" {
+    let c = linked()
+    c.m.last_error = "a \"b\""
+    let s = status_json(c.m, c.controls.status(), calls.Status { connected: true, connecting: false, call: "idle", audio_link: false }, [("dropEnabled", "true"), ("battery", "9"), ("zLast", "\"x\"")])
+    let v = std.json.Value.parse(s)?
+    assert v.len() == 45 && (v.get_view("battery") ?? std.json.Value.Null) != std.json.Value.Null
+    for k in ["medium", "nearby", "radio", "handoffs", "mobileEnabled", "mobileState", "mobileTests", "testingFallback", "bluetoothTests", "ready", "connected", "bonjour", "battery", "alerts", "auto", "clipboard", "previews", "authorization", "clipsSent", "clipsApplied", "clipAcks", "notificationsAccepted", "delivered", "imagesApplied", "imageTests", "tests", "lastError", "syncText", "syncAlerts", "mediaEnabled", "mediaActive", "finderEnabled", "ringing", "callsEnabled", "callState", "controlsSent", "controlsConfirmed", "handsFreeConnected", "handsFreeConnecting", "handsFreeCall", "handsFreeAudioLink", "continuity", "v2", "dropEnabled", "zLast"] {
+        assert v.get_view(k) is .Some
+    }
+    assert s.starts_with("{\"alerts\":true,\"authorization\":\"unknown\",\"auto\":true,\"battery\":71,")
+}
+
+test "worker output splits into words" {
+    let held = ""
+    assert words_of(mut held, "loo") == []
+    assert words_of(mut held, "king\ndir") == ["looking"]
+    assert words_of(mut held, "ect\n") == ["direct"] && held == ""
+    assert words_of(mut held, "0123456789012345678901234567890123456789") == [] && held == ""
+}
+
+priv const TWO: str = "{\"kind\":\"status\",\"battery\":71,\"alerts\":true,\"auto\":true,\"previews\":true,\"clipboard\":true,\"continuity\":true,\"v2\":true,\"drop\":true,\"replies\":true,\"handoff\":true,\"photos\":true,\"webcam\":true,\"hotspot\":true,\"dismiss\":true}"
+
+priv fn modern() -> Core {
+    let c = linked()
+    c.say(TWO)
+    assert c.did() == "share true true true|offer true true true true true wifi|"
+    c
+}
+priv fn frames(mut c: Core) -> str {
+    for k in ["photoResult", "photoThumb", "webcamState", "webcamFrame", "hotspotResult", "presence", "lockMac", "delivery", "deliveryEnd", "deliveryReset", "ride", "code", "toggles", "toggleResult", "dismissResult", "dismissRefresh", "dropStart", "dropChunk", "dropEnd", "dropAck", "dropCancel", "handoff", "handoffResult", "replyResult", "replyRefresh"] {
+        c.say("{\"kind\":\"$k\"}")
+    }
+    c.did()
+}
+
+test "2.0 frames reach their package only within a capable session" {
+    let c = modern()
+    let shared = "Feature.Share dropStart|Feature.Share dropChunk|Feature.Share dropEnd|Feature.Share dropAck|Feature.Share dropCancel|Feature.Notices handoff|Feature.Notices handoffResult|Feature.Notices replyResult|Feature.Notices replyRefresh|"
+    let result = "Feature.Auto hotspotResult|Feature.Auto presence|Feature.Auto lockMac|Feature.Orders delivery|Feature.Orders deliveryEnd|Feature.Orders deliveryReset|Feature.Orders ride|Feature.Codes code|Feature.Toggles toggles|Feature.Toggles toggleResult|Feature.Notices dismissResult|Feature.Notices dismissRefresh|"
+    let photo = "Feature.Photos photoResult|Feature.Photos photoThumb|"
+    assert frames(mut c) == "${photo}Feature.Photos webcamState|Feature.Photos webcamFrame|$result$shared"
+    c.m.sleeping = true
+    assert frames(mut c) == "$result$shared"
+    c.m.sleeping = false
+    c.on("mobile", false)
+    let _ = c.did()
+    assert frames(mut c) == ""
+    c.say(TWO)
+    let _ = c.did()
+    assert frames(mut c) == "$photo$result$shared"
+    // 1.7: sharing without the 2.0 features.
+    c.say(TWO.replace("\"v2\":true,", ""))
+    assert c.did() == "share true false true|offer true true false false false mobile|"
+    assert frames(mut c) == shared
+    // 1.6 says nothing about continuity.
+    c.say(STATUS)
+    let _ = c.did()
+    assert c.m.legacy && frames(mut c) == ""
+    // Sharing paused on the phone keeps a page waiting and leaves the notice features alone.
+    c.say(TWO.replace("\"continuity\":true,", "\"continuity\":false,"))
+    assert !c.m.legacy && c.did() == "share - - true|offer false - false false false mobile|"
+}
+
+test "a replaced connection ends sharing, a standby change does not" {
+    let c = modern()
+    c.on("wifi", false)
+    assert c.did() == "address|" && c.m.version_two
+    c.link_changed(std.bytes.of_str("{\"kind\":\"connected\",\"medium\":\"wifi\",\"nearby\":false,\"replacement\":true}"))
+    assert c.did() == "end|address|" && !c.m.continuity && !c.m.version_two
+}
+
+test "alert tokens follow capability, previews and the filter" {
+    let c = modern()
+    let notice = "{\"kind\":\"notice\",\"id\":\"a\",\"title\":\"Chat\",\"body\":\"Lunch?\",\"replyToken\":\"r\",\"dismissToken\":\"d\",\"family\":\"slack\"}"
+    c.say(notice)
+    assert c.did() == "mirror a/Chat/Lunch? +reply +dismiss|"
+    c.say(notice.replace("Lunch?", "code 123456"))
+    assert c.did() == "mirror a/Chat/New notification +dismiss|"
+    c.say(notice.replace("Lunch?", "New notification"))
+    assert c.did() == "mirror a/Chat/New notification +dismiss|"
+    c.say(TWO.replace("\"v2\":true,", ""))
+    let _ = c.did()
+    c.say(notice)
+    assert c.did() == "mirror a/Chat/Lunch? +reply|"
+}
+
+test "sleep stops the camera features and waking asks again" {
+    let c = modern()
+    c.slept()
+    assert c.did() == "sleep|"
+    c.say(TWO)
+    assert c.did() == "share true true true|offer true true false false true wifi|"
+    c.woke()
+    assert c.did() == "send {\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true,\"extras\":true}|"
+}
+
+test "our own notices follow both alert switches" {
+    let c = modern()
+    c.saved("x", true)
+    c.saved("y", false)
+    c.replied("Reply sent")
+    assert c.did() == "announce x/Document from Galaxy|announce y/File received from Galaxy|announce local.galaxylink.reply/Galaxy Link|"
+    assert c.m.probe == "Reply sent"
+    c.click(TOGGLE_ALERTS)
+    let _ = c.did()
+    c.saved("x", true)
+    c.replied("Reply sent")
+    assert c.did() == ""
+}
+
+test "row numbers reach their owner" {
+    let c = linked()
+    for id in [200u64, 304, 399, 400, 599, 999, 1000, 2003] { c.click(id) }
+    assert c.did() == "calls 200|calls 304|calls 399|act 400|act 599|act 999|calls 1000|calls 2003|"
+}
+
+test "a restored clip is not sent back" {
+    let c = linked()
+    c.restored(12)
+    assert !c.poll(0, 12) && c.poll(0, 13)
+}
+
+test "a Mac without a phone offers to pair one, once by itself" {
+    let c = Core.new(Model {})
+    c.launched()
+    let _ = c.did()
+    c.no_phone()
+    assert c.m.unpaired && c.did() == "pair 10|" && c.m.tooltip() == "Galaxy Link · No phone paired"
+    let first = rows(c.m, Parts {})
+    assert first[1].title == "No phone paired yet" && first[2].title == "Pair Phone…" && first[2].action == PAIR_PHONE
+    // A restart does not open the window over whatever the owner is doing now.
+    c.no_phone()
+    assert c.did() == ""
+    for id in [PAIR_PHONE, PAIR_YES, PAIR_NO, PAIR_CLOSE] {
+        c.click(id)
+        assert c.did() == "pair $id|"
+    }
+    c.phone_paired()
+    let did = c.did()
+    assert !c.m.unpaired && did.contains("stop|") && did.ends_with("start|")
+}
+
+test "pairing again ends the old phone's session first" {
+    let c = linked()
+    assert c.m.connected
+    c.phone_paired()
+    let did = c.did()
+    assert !c.m.connected && !c.m.ready && did.contains("end|") && did.contains("unpublish|stop|") && did.ends_with("start|")
+    c.link_ready()
+    assert c.did().contains("publish|")
+    let q = linked()
+    q.will_quit()
+    let _ = q.did()
+    q.phone_paired()
+    q.no_phone()
+    assert q.did() == ""
+}

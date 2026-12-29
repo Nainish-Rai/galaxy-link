@@ -1,0 +1,403 @@
+/// Smart Clipboard: an opt-in list of recent copies, from this Mac and the Galaxy.
+///
+/// Off until the user turns it on. Only that choice is saved. Call on the main thread, providing
+/// `history.Env`:
+///
+/// ```
+/// start()   stop()              // observers, the saved choice and the ⌥V shortcut
+/// polls() -> bool   poll()      // call `poll` on the clipboard timer while `polls()` is true
+/// received(version: i64)        // after a copy from the phone reached the pasteboard
+/// open_browser()   enable()     // the panel's `history` and `enableHistory` actions
+/// rows() -> Vec<state.Row>   act(id: u64)   status() -> Vec<(str, str)>
+/// shortcut_on() -> bool         // show ⌥V beside "Browse Clipboard…" (action 801)
+/// ```
+///
+/// Putting a clip back sends `gl_app_event(5, "<change count>")`, so that sync skips that version.
+/// `gl_app_changed()` follows a change of `rows` or `status`.
+namespace history
+
+/// What a caller must provide.
+pub bundle Env = { lime.Ui, Mac }
+
+const TOGGLE: u64 = 800
+const BROWSE: u64 = 801
+const CLEAR: u64 = 802
+priv const PREFERENCE: str = "SmartClipboard"
+
+/// Pixels for a `Picture`: PNG data and a small `CGImage`. Both are owned.
+@derive(Copy)
+struct Pixels { key: u64, png: ns.Obj, thumb: ns.Obj }
+
+struct History {
+    core: Core
+    board: ns.Obj
+    prefs: ns.Obj
+    /// Observer, table delegate and button target.
+    target: ns.Obj
+    decoder: ns.Obj
+    pixels: Vec<Pixels>
+    next_key: u64 = 1
+    /// The data for `core.pending`, owned.
+    waiting: Option<ns.Obj> = .None
+    started: bool = false
+    /// Tests keep the shortcut to themselves, and set the clock.
+    shortcut: bool = true
+    clock: Option<i64> = .None
+    hotkey: u64 = 0
+    handler: u64 = 0
+    /// The open browser, what it lists, and the application to return to, which is owned.
+    views: Option<Views> = .None
+    results: Vec<Clip>
+    previous: Option<ns.Obj> = .None
+}
+
+priv fn handle() -> u64 needs { Env } {
+    let h = ns.Rt.cell_get(ns.CELL_HISTORY)
+    if h != 0 { return h }
+    let d = Mac.standard(Mac.defaults_cls())
+    install(Mac.general(Mac.board_cls()), d)
+}
+
+/// Makes the state over a pasteboard and preferences.
+fn install(board: ns.Obj, prefs: ns.Obj) -> u64 needs { Env } {
+    let h = ns.pooled() {
+        std.hot.box_new<History>(History {
+            core: Core.new(), board: ns.Rt.retain(board), prefs: ns.Rt.retain(prefs), target: define()
+            decoder: Mac.serial_queue(c"local.galaxylink.history", .None), pixels: [], results: []
+        })
+    }
+    ns.Rt.cell_set(ns.CELL_HISTORY, h)
+    h
+}
+
+fn read<R: ?Discard>(move or: R, f: |History| -> R from { f }) -> R needs { Env } {
+    std.hot.try_with_box<History, R>(handle(), f) ?? or
+}
+fn edit<R: ?Discard>(move or: R, f: |mut History| -> R from { f }) -> R needs { Env } {
+    std.hot.try_with_box_mut<History, R>(handle(), f) ?? or
+}
+fn peek<R: ?Discard>(f: |History| -> Option<R> from { f }) -> Option<R> needs { Env } { read<Option<R>>(Option.None, f) }
+
+priv fn now() -> i64 needs { Env } {
+    let set: Option<i64> = peek() { h => h.clock }
+    set ?? (Mac.since_1970(Mac.date(Mac.date_cls())) * 1000.0).to_i64()
+}
+priv fn board() -> ns.Obj needs { Env } {
+    let b: Option<ns.Obj> = peek() { h => .Some(h.board) }
+    b ?? Mac.general(Mac.board_cls())
+}
+
+/// Frees pixels the list let go of, and redraws an open browser.
+priv fn settle() needs { Env } {
+    let gone: Vec<Pixels> = edit([]) { mut h =>
+        let keys = h.core.store.take_dropped()
+        let out: Vec<Pixels> = []
+        let kept: Vec<Pixels> = []
+        for p in h.pixels { if keys.contains(p.key) { out.push(p) } else { kept.push(p) } }
+        h.pixels = move kept
+        out
+    }
+    for p in gone {
+        ns.Rt.release(p.png)
+        Mac.cf_release(p.thumb)
+    }
+    if (edit(false) { mut h => h.core.store.take_changed() }) { reload_browser() }
+}
+
+// Turning it on and off
+
+pub fn start() needs { Env } {
+    if (edit(true) { mut h => std.mem.replace(mut h.started, true) }) { return }
+    let center = Mac.center(Mac.workspace(Mac.workspace_cls()))
+    let .Some(t) = peek() { h => .Some(h.target) } else { return }
+    for name in EVENTS { Mac.observe(center, t, ns.sel("sessionChanged:"), ns.text(name), .None) }
+    let .Some(p) = peek() { h => .Some(h.prefs) } else { return }
+    configure(Mac.flag(p, ns.text(PREFERENCE)))
+}
+
+priv const EVENTS: [str; 6] = [
+    "NSWorkspaceWillSleepNotification", "NSWorkspaceDidWakeNotification", "NSWorkspaceScreensDidSleepNotification",
+    "NSWorkspaceScreensDidWakeNotification", "NSWorkspaceSessionDidResignActiveNotification",
+    "NSWorkspaceSessionDidBecomeActiveNotification",
+]
+
+pub fn stop() needs { Env } {
+    edit(()) { mut h => h.started = false }
+    if (peek() { h => .Some(h.target) }) is .Some(t) { Mac.unobserve(Mac.center(Mac.workspace(Mac.workspace_cls())), t) }
+    configure(false)
+}
+
+fn configure(on: bool) needs { Env } {
+    edit(()) { mut h => h.core.enabled = on }
+    clear()
+    unregister()
+    if on && (read(false) { h => h.started && h.shortcut }) { register() }
+}
+
+pub fn clear() needs { Env } {
+    let version = if enabled() { Mac.version(board()) } else { 0 }
+    let old: Option<ns.Obj> = edit(Option.None) { mut h =>
+        h.core.clear(version)
+        std.mem.replace(mut h.waiting, Option.None)
+    }
+    if old is .Some(d) { ns.Rt.release(d) }
+    close_browser()
+    settle()
+}
+
+@c_fn("gl_history_session")
+pub fn on_session(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
+    provide { Env } {
+        ns.pooled() {
+            let name = ns.str_of(Mac.note_name(note))
+            if (edit(false) { mut h => h.core.session_changed(name) && h.core.enabled }) { clear() }
+            // `polls` may have changed, and the app runs its clipboard timer by it.
+            Mac.changed()
+        }
+    }
+}
+
+// Taking copies
+
+priv fn enabled() -> bool needs { Env } { read(false) { h => h.core.enabled } }
+priv fn seen(version: i64) -> bool needs { Env } { read(true) { h => h.core.seen == version } }
+
+/// Whether `poll` has anything to do.
+pub fn polls() -> bool needs { Env } { read(false) { h => h.core.active() } }
+
+pub fn poll() needs { Env } {
+    if !polls() { return }
+    let t = now()
+    edit(()) { mut h => h.core.store.expire(t) }
+    settle()
+    let b = board()
+    let version = Mac.version(b)
+    if seen(version) { return }
+    ns.pooled() { capture(b, version, .Mac) }
+}
+
+/// Only for a copy that reached the pasteboard. The connection test's picture never does.
+pub fn received(version: i64) needs { Env } {
+    if polls() { ns.pooled() { capture(board(), version, .Galaxy) } }
+}
+
+priv fn capture(b: ns.Obj, version: i64, origin: Origin) needs { Env } {
+    if seen(version) || Mac.version(b) != version { return }
+    let types: Vec<str> = []
+    if Mac.types(b) is .Some(list) { for i in 0..Mac.count(list) { types.push(ns.str_of(Mac.at(list, i))) } }
+    // Another app cleared the pasteboard and has not written yet. Look again at the next poll.
+    if types.is_empty() { return }
+    edit(()) { mut h => h.core.seen = version }
+    let items = match Mac.items(b) { .Some(i) => Mac.count(i), .None => 0 }
+    if blocked(types) || items != 1 { return }
+    let text: Option<str> = if types.contains(TEXT) {
+        let t = match Mac.string(b, ns.text(TEXT)) { .Some(s) => ns.str_of(s), .None => "" }
+        if !wire.allowed(t) { return }
+        .Some(t)
+    } else {
+        .None
+    }
+    let date = now()
+    if picture_type(types) is .Some(kind) {
+        let .Some(d) = Mac.data(b, ns.text(kind)) else { return }
+        if Mac.length(d) > BYTES || Mac.version(b) != version { return }
+        let old: Option<ns.Obj> = edit(Option.None) { mut h =>
+            h.core.pending = .Some(Waiting { origin, date, session: h.core.session })
+            std.mem.replace(mut h.waiting, .Some(ns.Rt.retain(d)))
+        }
+        if old is .Some(o) { ns.Rt.release(o) }
+        decode_next()
+    } else if text is .Some(t) {
+        if Mac.version(b) != version { return }
+        edit(()) { mut h => h.core.store.insert(.Text(t.clone()), origin, date, date) }
+        settle()
+    }
+}
+
+struct Job { data: ns.Obj, w: Waiting }
+struct Done { w: Waiting, image: Option<Decoded> }
+
+priv fn decode_next() needs { Env } {
+    let job: Option<Job> = edit(Option.None) { mut h =>
+        let .Some(w) = h.core.next_decode() else { return .None }
+        match std.mem.replace(mut h.waiting, Option.None) {
+            .Some(data) => .Some(Job { data, w })
+            .None => {
+                h.core.decoding = false
+                .None
+            }
+        }
+    }
+    let .Some(j) = job else { return }
+    if (peek() { h => .Some(h.decoder) }) is .Some(q) { Mac.on_queue(q, std.hot.box_new_shared<Job>(move j), Mac.cb_decode()) }
+}
+
+/// On the decoder queue. Only re-encoded pixels survive, without filenames or metadata.
+@c_fn("gl_history_decode")
+pub fn on_decode(job: u64) {
+    provide { Env } {
+        let .Some(j) = std.hot.try_box_into_inner<Job>(job) else { return }
+        let image = ns.pooled() { decode(j.data) }
+        ns.Rt.release(j.data)
+        ns.main_async(std.hot.box_new_shared<Done>(Done { w: j.w, image }), Mac.cb_decoded())
+    }
+}
+
+@c_fn("gl_history_decoded")
+pub fn on_decoded(done: u64) {
+    provide { Env } {
+        let .Some(d) = std.hot.try_box_into_inner<Done>(done) else { return }
+        let t = now()
+        edit(()) { mut h =>
+            let picture: Option<Picture> = .None
+            if d.image is .Some(i) {
+                let key = h.next_key
+                h.next_key += 1
+                h.pixels.push(Pixels { key, png: i.png, thumb: i.thumb })
+                picture = .Some(Picture { key, width: i.width, height: i.height, cost: i.cost, digest: i.digest })
+            }
+            h.core.decoded(d.w, picture, t)
+        }
+        settle()
+        decode_next()
+    }
+}
+
+/// Puts a clip back on the Mac's pasteboard. Both change cursors move past the write, so history
+/// does not record it again and sync does not send it to the phone.
+fn restore(id: u64) -> bool needs { Env } {
+    if !polls() { return false }
+    let t = now()
+    edit(()) { mut h => h.core.store.expire(t) }
+    settle()
+    let clip: Option<Clip> = peek() { h => h.core.store.find(id) }
+    let .Some(c) = clip else { return false }
+    ns.pooled() {
+        let item = ns.Rt.autorelease(ns.Rt.new(Mac.item_cls()))
+        match c.content {
+            .Text(text) => if !wire.allowed(text) || !Mac.item_string(item, ns.text(text), ns.text(TEXT)) { return false }
+            .Image(p) => {
+                let .Some(px) = pixels(p.key) else { return false }
+                if !Mac.item_data(item, px.png, ns.text("public.png")) { return false }
+            }
+        }
+        let b = board()
+        let _ = Mac.clear_board(b)
+        if !Mac.write(b, lime.Kit.one(lime.Kit.array_cls(), item)) { return false }
+        let version = Mac.version(b)
+        edit(()) { mut h => h.core.seen = version }
+        Mac.event(5, std.bytes.of_str("$version"))
+        true
+    }
+}
+
+fn pixels(key: u64) -> Option<Pixels> needs { Env } {
+    peek() { h =>
+        for p in h.pixels { if p.key == key { return .Some(p) } }
+        .None
+    }
+}
+
+// Menu
+
+pub fn shortcut_on() -> bool needs { Env } { read(false) { h => h.hotkey != 0 } }
+
+pub fn rows() -> Vec<state.Row> needs { Env } {
+    let on = enabled()
+    let keep = state.toggle("Keep Clipboard History", TOGGLE, on)
+    keep.subtitle = "Up to 30 items in memory for one hour"
+    let items: Vec<state.Row> = [move keep]
+    if on {
+        let open = state.item("Browse Clipboard…", BROWSE)
+        if !shortcut_on() { open.subtitle = "⌥V unavailable. Open from this menu." }
+        items.push(move open)
+        items.push(state.item("Clear History", CLEAR))
+    }
+    [state.Row { title: "Smart Clipboard", symbol: "clipboard", enabled: true, kind: .Submenu, children: move items }]
+}
+
+pub fn status() -> Vec<(str, str)> needs { Env } {
+    [("smartClipboard", "${enabled()}"), ("clipboardShortcut", "${shortcut_on()}")]
+}
+
+pub fn act(id: u64) needs { Env } {
+    match id {
+        TOGGLE => if enabled() { set_enabled(false) } else { enable() }
+        BROWSE => open_browser()
+        CLEAR => clear()
+        _ => {}
+    }
+}
+
+/// Asks before turning history on. The question opens after the caller returns.
+pub fn enable() needs { Env } { if !enabled() { ns.main_modal(0, Mac.cb_ask()) } }
+
+priv fn set_enabled(on: bool) needs { Env } {
+    configure(on)
+    if (peek() { h => .Some(h.prefs) }) is .Some(p) { Mac.set_flag(p, on, ns.text(PREFERENCE)) }
+    Mac.changed()
+}
+
+@c_fn("gl_history_ask")
+pub fn on_ask(ctx: u64) {
+    provide { Env } {
+        if enabled() { return }
+        let yes = ns.pooled() {
+            let alert = ns.Rt.autorelease(ns.Rt.new(Mac.alert_cls()))
+            Mac.message(alert, ns.text("Keep recent copies on this Mac?"))
+            Mac.detail(alert, ns.text("Save new text and images copied here or received from your Galaxy for up to one hour, even when offline. Images can contain private information. Turning history off clears all entries."))
+            let _ = Mac.alert_button(alert, ns.text("Enable History"))
+            let _ = Mac.alert_button(alert, ns.text("Cancel"))
+            Mac.activate(Mac.app(Mac.app_cls()), true)
+            Mac.run_modal(alert) == 1000
+        }
+        if yes { set_enabled(true) }
+    }
+}
+
+// One system shortcut, without event taps or keyboard monitoring
+
+priv const KEY_CLASS: u32 = 0x6B657962   // 'keyb'
+priv const HOTKEY_PRESSED: u32 = 5
+priv const DIRECT_OBJECT: u32 = 0x2D2D2D2D
+priv const HOTKEY_TYPE: u32 = 0x686B6964  // 'hkid'
+priv const KEY_ID: HotKey = HotKey { signature: 0x474C4348, id: 1 }
+priv const V_KEY: u32 = 9
+priv const OPTION: u32 = 2048
+priv const NOT_HANDLED: i32 = -9874
+
+/// Listens for the shortcut without claiming it.
+fn listen() -> bool needs { Env } {
+    let handler = Ref { v: 0 }
+    let kind = EventKind { class: KEY_CLASS, kind: HOTKEY_PRESSED }
+    if Mac.install_handler(Mac.event_target(), Mac.cb_hotkey(), 1, kind, 0, mut handler) != 0 { return false }
+    edit(()) { mut h => h.handler = handler.v }
+    true
+}
+
+priv fn register() needs { Env } {
+    if !listen() { return }
+    let key = Ref { v: 0 }
+    if Mac.register_key(V_KEY, OPTION, KEY_ID, Mac.event_target(), 0, mut key) == 0 {
+        edit(()) { mut h => h.hotkey = key.v }
+    } else {
+        unregister()
+    }
+}
+
+fn unregister() needs { Env } {
+    let old: (u64, u64) = edit((0, 0)) { mut h => (std.mem.replace(mut h.hotkey, 0), std.mem.replace(mut h.handler, 0)) }
+    if old.0 != 0 { let _ = Mac.unregister_key(old.0) }
+    if old.1 != 0 { let _ = Mac.remove_handler(old.1) }
+}
+
+@c_fn("gl_history_hotkey")
+pub fn on_hotkey(next: u64, event: u64, ctx: u64) -> i32 {
+    provide { Env } {
+        let key = HotKey { signature: 0, id: 0 }
+        if event == 0 || Mac.event_key(event, DIRECT_OBJECT, HOTKEY_TYPE, .None, 8, .None, mut key) != 0 { return NOT_HANDLED }
+        if key != KEY_ID { return NOT_HANDLED }
+        ns.pooled() { open_browser() }
+        0
+    }
+}

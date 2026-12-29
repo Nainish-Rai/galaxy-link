@@ -1,0 +1,59 @@
+/// `photos`: phone photos on request, the webcam preview and the optional camera sink.
+Package {
+    name: "photos"
+    caps: [.Clock, .Random]
+    test_caps: [.Fs, .Env]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "state" }
+        Dep { name: "lime", allow_ffi: true }
+        Dep { name: "share", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "wire" }]
+    ffi: Ffi {
+        symbols: [
+            "CFRelease", "CFRunLoopRunInMode", "CGBitmapContextCreate", "CGBitmapContextCreateImage",
+            "CGColorSpaceCreateDeviceRGB", "CGContextFillRect", "CGContextSetRGBFillColor",
+            "CGImageDestinationAddImage", "CGImageDestinationCreateWithData", "CGImageDestinationFinalize",
+            "CGImageGetHeight", "CGImageGetWidth", "CGImageSourceCopyPropertiesAtIndex",
+            "CGImageSourceCreateImageAtIndex", "CGImageSourceCreateThumbnailAtIndex",
+            "CGImageSourceCreateWithData", "CGImageSourceGetCount", "CGImageSourceGetStatus",
+            "CGImageSourceGetStatusAtIndex", "CGImageSourceGetType", "NSAlert", "NSApplication", "NSArray",
+            "NSBundle", "NSMutableData", "NSMutableDictionary", "NSNumber", "NSPanel", "NSProgressIndicator",
+            "NSRunLoop", "NSString", "NSTimer", "NSURL", "NSWindow", "NSWorkspace", "OSSystemExtensionManager",
+            "OSSystemExtensionRequest", "URL", "activateIgnoringOtherApps:",
+            "activationRequestForExtension:queue:", "addButtonWithTitle:", "addClip",
+            "addObserver:selector:name:object:", "addTimer:forMode:", "bezierPath", "boolValue", "bottomAnchor",
+            "bundleIdentifier", "bundlePath", "bundleVersion", "bundleWithPath:",
+            "buttonWithImage:target:action:", "cell", "cellSizeForBounds:", "center", "centerXAnchor",
+            "centerYAnchor", "class_addMethod", "close", "compare:options:",
+            "constraintEqualToAnchor:constant:", "constraintEqualToConstant:", "count",
+            "deactivationRequestForExtension:queue:", "dictionary", "dispatch_async_f", "dispatch_queue_create",
+            "fileURLWithPath:", "getBytes:length:", "gl_app_*", "gl_photos_*", "initWithCGImage:size:",
+            "initWithContentRect:styleMask:backing:defer:", "invalidate", "isEnabled", "isFlipped",
+            "isKindOfClass:", "isUninstalling", "layer", "leadingAnchor", "length", "lineToPoint:",
+            "longLongValue", "mainBundle", "mainRunLoop", "makeKeyAndOrderFront:", "moveToPoint:",
+            "notificationCenter", "numberWithBool:", "numberWithLongLong:", "object", "objectAtIndex:",
+            "objectForKey:", "path", "performClick:", "propertiesRequestForExtension:queue:",
+            "removeFromSuperview", "removeObserver:", "restoreGraphicsState", "runModal", "saveGraphicsState",
+            "setAccessibilitySelected:", "setActive:", "setBackgroundColor:", "setBordered:",
+            "setContentMinSize:", "setContentView:", "setCornerRadius:", "setDelegate:",
+            "setDisplayedWhenStopped:", "setImagePosition:", "setInformativeText:", "setKeyEquivalent:",
+            "setLineCapStyle:", "setLineJoinStyle:", "setMasksToBounds:", "setMessageText:",
+            "setObject:forKey:", "setReleasedWhenClosed:", "setRestorable:", "setSharingType:", "setStyle:",
+            "setTag:", "setTitleVisibility:", "setTitlebarAppearsTransparent:",
+            "setTranslatesAutoresizingMaskIntoConstraints:", "setWantsLayer:", "sharedApplication",
+            "sharedManager", "sharedWorkspace", "startAnimation:", "stopAnimation:", "submitRequest:", "tag",
+            "timerWithTimeInterval:target:selector:userInfo:repeats:", "topAnchor", "trailingAnchor",
+            "widthAnchor",
+        ]
+        macos: Link {
+            c_sources: ["camera.c"]
+            c_flags: ["-Wall", "-Wextra", "-Werror"]
+            frameworks: [
+                "AppKit", "CoreGraphics", "CoreMedia", "CoreMediaIO", "CoreVideo", "ImageIO", "Security", "SystemExtensions",
+            ]
+        }
+    }
+}

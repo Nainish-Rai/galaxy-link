@@ -1,0 +1,272 @@
+/// `auto`: three automations that start off or only ask. Everything runs on the main thread, except
+/// Apple events, which run on one serial queue.
+///
+/// ```
+/// auto.start()                       auto.stop()                  auto.clear()    // session ended
+/// auto.pause_observe(phone, hands_free)                           // call states, `.None` when unknown
+/// auto.proximity_observe(nearby, radio_ready, hands_free_connected)
+/// auto.presence_configure(on)                                     // the phone reports its signal and may lock
+/// auto.proximity_reset()                                          // the link restarted, or sleep
+/// auto.hotspot_configure(enabled)    auto.hotspot_allow_alerts(on) auto.receive(line)
+/// auto.hotspot_request()             auto.hotspot_feedback()      auto.hotspot_ready()
+/// auto.hotspot_category()            auto.hotspot_respond(response) -> bool
+/// auto.lock_rows()
+/// auto.pause_rows() auto.proximity_rows() auto.hotspot_rows()     auto.act(id)    auto.status()
+/// ```
+///
+/// Callers provide `auto.Mac`.
+namespace auto
+
+pub const PAUSE_TOGGLE: u64 = 700
+pub const PAUSE_WEB: u64 = 701
+pub const PAUSE_ALLOW: u64 = 702
+pub const LOCK_TOGGLE: u64 = 710
+pub const LOCK_SETTINGS: u64 = 711
+pub const LOCK_CANCEL: u64 = 712
+pub const LOCK_NOW: u64 = 713
+pub const LOCK_LIMIT: u64 = 714
+/// Plus the position in `DISTANCES`.
+pub const LOCK_DISTANCE: u64 = 730
+pub const HOTSPOT_REQUEST: u64 = 720
+pub const HOTSPOT_OFFERS: u64 = 721
+
+pub const HOTSPOT_CATEGORY: str = "local.galaxylink.hotspot"
+priv const REQUEST_ACTION: str = "requestHotspot"
+priv const DEFAULT_ACTION: str = "com.apple.UNNotificationDefaultActionIdentifier"
+
+priv const PAUSE_KEY: str = "PauseMacMediaOnCalls"
+priv const WEB_KEY: str = "PauseBrowserMediaOnCalls"
+priv const LOCK_KEY: str = "GalaxyProximityLock"
+priv const METERS_KEY: str = "GalaxyProximityMeters"
+/// How much weaker than typical the signal is here, in dB.
+priv const OFFSET_KEY: str = "GalaxyProximityOffset"
+priv const OFFER_KEY: str = "OfferHotspotWhenOffline"
+
+/// What the logic needs. The public functions add the real `Desk`.
+bundle Glue = { ns.Rt, Ax, Os, lime.Kit, objc.BlockSys, objc.DarwinBlockRuntime, Desk }
+
+/// The edges tests must not reach: the real clock, input, lock, warning and players.
+service Desk {
+    fn uptime() -> f64
+    /// Whether this app has a way to lock the screen.
+    fn trusted() -> bool
+    fn recent_input() -> bool
+    /// Asks macOS to lock, wherever the phone is. `locked` tells whether it did.
+    fn lock_now() -> bool
+    /// The keyboard shortcut, for when that did not work.
+    fn lock_keys() -> bool
+    fn locked() -> bool
+    fn warn(text: str)
+    fn unwarn()
+    fn warned() -> bool
+    fn players(web: bool) -> Vec<Player>
+}
+
+struct Auto {
+    prefs: ns.Obj
+    target: ns.Obj
+    worker: ns.Obj
+    /// The worker's paused players, touched only on its queue.
+    held: u64
+    monitor: Option<ns.Obj> = .None
+    stopped: bool = false
+    sleeping: bool = false
+    screens_asleep: bool = false
+    inactive: bool = false
+    // Calls
+    window: CallWindow = CallWindow {}
+    phone: Option<str> = .None
+    hands_free: Option<str> = .None
+    /// Names one call, so late work for an earlier one stops.
+    generation: u64 = 1
+    pause_said: str = ""
+    /// Names the running call timer. 0 is none.
+    call_tick: u64 = 0
+    // Proximity
+    near: Proximity = Proximity {}
+    range: Range = Range {}
+    /// The phone answers `presence` and may send `lockMac`.
+    presence: bool = false
+    /// When measuring a new limit began.
+    measuring: Option<f64> = .None
+    /// Lock requests already handled, newest last.
+    lock_ids: Vec<str> = []
+    /// Requests from the phone waiting to learn whether the screen locked.
+    lock_waiting: Vec<str> = []
+    /// Keeps macOS from slowing the timer while it matters.
+    activity: Option<ns.Obj> = .None
+    /// When Bluetooth to the phone ended.
+    lost_at: f64 = 0.0
+    /// The last changes, for working out why the Mac did or did not lock. No content, no locations.
+    lock_log: Vec<str> = []
+    nearby: bool = false
+    radio: bool = false
+    linked: bool = false
+    lock_said: str = ""
+    lock_tick: u64 = 0
+    panel: Option<ns.Obj> = .None
+    counter: Option<ns.Obj> = .None
+    hotspot: Hotspot = Hotspot {}
+    next: u64 = 1
+}
+
+fn read<R: ?Discard>(move or: R, f: |Auto| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box<Auto, R>(ns.Rt.cell_get(ns.CELL_AUTO), f) ?? or
+}
+fn edit<R: ?Discard>(move or: R, f: |mut Auto| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box_mut<Auto, R>(ns.Rt.cell_get(ns.CELL_AUTO), f) ?? or
+}
+
+fn flag(key: str) -> bool needs { ns.Rt, Os } {
+    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
+    match p { .Some(d) => Os.get_flag(d, ns.text(key)), .None => false }
+}
+priv fn set_flag(key: str, on: bool) needs { ns.Rt, Os } {
+    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
+    if p is .Some(d) { Os.set_flag(d, on, ns.text(key)) }
+}
+
+fn number(key: str) -> i64 needs { ns.Rt, Os } {
+    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
+    match p { .Some(d) => Os.get_int(d, ns.text(key)), .None => 0 }
+}
+fn set_number(key: str, v: i64) needs { ns.Rt, Os } {
+    let p: Option<ns.Obj> = read(.None) { a => .Some(a.prefs) }
+    if p is .Some(d) { Os.set_int(d, v, ns.text(key)) }
+}
+fn meters() -> i64 needs { ns.Rt, Os } {
+    let saved = number(METERS_KEY)
+    for m in DISTANCES { if m == saved { return m } }
+    DEFAULT_METERS
+}
+/// The signal loss beyond which the phone counts as far.
+fn lock_limit() -> i64 needs { ns.Rt, Os } { limit_for(meters(), number(OFFSET_KEY)) }
+
+/// What `workspace:` listens for. The constants' values equal their names.
+const WATCHED: [str; 6] = [
+    "NSWorkspaceWillSleepNotification", "NSWorkspaceDidWakeNotification", "NSWorkspaceScreensDidSleepNotification",
+    "NSWorkspaceScreensDidWakeNotification", "NSWorkspaceSessionDidResignActiveNotification", "NSWorkspaceSessionDidBecomeActiveNotification",
+]
+
+fn do_start() needs { Glue } { ns.pooled() { do_start_with(Os.standard(Os.defaults_cls()), true) } }
+
+/// `start` with explicit preferences. Without `system` it watches neither Wi-Fi nor sleep, which
+/// suits isolated runs.
+fn do_start_with(prefs: ns.Obj, system: bool) needs { Glue } {
+    if ns.Rt.cell_get(ns.CELL_AUTO) != 0 { return }
+    let .Some(target) = make_target() else { return }
+    let a = Auto {
+        prefs: ns.Rt.retain(prefs), target, worker: Ax.serial_queue(c"local.galaxylink.call-pause", .None)
+        held: std.hot.box_new_shared<HeldList>(HeldList { items: [] })
+    }
+    a.hotspot.offers = match Os.get_any(prefs, ns.text(OFFER_KEY)) { .Some(_) => Os.get_flag(prefs, ns.text(OFFER_KEY)), .None => true }
+    ns.Rt.cell_set(ns.CELL_AUTO, std.hot.box_new<Auto>(move a))
+    if !system { return }
+    let center = Os.notices(Os.workspace(Os.workspace_cls()))
+    for name in WATCHED {
+        Os.watch(center, target, ns.sel("workspace:"), ns.text(name), .None)
+    }
+    watch_wifi()
+}
+
+priv fn make_target() -> Option<ns.Obj> needs { ns.Rt, Os } {
+    let .Some(c) = ns.begin("GLAutomations") else {
+        // A second start in one process, which only tests do.
+        return match ns.class_named("GLAutomations") { .Some(c) => .Some(ns.Rt.new(c)), .None => .None }
+    }
+    let _ = Os.add_method(c, ns.sel("workspace:"), Os.cb_workspace(), c"v@:@")
+    let _ = Os.add_method(c, ns.sel("keepUnlocked:"), Os.cb_cancel(), c"v@:@")
+    .Some(ns.finish(c))
+}
+
+fn do_stop() needs { Glue } {
+    ns.pooled() {
+        let old: Option<(ns.Obj, Option<ns.Obj>)> = edit(.None) { mut a =>
+            a.stopped = true
+            .Some((a.target, std.mem.replace(mut a.monitor, .None)))
+        }
+        let .Some(o) = old else { return }
+        Os.unwatch(Os.notices(Os.workspace(Os.workspace_cls())), o.0)
+        if o.1 is .Some(m) {
+            Os.stop_paths(m)
+            Os.nw_release(m)
+        }
+        abandon()
+        do_proximity_reset()
+        do_clear()
+    }
+}
+
+/// The authenticated session ended. Only the hotspot request belongs to it: a lost link says
+/// nothing about a call, and proximity watches Bluetooth itself.
+fn do_clear() needs { Glue } {
+    run(edit([]) { mut a =>
+        // The verdict on the distance stays: losing the link is when it matters.
+        a.presence = false
+        a.range.asked = ""
+        a.measuring = .None
+        a.hotspot.clear()
+    })
+}
+
+fn do_act(id: u64) needs { Glue } {
+    ns.pooled() {
+        match id {
+            PAUSE_TOGGLE => toggle_pause()
+            PAUSE_WEB => toggle_web()
+            PAUSE_ALLOW => authorize()
+            LOCK_TOGGLE => toggle_lock()
+            LOCK_SETTINGS => if Os.url(Os.url_cls(), ns.text("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")) is .Some(u) {
+                let _ = Os.open(Os.workspace(Os.workspace_cls()), u)
+            }
+            LOCK_CANCEL => cancel_lock()
+            LOCK_NOW => ask_to_lock()
+            LOCK_LIMIT => measure_limit()
+            HOTSPOT_REQUEST => do_hotspot_request()
+            HOTSPOT_OFFERS => toggle_offers()
+            _ => if id >= LOCK_DISTANCE && id < LOCK_DISTANCE + DISTANCES.len() { choose_distance(DISTANCES[id - LOCK_DISTANCE]) }
+        }
+    }
+}
+
+fn do_status() -> Vec<(str, str)> needs { Glue } {
+    ns.pooled() {
+        let pausing = flag(PAUSE_KEY)
+        let locking = flag(LOCK_KEY)
+        let away = meters()
+        read([]) { a =>
+            [
+                ("callPauseEnabled", "$pausing"), ("callPauseWatching", "${a.window.in_call()}")
+                ("proximityLockEnabled", "$locking"), ("proximityLockArmed", "${a.near.phase == .Armed}")
+                ("proximityLockPending", "${a.near.counting()}"), ("proximityFar", "${a.range.far}")
+                ("proximitySignal", "${-(a.range.median() ?? 0)}"), ("proximityMeters", "$away")
+                ("lockLog", "\"${std.text.join(a.lock_log, "; ")}\"")
+                ("hotspotEnabled", "${a.hotspot.enabled}"), ("hotspotWaiting", "${a.hotspot.waiting()}")
+                ("hotspotOffers", "${a.hotspot.offers}")
+            ]
+        }
+    }
+}
+
+@c_fn("gl_auto_workspace")
+pub fn on_workspace(this: ns.Obj, cmd: ns.Sel, notice: Option<ns.Obj>) {
+    provide { Mac, RealDesk } { ns.pooled() { if notice is .Some(n) { workspace_changed(ns.str_of(Os.name(n))) } } }
+}
+
+fn workspace_changed(name: str) needs { Glue } {
+    edit(()) { mut a =>
+        match name {
+            "NSWorkspaceWillSleepNotification" => a.sleeping = true
+            "NSWorkspaceDidWakeNotification" => a.sleeping = false
+            "NSWorkspaceScreensDidSleepNotification" => a.screens_asleep = true
+            "NSWorkspaceScreensDidWakeNotification" => a.screens_asleep = false
+            "NSWorkspaceSessionDidResignActiveNotification" => a.inactive = true
+            "NSWorkspaceSessionDidBecomeActiveNotification" => a.inactive = false
+            _ => {}
+        }
+    }
+    // Displays may sleep during a call without ending it.
+    if !name.starts_with("NSWorkspaceScreens") { abandon() }
+    do_proximity_reset()
+    Os.app_changed()
+}

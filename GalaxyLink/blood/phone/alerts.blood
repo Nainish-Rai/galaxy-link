@@ -1,0 +1,494 @@
+/// Forwarded alerts and what the Mac may do with them. The Mac receives short-lived tokens for one
+/// reply and one dismissal, never a notification key or an intent.
+namespace phone
+
+pub struct Note {
+    pub pkg: str = ""
+    pub own: str = ""
+    pub secret: bool = false
+    pub ongoing: bool = false
+    /// A group summary or a foreground service.
+    pub service: bool = false
+    pub transport: bool = false
+}
+
+/// Whether an app's notification may be forwarded at all.
+pub fn alert_allowed(n: Note) -> bool {
+    if n.pkg.len() == 0 || n.pkg == n.own || n.pkg == "android" || n.pkg == "com.android.systemui" { return false }
+    if n.secret || n.ongoing || n.service || n.transport { return false }
+    let name = std.text.ascii_lower_str(n.pkg)
+    for word in ["authenticator", "password", "bitwarden", "banking", "keepass", "authy", "wallet", "otp"] {
+        if name.contains(word) { return false }
+    }
+    true
+}
+
+/// The phone's switches and session at the moment of a call. `route` is 0 without a session.
+pub struct Now {
+    pub elapsed: u64 = 0
+    pub route: u64 = 0
+    pub own: str = ""
+    /// The notification listener is bound.
+    pub bound: bool = false
+    /// Android 12 or later.
+    pub modern: bool = false
+    pub sync: bool = false
+    pub alerts: bool = false
+    pub preview: bool = false
+    pub replies: bool = false
+    pub dismiss: bool = false
+    pub continuity: bool = false
+    pub v2: bool = false
+}
+
+priv fn Now.replies_allowed(n: Now) -> bool { n.modern && n.bound && n.sync && n.alerts && n.preview && n.replies }
+priv fn Now.replies_on(n: Now) -> bool { n.continuity && n.replies_allowed() }
+priv fn Now.dismiss_allowed(n: Now) -> bool { n.bound && n.sync && n.alerts && n.dismiss }
+priv fn Now.dismiss_on(n: Now) -> bool { n.v2 && n.dismiss_allowed() }
+
+/// One notification action. Java interns each `PendingIntent` as a nonzero `intent`.
+pub struct Button {
+    pub intent: i64 = 0
+    /// How many text inputs it has.
+    pub inputs: i64 = 0
+    /// Its first input takes free text under this key. Empty when it does not.
+    pub key: str = ""
+    pub semantic: i64 = 0
+    pub label: str = ""
+    /// A mutable intent of the posting app that needs no unlock and opens no activity.
+    pub usable: bool = false
+}
+
+/// A live notification.
+pub struct Post {
+    pub key: str = ""
+    pub note: Note = Note {}
+    /// Posted for this user, with extras, and not a call.
+    pub ordinary: bool = false
+    /// Posted by the app itself rather than on its behalf.
+    pub direct: bool = false
+    pub local_only: bool = false
+    pub clearable: bool = false
+    pub uid: i64 = 0
+    pub posted: i64 = 0
+    pub when: i64 = 0
+    /// At most 8192 characters. `oversize` says that either was longer.
+    pub title: Option<str> = .None
+    pub text: Option<str> = .None
+    pub oversize: bool = false
+    pub buttons: Vec<Button> = []
+}
+
+priv const HIDDEN: str = "New notification"
+priv const REPLY_MS: u64 = 600_000
+priv const DISMISS_MS: u64 = 86_400_000
+priv const MOST: u64 = 256
+
+/// The first 240 UTF-16 units, trimmed.
+priv fn head(s: Option<str>) -> str {
+    let .Some(t) = s else { return "" }
+    let units: u64 = 0
+    let end: u64 = 0
+    for c in t.chars() {
+        units += if c >= 0x10000 { 2 } else { 1 }
+        if units > 240 { break }
+        end += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    trimmed(t[0..end].clone())
+}
+
+/// The text the Mac may show, or none when the notification must stay on the phone.
+pub fn preview(n: Now, p: Post) -> Option<str> {
+    if !p.ordinary || !alert_allowed(Note { own: n.own.clone(), ..p.note.clone() }) { return .None }
+    let title = head(p.title)
+    let text = head(p.text)
+    if title.is_empty() && text.is_empty() { return .None }
+    let body = title.clone()
+    if !title.is_empty() && !text.is_empty() { body.push(" — ") }
+    body.push(text)
+    .Some(if n.preview && wire.allowed(body) { body } else { HIDDEN.clone() })
+}
+
+priv fn family(pkg: str) -> str {
+    if pkg == "com.whatsapp" { return "whatsapp" }
+    if pkg == "com.Slack" { return "slack" }
+    if pkg == "com.google.android.gm" { return "gmail" }
+    ""
+}
+
+/// The only free-text reply `p` offers. Never guesses which conversation, action or field was meant.
+priv fn reply_button(p: Post) -> Option<Button> {
+    if trimmed(p.title ?? "").is_empty() || p.local_only || !p.direct { return .None }
+    let found: Option<Button> = .None
+    for b in p.buttons {
+        if b.inputs == 0 { continue }
+        if found.is_some() || b.inputs != 1 || b.key.is_empty() || !b.usable || b.intent == 0 { return .None }
+        // SEMANTIC_ACTION_REPLY, or an unlabelled action whose text says so.
+        if b.semantic != 1 && (b.semantic != 0 || std.text.ascii_lower_str(trimmed(b.label)) != "reply") { return .None }
+        found = .Some(b.clone())
+    }
+    found
+}
+
+/// Identifies untruncated content, also while previews are off.
+priv fn fingerprint(n: Now, p: Post) -> Option<str> {
+    if !p.clearable || p.local_only || p.oversize || preview(n, p).is_none() { return .None }
+    let title = match p.title { .Some(t) => digest(t), .None => "" }
+    let text = match p.text { .Some(t) => digest(t), .None => "" }
+    .Some(digest("${p.note.pkg}\n${p.uid}\n${p.posted}\n${p.when}\n$title\n$text"))
+}
+
+priv struct Reply1 {
+    notice: str
+    token: str
+    route: u64
+    expires: u64
+    posted: i64
+    body: str
+    key: str
+    intent: i64
+    spent: bool = false
+}
+priv struct Dismiss1 { notice: str, token: str, route: u64, expires: u64, print: str }
+priv struct Mirror { id: str, hash: str, posted: i64, removed: bool = false }
+
+priv fn live(route: u64, expires: u64, n: Now) -> bool { route != 0 && route == n.route && n.elapsed < expires }
+
+priv fn Reply1.matches(t: Reply1, p: Post, body: str) -> bool {
+    match reply_button(p) {
+        .Some(b) => t.posted == p.posted && t.intent == b.intent && t.key == b.key && t.body == digest(body)
+        .None => false
+    }
+}
+
+/// The newest 256 forwarded alerts and their tokens.
+pub struct Alerts {
+    priv sent: Vec<Mirror> = []
+    priv pending: Option<Mirror> = .None
+    priv replies: Vec<Reply1> = []
+    priv dismissals: Vec<Dismiss1> = []
+    priv replied: Vec<Seen> = []
+    priv dismissed: Vec<Seen> = []
+    /// The accepted request that waits for a look at the live notifications.
+    priv reply: Option<(Reply1, str)> = .None
+    priv dismissal: Option<Dismiss1> = .None
+}
+
+/// The listener was bound or released.
+pub fn Alerts.reset(mut a: Alerts, unbound: bool) {
+    a.replies.clear()
+    a.dismissals.clear()
+    a.reply = .None
+    a.dismissal = .None
+    a.pending = .None
+    if unbound { a.sent.clear() }
+}
+
+priv fn Alerts.offer_reply(mut a: Alerts, n: Now, p: Post, id: str, body: str, fresh: str) -> str {
+    let old: Option<Reply1> = .None
+    for t in a.replies { if t.notice == id { old = .Some(t.clone()) } }
+    a.replies.retain { t => t.notice != id }
+    if !n.replies_on() || n.route == 0 || body == HIDDEN { return "" }
+    let .Some(b) = reply_button(p) else { return "" }
+    let next = Reply1 {
+        notice: id.clone(), token: fresh.clone(), route: n.route, expires: n.elapsed + REPLY_MS,
+        posted: p.posted, body: digest(body), key: b.key.clone(), intent: b.intent,
+    }
+    if old is .Some(t) { if live(t.route, t.expires, n) && t.matches(p, body) { next = t } }
+    if a.replies.len() >= MOST { let _ = a.replies.try_remove(0) }
+    let token = if next.spent { "" } else { next.token.clone() }
+    a.replies.push(next)
+    token
+}
+
+priv fn Alerts.offer_dismissal(mut a: Alerts, n: Now, p: Post, id: str, fresh: str) -> str {
+    let old: Option<Dismiss1> = .None
+    for t in a.dismissals { if t.notice == id { old = .Some(t.clone()) } }
+    a.dismissals.retain { t => t.notice != id }
+    if !n.dismiss_on() || n.route == 0 { return "" }
+    let .Some(print) = fingerprint(n, p) else { return "" }
+    let next = Dismiss1 { notice: id.clone(), token: fresh.clone(), route: n.route, expires: n.elapsed + DISMISS_MS, print }
+    if old is .Some(t) { if live(t.route, t.expires, n) && t.print == next.print { next = t } }
+    if a.dismissals.len() >= MOST { let _ = a.dismissals.try_remove(0) }
+    let token = next.token.clone()
+    a.dismissals.push(next)
+    token
+}
+
+/// The frame for a posted alert, or empty if there is nothing new to say. Follow with `queued`, or
+/// with `retract` when it could not be sent. Withdraws an earlier alert that may no longer be shown.
+pub fn Alerts.notice(mut a: Alerts, n: Now, app: str, p: Post, fresh: str, fresh_dismiss: str) -> std.bytes.Bytes {
+    a.pending = .None
+    let id = digest(p.key)
+    let .Some(body) = preview(n, p) else {
+        a.retract(id)
+        return std.bytes.Bytes.new()
+    }
+    let reply = a.offer_reply(n, p, id, body, fresh)
+    let dismiss = a.offer_dismissal(n, p, id, fresh_dismiss)
+    let kind = if n.v2 { family(p.note.pkg) } else { "" }
+    let next = Mirror { id: id.clone(), hash: digest("$body\n$reply\n$dismiss\n$kind"), posted: p.posted }
+    for m in a.sent {
+        if m.id == id && !m.removed && m.hash == next.hash { return std.bytes.Bytes.new() }
+    }
+    let f = Frame.new("notice")
+    f.text("id", id)
+    f.text("title", app)
+    f.text("body", body)
+    if !reply.is_empty() { f.text("replyToken", reply) }
+    if !dismiss.is_empty() { f.text("dismissToken", dismiss) }
+    if !kind.is_empty() { f.text("family", kind) }
+    a.pending = .Some(next)
+    f.done()
+}
+
+/// The last notice was accepted for sending.
+pub fn Alerts.queued(mut a: Alerts) {
+    let .Some(next) = a.pending.clone() else { return }
+    a.pending = .None
+    for i in 0..a.sent.len() {
+        if a.sent[i].id == next.id {
+            a.sent[i] = next
+            return
+        }
+    }
+    a.sent.push(next)
+    if a.sent.len() > MOST { let _ = a.sent.try_remove(0) }
+}
+
+/// The last notice could not be sent.
+pub fn Alerts.unsent(mut a: Alerts) {
+    let .Some(next) = a.pending.clone() else { return }
+    a.pending = .None
+    a.retract(next.id)
+}
+
+priv fn Alerts.retract(mut a: Alerts, id: str) {
+    a.replies.retain { t => t.notice != id }
+    a.dismissals.retain { t => t.notice != id }
+    for i in 0..a.sent.len() { if a.sent[i].id == id { a.sent[i].removed = true } }
+}
+
+/// A notification went away. A newer posting under the same key stays.
+pub fn Alerts.removed(mut a: Alerts, key: str, posted: i64) {
+    let id = digest(key)
+    for m in a.sent { if m.id == id && m.posted > posted { return } }
+    a.retract(id)
+}
+
+/// The next withdrawal the Mac has not heard about, or empty. Only an opaque ID outlives a session.
+pub fn Alerts.withdrawal(a: Alerts) -> std.bytes.Bytes {
+    for m in a.sent {
+        if m.removed {
+            let f = Frame.new("remove")
+            f.text("id", m.id)
+            return f.done()
+        }
+    }
+    std.bytes.Bytes.new()
+}
+pub fn Alerts.withdrawn(mut a: Alerts) {
+    for i in 0..a.sent.len() {
+        if a.sent[i].removed {
+            let _ = a.sent.try_remove(i)
+            return
+        }
+    }
+}
+
+/// Settings or the session changed. Answers whether `refresh` should see the live notifications.
+pub fn Alerts.changed(mut a: Alerts, n: Now) -> bool {
+    if !n.replies_allowed() { a.replies.clear() }
+    if !n.dismiss_allowed() { a.dismissals.clear() }
+    a.replies.retain { t => t.expires > n.elapsed }
+    a.dismissals.retain { t => t.expires > n.elapsed }
+    if n.route == 0 { return false }
+    if n.replies_on() { for t in a.replies { if !t.spent && t.route != n.route { return true } } }
+    if n.dismiss_on() { for t in a.dismissals { if t.route != n.route { return true } } }
+    false
+}
+
+priv fn renewal(kind: str, old: str, fresh: str) -> std.bytes.Bytes {
+    let f = Frame.new(kind)
+    f.text("id", old)
+    f.text("token", fresh)
+    f.done()
+}
+
+/// After a route change the Mac may still show the alert. Offers a new token for exactly the same
+/// posting. Follow a nonempty frame that was sent with `renewed` and the same arguments.
+pub fn Alerts.renew(a: Alerts, n: Now, p: Post, dismissal: bool, fresh: str) -> std.bytes.Bytes {
+    let id = digest(p.key)
+    if dismissal {
+        if !n.dismiss_on() { return std.bytes.Bytes.new() }
+        for t in a.dismissals {
+            if t.notice == id && !live(t.route, t.expires, n) && fingerprint(n, p) == .Some(t.print.clone()) {
+                return renewal("dismissRefresh", t.token, fresh)
+            }
+        }
+        return std.bytes.Bytes.new()
+    }
+    if !n.replies_on() { return std.bytes.Bytes.new() }
+    for t in a.replies {
+        if t.notice != id || t.spent || live(t.route, t.expires, n) { continue }
+        let .Some(body) = preview(n, p) else { continue }
+        if body != HIDDEN && t.matches(p, body) { return renewal("replyRefresh", t.token, fresh) }
+    }
+    std.bytes.Bytes.new()
+}
+pub fn Alerts.renewed(mut a: Alerts, n: Now, key: str, dismissal: bool, fresh: str) {
+    let id = digest(key)
+    if dismissal {
+        for i in 0..a.dismissals.len() {
+            if a.dismissals[i].notice == id {
+                a.dismissals[i].token = fresh.clone()
+                a.dismissals[i].route = n.route
+            }
+        }
+        return
+    }
+    for i in 0..a.replies.len() {
+        if a.replies[i].notice == id {
+            a.replies[i].token = fresh.clone()
+            a.replies[i].route = n.route
+        }
+    }
+}
+
+/// How far a request from the Mac got.
+pub enum Request {
+    /// Malformed or not from a capable session: no answer.
+    Drop,
+    Answer { id: str, reason: str },
+    /// Look at the live notifications next.
+    Look { id: str },
+}
+
+/// Lowercase only, so a request and its answer match without ambiguity.
+priv fn lower_uuid(s: str) -> bool { is_uuid(s) && std.text.ascii_lower_str(s) == s }
+
+priv fn space(c: u32) -> bool {
+    c == 0x20 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+pub fn reply_text(s: str) -> bool {
+    if s.len() > 4096 { return false }
+    let visible = false
+    for c in s.chars() {
+        if (c < 0x20 && c != 9 && c != 10 && c != 13) || (c >= 0x7f && c <= 0x9f) { return false }
+        if !hidden(c) && !space(c) { visible = true }
+    }
+    visible
+}
+
+@derive(Copy)
+priv enum Turn { Fresh, Stale, Full }
+/// Whether `id` is new, remembering it for 16 seconds. `now` and `at` are wall-clock times.
+priv fn turn(mut seen: Vec<Seen>, id: str, at: i64, now: i64, elapsed: u64) -> Turn {
+    seen.retain { s => s.expires > elapsed }
+    if at < now - 10000 || at > now + 5000 { return .Stale }
+    for s in seen { if s.id == id { return .Stale } }
+    if seen.len() >= MAX_RECENT { return .Full }
+    seen.push(Seen { id: id.clone(), expires: elapsed + WINDOW_MS })
+    .Fresh
+}
+
+pub fn Alerts.reply_request(mut a: Alerts, n: Now, line: [u8], now: i64) -> Request {
+    a.reply = .None
+    if n.route == 0 || !n.continuity { return .Drop }
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Drop }
+    let id = text_at(v, "id") ?? ""
+    if !lower_uuid(id) { return .Drop }
+    if !n.replies_on() { return .Answer { id, reason: "blocked" } }
+    let token = text_at(v, "token") ?? ""
+    let text = text_at(v, "text") ?? ""
+    let .Some(at) = int_at(v, "at") else { return .Answer { id, reason: "invalid" } }
+    if v.len() != 5 || (text_at(v, "kind") ?? "") != "reply" || !lower_uuid(token) || !reply_text(text) || broken_escape(line) {
+        return .Answer { id, reason: "invalid" }
+    }
+    match turn(mut a.replied, id, at, now, n.elapsed) {
+        .Fresh => {}
+        .Stale => return .Answer { id, reason: "expired" }
+        .Full => return .Answer { id, reason: "blocked" }
+    }
+    for i in 0..a.replies.len() {
+        if a.replies[i].token != token { continue }
+        if a.replies[i].spent || !live(a.replies[i].route, a.replies[i].expires, n) { break }
+        a.replies[i].spent = true
+        a.reply = .Some((a.replies[i].clone(), text))
+        return .Look { id }
+    }
+    .Answer { id, reason: "expired" }
+}
+
+/// Where the accepted reply goes: the notification's position, its intent and the text.
+pub fn Alerts.reply_target(mut a: Alerts, n: Now, posts: [Post]) -> Result<(u64, i64, str), str> {
+    let .Some(job) = std.mem.replace(mut a.reply, .None) else { return .Err("expired") }
+    let (t, text) = job
+    let at: Option<u64> = .None
+    for i in 0..posts.len() {
+        if digest(posts[i].key) == t.notice {
+            let .Some(body) = preview(n, posts[i]) else { return .Err("blocked") }
+            if body == HIDDEN { return .Err("blocked") }
+            if at.is_some() || !t.matches(posts[i], body) { return .Err("expired") }
+            at = .Some(i)
+        } else {
+            // A mutable intent shared between conversations may have changed its destination.
+            for b in posts[i].buttons { if b.intent == t.intent { return .Err("blocked") } }
+        }
+    }
+    let .Some(i) = at else { return .Err("expired") }
+    if !live(t.route, t.expires, n) { return .Err("expired") }
+    .Ok((i, t.intent, text))
+}
+
+pub fn reply_result(id: str, reason: str) -> std.bytes.Bytes {
+    let f = Frame.new("replyResult")
+    f.text("id", id)
+    f.flag("ok", reason == "sent")
+    f.text("reason", reason)
+    f.done()
+}
+
+/// A nonempty reason means the dismissal failed.
+pub fn Alerts.dismiss_request(mut a: Alerts, n: Now, line: [u8], now: i64) -> Request {
+    a.dismissal = .None
+    if n.route == 0 || !n.v2 { return .Drop }
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Drop }
+    let id = text_at(v, "id") ?? ""
+    if !lower_uuid(id) { return .Drop }
+    let refused: Request = .Answer { id: id.clone(), reason: "unavailable" }
+    let token = text_at(v, "token") ?? ""
+    let .Some(at) = int_at(v, "at") else { return refused }
+    if !n.dismiss_on() || v.len() != 4 || (text_at(v, "kind") ?? "") != "dismiss" || !lower_uuid(token) { return refused }
+    if !(turn(mut a.dismissed, id, at, now, n.elapsed) is .Fresh) { return refused }
+    for i in 0..a.dismissals.len() {
+        if a.dismissals[i].token != token { continue }
+        let t = a.dismissals[i].clone()
+        a.dismissals.retain { d => d.token != token }
+        if !live(t.route, t.expires, n) { return refused }
+        a.dismissal = .Some(t)
+        return .Look { id }
+    }
+    refused
+}
+
+/// The position of the one unchanged notification to cancel.
+pub fn Alerts.dismiss_target(mut a: Alerts, n: Now, posts: [Post]) -> Option<u64> {
+    let .Some(t) = std.mem.replace(mut a.dismissal, .None) else { return .None }
+    let at: Option<u64> = .None
+    for i in 0..posts.len() {
+        if digest(posts[i].key) != t.notice { continue }
+        if at.is_some() || fingerprint(n, posts[i]) != .Some(t.print.clone()) { return .None }
+        at = .Some(i)
+    }
+    if !live(t.route, t.expires, n) || !n.dismiss_on() { return .None }
+    at
+}
+
+pub fn dismiss_result(id: str, ok: bool) -> std.bytes.Bytes {
+    let f = Frame.new("dismissResult")
+    f.text("id", id)
+    f.flag("ok", ok)
+    f.done()
+}

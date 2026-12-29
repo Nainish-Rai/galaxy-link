@@ -1,0 +1,85 @@
+/// IOBluetooth, preferences and prompts, as far as hands-free needs them.
+namespace calls
+
+/// Provide this next to `ns.Rt` to call the package. Its operations are private.
+pub extern service Hf {
+    priv fn notify_app() = "gl_app_calls"
+    priv fn add_method(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @objc("new") priv fn new(c: ns.Cls) -> ns.Obj
+    @objc("alloc") priv fn alloc(c: ns.Cls) -> ns.Obj
+    @objc("instancesRespondToSelector:") priv fn instances_respond(c: ns.Cls, s: ns.Sel) -> bool
+    @objc("respondsToSelector:") priv fn responds(o: ns.Obj, s: ns.Sel) -> bool
+    @objc("intValue") priv fn int_value(n: ns.Obj) -> i32
+
+    @objc_class("IOBluetoothHandsFreeDevice") priv fn hands_free() -> ns.Cls
+    @objc("initWithDevice:delegate:") priv fn init_device(o: ns.Obj, phone: ns.Obj, delegate: ns.Obj) -> Option<ns.Obj>
+    @objc("setDelegate:") priv fn set_delegate(hf: ns.Obj, d: Option<ns.Obj>)
+    @objc("supportedFeatures") priv fn features(hf: ns.Obj) -> u32
+    @objc("setSupportedFeatures:") priv fn set_features(hf: ns.Obj, f: u32)
+    @objc("device") priv fn phone_of(hf: ns.Obj) -> Option<ns.Obj>
+    @objc("connect") priv fn connect(hf: ns.Obj)
+    @objc("disconnect") priv fn disconnect(hf: ns.Obj)
+    @objc("isConnected") priv fn is_connected(hf: ns.Obj) -> bool
+    @objc("isSCOConnected") priv fn sco(hf: ns.Obj) -> bool
+    @objc("indicator:") priv fn indicator(hf: ns.Obj, name: ns.Obj) -> i32
+    @objc("acceptCall") priv fn accept(hf: ns.Obj)
+    @objc("acceptCallOnPhone") priv fn accept_on_phone(hf: ns.Obj)
+    @objc("endCall") priv fn end_call(hf: ns.Obj)
+    @objc("transferAudioToComputer") priv fn audio_to_mac(hf: ns.Obj)
+    @objc("transferAudioToPhone") priv fn audio_to_phone(hf: ns.Obj)
+
+    @objc_class("IOBluetoothDevice") priv fn device_cls() -> ns.Cls
+    @objc("pairedDevices") priv fn paired(c: ns.Cls) -> Option<ns.Obj>
+    @objc("count") priv fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(a: ns.Obj, i: u64) -> ns.Obj
+    @objc("addressString") priv fn address(d: ns.Obj) -> Option<ns.Obj>
+    @objc("isPaired") priv fn is_paired(d: ns.Obj) -> bool
+    @objc("deviceClassMajor") priv fn major(d: ns.Obj) -> u32
+    @objc("isHandsFreeAudioGateway") priv fn is_gateway(d: ns.Obj) -> bool
+    @objc("name") priv fn name(d: ns.Obj) -> Option<ns.Obj>
+    @objc_class("IOBluetoothHostController") priv fn host_cls() -> ns.Cls
+    @objc("defaultController") priv fn host(c: ns.Cls) -> Option<ns.Obj>
+    @objc("addressAsString") priv fn host_address(h: ns.Obj) -> Option<ns.Obj>
+
+    @objc_class("NSUserDefaults") priv fn defaults_cls() -> ns.Cls
+    @objc("standardUserDefaults") priv fn standard(c: ns.Cls) -> ns.Obj
+    @objc("stringForKey:") priv fn get_text(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc("boolForKey:") priv fn get_flag(d: ns.Obj, k: ns.Obj) -> bool
+    @objc("setObject:forKey:") priv fn set_text(d: ns.Obj, v: ns.Obj, k: ns.Obj)
+    @objc("setBool:forKey:") priv fn set_flag(d: ns.Obj, v: bool, k: ns.Obj)
+    @objc("removeObjectForKey:") priv fn remove(d: ns.Obj, k: ns.Obj)
+
+    @objc_class("AVCaptureDevice") priv fn capture_cls() -> ns.Cls
+    @objc("requestAccessForMediaType:completionHandler:")
+    priv fn request_access(c: ns.Cls, media: ns.Obj, done: objc.ObjcBlock<fn(bool) -> ()>)
+    @objc_block("repeatable") priv fn access_block(f: bool -> ()) -> objc.ObjcBlock<fn(bool) -> ()>
+
+    @objc_class("NSAlert") priv fn alert_cls() -> ns.Cls
+    @objc("setMessageText:") priv fn set_message(a: ns.Obj, t: ns.Obj)
+    @objc("addButtonWithTitle:") priv fn add_button(a: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("setHasDestructiveAction:") priv fn destructive(b: ns.Obj, on: bool)
+    @objc("runModal") priv fn run_modal(a: ns.Obj) -> i64
+    @objc_class("NSURL") priv fn url_cls() -> ns.Cls
+    @objc("URLWithString:") priv fn url(c: ns.Cls, s: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSWorkspace") priv fn workspace_cls() -> ns.Cls
+    @objc("sharedWorkspace") priv fn workspace(c: ns.Cls) -> ns.Obj
+    @objc("openURL:") priv fn open(w: ns.Obj, u: ns.Obj) -> bool
+
+    @c_symbol("gl_calls_connected") priv fn cb_connected() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_calls_disconnected") priv fn cb_disconnected() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_calls_active") priv fn cb_active() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_calls_setup") priv fn cb_setup() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_calls_held") priv fn cb_held() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_calls_sco") priv fn cb_sco() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_calls_event") priv fn cb_event() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_calls_reconnect") priv fn cb_reconnect() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_calls_connect_timeout") priv fn cb_connect_timeout() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_calls_action_timeout") priv fn cb_action_timeout() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_calls_confirm") priv fn cb_confirm() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_calls_request") priv fn cb_request() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_calls_access") priv fn cb_access() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+priv fn text_or(o: Option<ns.Obj>, other: str) -> str needs { ns.Rt } {
+    match o { .Some(s) => ns.str_of(s), .None => other.clone() }
+}

@@ -156,6 +156,7 @@ final class PhoneMedia {
         catch (RuntimeException unavailable) {
             detach();
             inactive(false);
+            Bridge.retrySnapshot(app, "media");
             return null;
         }
         if (player == null) {

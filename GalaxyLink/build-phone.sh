@@ -9,12 +9,14 @@ config="$HOME/Library/Application Support/Galaxy Link"
 mkdir -p build
 out=$(mktemp -d "$PWD/build/android.XXXXXX")
 mkdir -p "$out"/{res/raw,gen,classes}
+mkdir -p "$out/assets"
+cp brand/HankenGrotesk.ttf brand/HankenGrotesk-OFL.txt "$out/assets/"
 cp "$config/mac.der" "$out/res/raw/mac.der"
 ip=$(ipconfig getifaddr en0 || true)
 printf 'package local.galaxylink; final class BuildSeed { static final String HOST="%s"; }\n' "$ip" > "$out/gen/BuildSeed.java"
 aapt2 compile --dir android/res -o "$out/base.zip"
 aapt2 compile --dir "$out/res" -o "$out/device.zip"
-aapt2 link -I "$jar" --manifest android/AndroidManifest.xml --java "$out/gen" -o "$out/app.apk" "$out/base.zip" "$out/device.zip"
+aapt2 link -A "$out/assets" -I "$jar" --manifest android/AndroidManifest.xml --java "$out/gen" -o "$out/app.apk" "$out/base.zip" "$out/device.zip"
 javac --release 8 -encoding UTF-8 -cp "$jar" -d "$out/classes" $(find android/src -name '*.java') "$out/gen/BuildSeed.java" "$out/gen/local/galaxylink/R.java"
 mkdir -p "$out/lib/arm64-v8a"
 (cd direct && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -buildmode=pie -o "$out/lib/arm64-v8a/libgalaxyp2p.so" .)

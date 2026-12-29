@@ -1,0 +1,95 @@
+/// Synthetic HFP indicators only.
+namespace state
+
+priv fn now(h: HandsFreeCall, action: CallAction) -> CallChoice { CallChoice { action, revision: h.revision() } }
+
+test "call controls and audio transitions of v1.6" {
+    let idle = Indicators {}
+    let incoming = Indicators { setup: 1 }
+    let active = Indicators { active: 1 }
+    let linked = Indicators { active: 1, sco: true }
+    let call = HandsFreeCall.new()
+    assert call.actions().is_empty()
+    assert !call.begin(now(call, .Mac))
+    assert !call.observe(incoming)
+    assert call.actions() == [CallAction.AnswerMac, .Answer, .Decline]
+    let direct = call.clone()
+    assert direct.begin(now(direct, .AnswerMac))
+    assert !direct.observe(Indicators { active: 1, setup: 1 })
+    assert !direct.observe(active) && direct.pending() == .Some(CallAction.AnswerMac)
+    assert !direct.observe(linked)
+    assert direct.mac_requested() && direct.actions() == [CallAction.Phone, .End]
+    assert direct.observe(idle)
+    assert !direct.mac_requested()
+    assert !direct.observe(incoming)
+    assert direct.begin(now(direct, .AnswerMac))
+    assert direct.expire(.AnswerMac) && !direct.mac_requested()
+    assert !direct.begin(now(call, .AnswerMac))
+    let previous = call.revision()
+    assert call.begin(CallChoice { action: .Answer, revision: previous })
+    assert !call.begin(CallChoice { action: .Decline, revision: previous })
+    assert call.actions().is_empty() && !call.mac_requested()
+    assert !call.observe(active)
+    assert call.actions() == [CallAction.Mac, .End] && call.pending() is .None
+    assert !call.expire(.Answer)
+
+    // Only an explicit request during this call can keep audio on the Mac.
+    let current = call.revision()
+    assert call.begin(CallChoice { action: .Mac, revision: current })
+    assert call.mac_requested() && call.actions().is_empty()
+    assert !call.observe(linked)
+    assert call.actions() == [CallAction.Phone, .End]
+    assert call.begin(now(call, .Phone))
+    assert !call.observe(active)
+    assert !call.mac_requested() && !call.begin(CallChoice { action: .Mac, revision: current })
+    assert call.begin(now(call, .Mac))
+    assert call.expire(.Mac) && !call.mac_requested()
+    assert call.observe(linked) // late SCO after timeout must return to phone
+    assert !call.observe(active)
+    assert call.begin(now(call, .Mac))
+    assert !call.observe(linked)
+    assert call.observe(idle)
+    assert call.pending() is .None && !call.mac_requested() && call.actions().is_empty()
+
+    // A new call with the same indicators cannot reuse the previous menu.
+    assert !call.observe(incoming)
+    assert !call.begin(CallChoice { action: .Decline, revision: previous })
+    assert call.begin(now(call, .Decline))
+    assert call.expire(.Decline)
+    assert !call.observe(active)
+    assert call.begin(now(call, .End))
+    assert call.expire(.End)
+    assert call.begin(now(call, .Mac))
+    assert call.observe(Indicators { active: 1, setup: 1 })
+    assert !call.mac_requested()
+    for flags in [Indicators { active: 1, setup: 1 }, Indicators { setup: 2 }, Indicators { setup: 3 },
+                  Indicators { active: 1, held: 1 }, Indicators { held: 2 }, Indicators { active: -1 }] {
+        let _ = call.observe(flags)
+        assert flags.state() == "unknown" && call.actions().is_empty()
+    }
+}
+
+test "rows carry the revision they were shown with, even across a reconnect" {
+    let h = HandsFreeCall.new()
+    assert h.action_rows().is_empty()
+    let _ = h.observe(Indicators { setup: 1 })
+    let rows = h.action_rows()
+    assert rows.len() == 3 && rows[0].title == "Answer on Mac" && rows[0].enabled && rows[0].action == 200
+    let .Some(old) = h.resolve(rows[2].action) else { assert false; return }
+    assert old.action == .Decline && call_confirmation(old.action).is_some()
+    h.reset()
+    let _ = h.observe(Indicators { setup: 1 })
+    assert !h.is_current(old) && !h.begin(old)
+    let fresh = h.action_rows()
+    let .Some(new) = h.resolve(fresh[2].action) else { assert false; return }
+    assert h.begin(new)
+    assert h.resolve(1) is .None && h.resolve(999) is .None
+}
+
+test "a reset drops the Mac audio request" {
+    let h = HandsFreeCall.new()
+    let _ = h.observe(Indicators { active: 1 })
+    assert h.begin(now(h, .Mac)) && h.mac_requested()
+    h.reset()
+    assert !h.mac_requested() && h.pending() is .None && h.state() == "idle"
+}

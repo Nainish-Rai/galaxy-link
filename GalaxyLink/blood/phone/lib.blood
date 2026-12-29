@@ -1,0 +1,98 @@
+/// The JNI entry points. A trap returns zero, which Java reads as null and then as "no".
+namespace phone
+
+extern service Jni {
+    fn length(env: u64, array: u64) -> i32 = "gl_jni_len"
+    fn read(env: u64, array: u64, at: i32, mut out: [u8]) -> i32 = "gl_jni_read"
+    fn make(env: u64, data: [u8]) -> u64 = "gl_jni_new"
+}
+
+priv fn bytes_of(env: u64, array: u64, at: i32, most: i32) -> Option<std.bytes.Bytes> needs { Jni } {
+    let total = Jni.length(env, array)
+    if at < 0 || at > total { return .None }
+    let n = std.num.min(total - at, most)
+    let data: Vec<u8> = Vec.filled<u8>(n.to_u64(), 0)
+    if n > 0 && Jni.read(env, array, at, mut data.items.slice_mut(0, n.to_u64())) == 0 { return .None }
+    let out = std.bytes.Bytes.with_capacity(n.to_u64())
+    out.push_bytes(data)
+    .Some(out)
+}
+
+@export("JNI_OnLoad")
+pub fn on_load(vm: u64, reserved: u64) -> i32 {
+    let _ = vm
+    let _ = reserved
+    0x0001_0006
+}
+
+/// The state handle, for the life of the process.
+@export("Java_local_galaxylink_Core_open")
+pub fn open(env: u64, cls: u64) -> u64 {
+    let _ = env
+    let _ = cls
+    std.hot.box_new_shared<App>(App {})
+}
+
+/// Whether the state survived. A trap inside `run` leaves it checked out for good.
+@export("Java_local_galaxylink_Core_usable")
+pub fn is_usable(env: u64, cls: u64, state: u64) -> u8 {
+    let _ = env
+    let _ = cls
+    if (std.hot.try_with_box<App, bool>(state) { s => true }) is .Some { 1 } else { 0 }
+}
+
+/// Stateful operations. Java holds a lock around it.
+@export("Java_local_galaxylink_Core_run")
+pub fn run_op(env: u64, cls: u64, state: u64, op: i32, input: u64) -> u64 {
+    let _ = cls
+    provide { Jni } {
+        let .Some(b) = bytes_of(env, input, 0, std.i32.MAX) else { return 0 }
+        let a = Args.new(b)
+        let out = std.hot.try_with_box_mut<App, Option<Reply>>(state) { mut s =>
+            let r = Reply.new()
+            try {
+                run(mut s, op, mut a, mut r)?
+                .Some(r)
+            } catch { std.Malformed { .. } => .None }
+        }
+        match out { .Some(.Some(r)) => Jni.make(env, r.view_of()), _ => 0 }
+    }
+}
+
+@export("Java_local_galaxylink_Core_ask")
+pub fn ask_op(env: u64, cls: u64, op: i32, input: u64) -> u64 {
+    let _ = cls
+    provide { Jni } {
+        let .Some(b) = bytes_of(env, input, 0, std.i32.MAX) else { return 0 }
+        let a = Args.new(b)
+        let r = Reply.new()
+        try { ask(op, mut a, mut r)? } catch { std.Malformed { .. } => return 0 }
+        Jni.make(env, r.view_of())
+    }
+}
+
+/// The text filter on UTF-8 bytes.
+@export("Java_local_galaxylink_Core_allowed")
+pub fn allowed_text(env: u64, cls: u64, text: u64) -> u8 {
+    let _ = cls
+    provide { Jni } {
+        if Jni.length(env, text) > 16384 { return 0 }
+        let .Some(b) = bytes_of(env, text, 0, 16384) else { return 0 }
+        let s = try { b.to_str()? } catch { std.Malformed { .. } => return 0 }
+        if wire.allowed(s) { 1 } else { 0 }
+    }
+}
+
+/// The frame for the chunk of `image` at `at`. Copies only that chunk out of the Java array.
+@export("Java_local_galaxylink_Core_chunk")
+pub fn chunk(env: u64, cls: u64, id: u64, diagnostic: u8, bluetooth: u8, image: u64, at: i32) -> u64 {
+    let _ = cls
+    provide { Jni } {
+        let .Some(name) = bytes_of(env, id, 0, 64) else { return 0 }
+        let name_text = try { name.to_str()? } catch { std.Malformed { .. } => return 0 }
+        let .Some(part) = bytes_of(env, image, at, chunk_size(bluetooth != 0).to_i32()) else { return 0 }
+        if part.len() == 0 { return 0 }
+        let size = Jni.length(env, image).to_u64()
+        Jni.make(env, image_chunk(name_text, diagnostic != 0, at.to_u64(), size, part).view_of())
+    }
+}

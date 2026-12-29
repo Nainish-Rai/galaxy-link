@@ -1,0 +1,189 @@
+/// JSON lines to and from the Mac.
+namespace phone
+
+/// Builds one newline-terminated object. `done` is empty when the frame is over the limit.
+pub struct Frame { priv b: std.bytes.Bytes }
+
+pub fn Frame.new(kind: str) -> Frame {
+    let b = std.bytes.Bytes.with_capacity(192)
+    b.push_str("{\"kind\":")
+    std.json.push_str(mut b, kind)
+    Frame { b: move b }
+}
+priv fn Frame.key(mut f: Frame, key: str) {
+    f.b.push_str(",\"")
+    f.b.push_str(key)
+    f.b.push_str("\":")
+}
+pub fn Frame.text(mut f: Frame, key: str, v: str) { f.key(key); std.json.push_str(mut f.b, v) }
+pub fn Frame.flag(mut f: Frame, key: str, v: bool) { f.key(key); f.b.push_str(if v { "true" } else { "false" }) }
+pub fn Frame.int(mut f: Frame, key: str, v: i64) { f.key(key); f.b.push_i64(v) }
+pub fn Frame.done(move f: Frame) -> std.bytes.Bytes {
+    f.b.push_str("}\n")
+    if f.b.len() > FRAME_LIMIT + 1 { return std.bytes.Bytes.new() }
+    f.b
+}
+
+/// A decoded line from the Mac. `Invalid` ends the session, `Ignored` does not.
+pub enum Inbound {
+    Invalid,
+    Ignored,
+    Ping,
+    Route { active: bool },
+    Control,
+    /// Older Macs leave out `continuity` and `v2`. An absent field keeps what the session already said.
+    Probe { address: Option<str>, continuity: Option<bool>, v2: Option<bool>, image: bool, presence: bool, deliveries: bool, extras: bool },
+    /// For the feature that owns `kind`, which reads the line itself.
+    Feature { kind: str },
+    /// `job` is empty for a text receipt.
+    Ack { job: str, progress: bool, diagnostic: bool, offset: i64 },
+    Clip { text: str },
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) { .Some(x) => x.as_str(), .None => .None }
+}
+priv fn flag_at(v: std.json.Value, key: str) -> Option<bool> {
+    match v.get_view(key) { .Some(x) => x.as_bool(), .None => .None }
+}
+priv fn int_at(v: std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) { .Some(x) => x.as_i64(), .None => .None }
+}
+
+pub fn inbound(line: [u8]) -> Inbound {
+    if line.len() > FRAME_LIMIT { return .Invalid }
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Invalid }
+    if !v.is_object() { return .Invalid }
+    let kind = text_at(v, "kind") ?? ""
+    if kind == "ping" { return .Ping }
+    if kind == "route" {
+        return match flag_at(v, "active") { .Some(active) => .Route { active }, .None => .Invalid }
+    }
+    if kind == "control" { return .Control }
+    if kind == "probe" {
+        let address: Option<str> = if v.get_view("pairingAddress") is .Some(_) { .Some(text_at(v, "pairingAddress") ?? "") } else { .None }
+        return .Probe {
+            address, continuity: offered(v, "continuity"), v2: offered(v, "v2"), image: flag_at(v, "imageTest") ?? false,
+            presence: flag_at(v, "presence") ?? false, deliveries: flag_at(v, "deliveries") ?? false,
+            extras: flag_at(v, "extras") ?? false,
+        }
+    }
+    if kind == "clip" { return .Clip { text: text_at(v, "text") ?? "" } }
+    if kind == "ack" {
+        if v.get_view("imageProgress") is .Some(_) {
+            return .Ack { job: text_at(v, "imageProgress") ?? "?", progress: true, diagnostic: false, offset: int_at(v, "offset") ?? -1 }
+        }
+        if v.get_view("imageTest") is .Some(_) { return .Ack { job: text_at(v, "imageTest") ?? "?", progress: false, diagnostic: true, offset: 0 } }
+        if v.get_view("image") is .Some(_) { return .Ack { job: text_at(v, "image") ?? "?", progress: false, diagnostic: false, offset: 0 } }
+        return .Ack { job: "", progress: false, diagnostic: false, offset: 0 }
+    }
+    for known in FEATURES { if kind == known { return .Feature { kind } } }
+    .Ignored
+}
+
+priv const FEATURES: [str; 15] = [
+    "reply", "dismiss", "hotspot", "photoRequest", "webcam", "handoff", "handoffResult", "presence", "lockResult", "toggle",
+    "dropStart", "dropChunk", "dropEnd", "dropAck", "dropCancel",
+]
+
+/// None when absent. Anything but `true` counts as no.
+priv fn offered(v: std.json.Value, key: str) -> Option<bool> {
+    if v.get_view(key).is_some() { .Some(flag_at(v, key) ?? false) } else { .None }
+}
+
+@derive(Copy)
+pub struct Health {
+    pub battery: i64 = -1
+    pub alerts: bool = false
+    pub auto: bool = false
+    pub previews: bool = false
+    pub clipboard: bool = false
+    pub continuity: bool = false
+    pub replies: bool = false
+    pub drop: bool = false
+    pub handoff: bool = false
+    pub v2: bool = false
+    pub dismiss: bool = false
+    pub photos: bool = false
+    pub hotspot: bool = false
+    pub webcam: bool = false
+    /// Only sent to a Mac that said it understands it.
+    pub presence: bool = false
+}
+
+pub fn status_frame(h: Health) -> std.bytes.Bytes {
+    let f = Frame.new("status")
+    f.int("battery", h.battery)
+    f.flag("alerts", h.alerts)
+    f.flag("auto", h.auto)
+    f.flag("previews", h.previews)
+    f.flag("clipboard", h.clipboard)
+    f.flag("continuity", h.continuity)
+    f.flag("replies", h.continuity && h.replies)
+    f.flag("drop", h.continuity && h.drop)
+    f.flag("handoff", h.continuity && h.handoff)
+    f.flag("v2", h.v2)
+    f.flag("dismiss", h.v2 && h.dismiss)
+    f.flag("photos", h.v2 && h.photos)
+    f.flag("hotspot", h.v2 && h.hotspot)
+    f.flag("webcam", h.v2 && h.webcam)
+    if h.v2 && h.presence { f.flag("presence", true) }
+    f.done()
+}
+
+/// Bytes per image chunk. Bluetooth uses small ones so the heartbeat still gets through.
+pub fn chunk_size(bluetooth: bool) -> u64 { if bluetooth { 4096 } else { 32768 } }
+
+pub fn image_start(id: str, diagnostic: bool) -> std.bytes.Bytes {
+    let f = Frame.new(if diagnostic { "imageTest" } else { "image" })
+    f.text("id", id)
+    f.flag("start", true)
+    f.done()
+}
+
+pub fn image_chunk(id: str, diagnostic: bool, offset: u64, size: u64, part: [u8]) -> std.bytes.Bytes {
+    let f = Frame.new(if diagnostic { "imageTest" } else { "image" })
+    f.text("id", id)
+    f.int("offset", offset.to_i64())
+    f.int("size", size.to_i64())
+    // The base64 alphabet needs no JSON escaping.
+    f.key("data")
+    f.b.push_byte('"')
+    f.b.push_str(std.enc.base64_str(part, .Standard))
+    f.b.push_byte('"')
+    f.done()
+}
+
+/// Whether a JSON line escapes half of a surrogate pair. The parser repairs that, but text that the
+/// Mac wrote wrongly is refused, never repaired.
+pub fn broken_escape(line: [u8]) -> bool {
+    let i: u64 = 0
+    let high = false
+    while i < line.len() {
+        if line[i] != '\\' {
+            if high { return true }
+            i += 1
+            continue
+        }
+        if i + 5 < line.len() && line[i + 1] == 'u' {
+            let unit = hex_unit(line[i + 2..i + 6])
+            let low = unit >= 0xDC00 && unit < 0xE000
+            if low != high { return true }
+            high = unit >= 0xD800 && unit < 0xDC00
+            i += 6
+        } else {
+            if high { return true }
+            i += 2
+        }
+    }
+    high
+}
+
+priv fn hex_unit(b: [u8]) -> u32 {
+    let n: u32 = 0
+    for c in b {
+        let d: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if (c | 32) >= 'a' && (c | 32) <= 'f' { ((c | 32) - 'a').to_u32() + 10 } else { return 0 }
+        n = n * 16 + d
+    }
+    n
+}

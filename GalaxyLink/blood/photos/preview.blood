@@ -1,0 +1,145 @@
+/// The Galaxy Webcam window: a local Wi-Fi preview with no recording.
+namespace photos
+
+@derive(Copy)
+struct Preview {
+    /// Retained. The views below belong to it.
+    window: ns.Obj
+    image: ns.Obj
+    detail: ns.Obj
+    title: ns.Obj
+    instructions: ns.Obj
+    stop: ns.Obj
+}
+
+priv const VIDEO_VIEW: str = "GLWebcamView"
+
+/// Shows the window, asking the phone first when there is no session.
+pub fn show_preview() needs { Host } {
+    if !read(false, { p => p.video.active() }) && !start_webcam() { return }
+    ns.pooled() {
+        if preview() is .None {
+            let made = make_preview()
+            Kit.center(made.window)
+            edit(()) { mut p => p.preview = .Some(made) }
+            update_detail()
+        }
+        if preview() is .Some(w) { bring(w.window) }
+    }
+}
+
+priv fn preview() -> Option<Preview> needs { ns.Rt } { peek() { p => p.preview } }
+
+/// Keeps the window at the user's chosen size when the phone changes orientation.
+@c_fn("gl_photos_no_size")
+pub fn no_size(this: ns.Obj, cmd: ns.Sel) -> ns.Size { ns.Size { w: -1.0, h: -1.0 } }
+
+priv fn video_class() -> ns.Cls needs { ns.Rt, Kit, lime.Kit } {
+    if ns.class_named(VIDEO_VIEW) is .Some(c) { return c }
+    let .Some(c) = ns.begin_sub("NSImageView", VIDEO_VIEW) else { return lime.Kit.image_view_cls() }
+    let _ = Kit.add_size(c, ns.sel("intrinsicContentSize"), Kit.cb_no_size(), c"{CGSize=dd}@:")
+    ns.register(c)
+    c
+}
+
+/// Builds the window without showing it.
+fn make_preview() -> Preview needs { Host } {
+    let target = read(Option<ns.Obj>.None) { p => .Some(p.target) } ?? ns.text("")
+    let window = Kit.init_window(ns.Rt.alloc(Kit.window_cls()), ns.rect(0.0, 0.0, 640.0, 588.0), 15, 2, false)
+    dress(window, "Galaxy Webcam", target)
+    Kit.min_size(window, ns.Size { w: 440.0, h: 300.0 })
+    let root = lime.surface(.Raised, 0.0)
+    Kit.set_content(window, root)
+    let title = lime.plain_label("Galaxy Webcam", 22.0, .Semibold, .Fg)
+    let stage = lime.surface(.Surface, 24.0)
+    let view = ns.Rt.autorelease(ns.Rt.new(video_class()))
+    Kit.wants_layer(view, true)
+    if Kit.layer(view) is .Some(l) {
+        Kit.corner(l, 24.0)
+        Kit.masks(l, true)
+    }
+    lime.Kit.image_scaling(view, 3)
+    lime.Kit.ax_label(view, .Some(ns.text("Galaxy camera preview")))
+    let prompt = lime.plain_label("Choose a camera on your Galaxy", 18.0, .Semibold, .Fg)
+    let about = wrapping("Open the webcam request in Galaxy Link on your phone and select the front or rear camera.")
+    lime.Kit.align(about, CENTER)
+    let detail = wrapping("")
+    let stop = lime.button("Cancel request", .Primary, .Some(target), .Some(ns.sel("stop:")))
+    Kit.key(stop, ns.text("\x1b"))
+    for v in [title, stage, view, prompt, about, detail, stop] {
+        Kit.autoresizing(v, false)
+        lime.Kit.add_subview(root, v)
+    }
+    pin(Kit.leading(title), Kit.leading(stage), 0.0)
+    pin(Kit.top(title), Kit.top(root), 8.0)
+    pin(Kit.top(stage), Kit.top(root), 56.0)
+    pin(Kit.leading(stage), Kit.leading(root), 24.0)
+    pin(Kit.trailing(stage), Kit.trailing(root), -24.0)
+    pin(Kit.bottom(stage), Kit.top(stop), -24.0)
+    pin(Kit.top(view), Kit.top(stage), 0.0)
+    pin(Kit.bottom(view), Kit.bottom(stage), 0.0)
+    pin(Kit.leading(view), Kit.leading(stage), 0.0)
+    pin(Kit.trailing(view), Kit.trailing(stage), 0.0)
+    pin(Kit.mid_x(prompt), Kit.mid_x(stage), 0.0)
+    pin(Kit.mid_y(prompt), Kit.mid_y(stage), -24.0)
+    pin(Kit.mid_x(about), Kit.mid_x(stage), 0.0)
+    pin(Kit.top(about), Kit.bottom(prompt), 8.0)
+    Kit.active(Kit.fixed(Kit.width(about), 320.0), true)
+    pin(Kit.leading(detail), Kit.leading(stage), 0.0)
+    pin(Kit.trailing(detail), Kit.leading(stop), -16.0)
+    pin(Kit.mid_y(detail), Kit.mid_y(stop), 0.0)
+    pin(Kit.bottom(stop), Kit.bottom(root), -24.0)
+    pin(Kit.trailing(stop), Kit.trailing(stage), 0.0)
+    Kit.active(Kit.fixed(Kit.width(stop), 144.0), true)
+    Preview { window, image: view, detail, title: prompt, instructions: about, stop }
+}
+
+priv fn wrapping(text: str) -> ns.Obj needs { lime.Ui } {
+    let l = lime.Kit.wrapping_label(lime.Kit.field_cls(), ns.text(text))
+    lime.Kit.set_font(l, lime.font(14.0, .Regular))
+    lime.Kit.text_color(l, lime.color(.Fg2))
+    l
+}
+
+priv fn pin(a: ns.Obj, b: ns.Obj, by: f64) needs { Kit } { Kit.active(Kit.equal(a, b, by), true) }
+
+priv fn show_starting() needs { ns.Rt, lime.Kit } {
+    let .Some(w) = preview() else { return }
+    lime.Kit.set_text(w.title, ns.text("Starting camera…"))
+    lime.Kit.set_text(w.instructions, ns.text("Keep the webcam screen open on your Galaxy."))
+    lime.Kit.set_title(w.stop, ns.text("Stop webcam"))
+}
+
+priv fn hide_instructions() needs { ns.Rt, lime.Kit } {
+    let .Some(w) = preview() else { return }
+    lime.Kit.set_hidden(w.instructions, true)
+    lime.Kit.set_hidden(w.title, true)
+}
+
+/// Shows a decoded frame, taking over the `CGImage`.
+priv fn show_frame(cg: ns.Obj) needs { ns.Rt, Kit, Im, lime.Kit } {
+    let i = ns.Rt.autorelease(picture(cg))
+    if preview() is .Some(w) { lime.Kit.set_image(w.image, .Some(i)) }
+}
+
+priv fn update_detail() needs { ns.Rt, lime.Kit } {
+    let .Some(w) = preview() else { return }
+    let now = read("") { p => p.video.detail(p.camera.text()) }
+    if ns.str_of(lime.Kit.text(w.detail)) != now { lime.Kit.set_text(w.detail, ns.text(now)) }
+}
+
+priv fn forget_preview() needs { ns.Rt, Kit } {
+    let old = edit(Option<Preview>.None) { mut p => std.mem.replace(mut p.preview, .None) }
+    if old is .Some(w) {
+        Kit.set_delegate(w.window, .None)
+        let _ = ns.Rt.autorelease(w.window)
+    }
+}
+
+/// Blanks and closes the window without treating it as the user's click.
+priv fn close_preview() needs { ns.Rt, Kit, lime.Kit } {
+    let .Some(w) = preview() else { return }
+    lime.Kit.set_image(w.image, .None)
+    forget_preview()
+    Kit.close(w.window)
+}

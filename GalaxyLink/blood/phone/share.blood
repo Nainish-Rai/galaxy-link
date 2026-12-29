@@ -1,0 +1,59 @@
+/// Copy detection and the clipboard send rules.
+namespace phone
+
+/// The rest of `s` after an optional "to clipboard" or "to the clipboard" tail is removed.
+priv fn without_target(s: str) -> str {
+    if s.ends_with(" to clipboard") { return s[0..s.len() - 13].clone() }
+    if s.ends_with(" to the clipboard") { return s[0..s.len() - 17].clone() }
+    s.clone()
+}
+
+/// 1 for a text copy, 2 for an image copy, 0 for anything else. Only explicit copy buttons and
+/// confirmations match, never arbitrary screen content.
+pub fn copy_event(clicked: bool, label: str) -> i64 {
+    let s = std.text.ascii_lower_str(trimmed(label))
+    if !clicked && (s.ends_with(".") || s.ends_with("!")) { s = s[0..s.len() - 1].clone() }
+    s = without_target(s)
+    for object in ["image", "photo", "picture", "screenshot"] {
+        if clicked && s == "copy $object" { return 2 }
+        if !clicked && (s == "$object copied" || s == "$object has been copied" || s == "copied $object") { return 2 }
+    }
+    if clicked { return if s == "copy" || s == "copy text" || s == "copy link" || s == "copy link address" { 1 } else { 0 } }
+    if s == "copied" || s == "text copied" || s == "link copied" { 1 } else { 0 }
+}
+
+@derive(Copy)
+pub struct Clip {
+    pub automatic: bool = false
+    pub image_only: bool = false
+    pub empty: bool = false
+    pub sensitive: bool = false
+    /// Placed there by this app.
+    pub from_mac: bool = false
+    pub image: bool = false
+    pub uri: bool = false
+    /// Milliseconds: when it was copied, the oldest copy wanted, the last automatic one, now.
+    pub time: i64 = 0
+    pub since: i64 = 0
+    pub last: i64 = 0
+    pub now: i64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum ClipChoice { Refuse, Empty, Wait, Sensitive, Image, Text }
+
+pub fn clip_choice(c: Clip) -> ClipChoice {
+    if c.empty { return if c.automatic { .Wait } else { .Empty } }
+    if c.automatic && (c.time < c.since || c.time == c.last || c.now - c.time > 3000 || c.from_mac) { return .Wait }
+    if c.sensitive { return .Sensitive }
+    if c.image_only && !c.uri { return .Wait }
+    if c.image || c.uri { .Image } else { .Text }
+}
+
+/// The clip frame, or empty for text the filter refuses.
+pub fn clip_frame(text: str) -> std.bytes.Bytes {
+    if !wire.allowed(text) { return std.bytes.Bytes.new() }
+    let f = Frame.new("clip")
+    f.text("text", text)
+    f.done()
+}

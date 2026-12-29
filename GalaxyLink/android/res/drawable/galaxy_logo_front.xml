@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from brand/galaxy-link.svg by brand/build-icons.sh. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1344" android:viewportHeight="1344">
+    <group android:translateX="672" android:translateY="672">
+        <path android:strokeWidth="83" android:strokeColor="#6DD9FF"
+            android:pathData="M-65 -127V-20C-65 70 -28 107 62 107H127C217 107 254 70 254 -20V-127C254 -217 217 -254 127 -254H62C-28 -254 -65 -217 -65 -127Z"/>
+        <path android:strokeWidth="83" android:strokeColor="#FFFFFF"
+            android:pathData="M-127 -65H-20C70 -65 107 -28 107 62V127C107 217 70 254 -20 254H-127C-217 254 -254 217 -254 127V62C-254 -28 -217 -65 -127 -65Z"/>
+        <path android:strokeWidth="83" android:strokeColor="#6DD9FF"
+            android:pathData="M-65 -127V-20"/>
+    </group>
+</vector>

@@ -1,0 +1,18 @@
+/// `pairing`: the Mac's identity, and meeting a new phone over a QR code.
+Package {
+    name: "pairing"
+    caps: [.Fs, .Random, .Clock]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "wire" }
+        Dep { name: "tlslink", allow_ffi: true, caps: [.Fs] }
+    ]
+    ffi: Ffi {
+        symbols: ["gl_pair_*", "gl_app_pairing"]
+        macos: Link {
+            c_sources: ["pair.c"]
+            c_flags: ["-Wall", "-Wextra", "-Werror"]
+            frameworks: ["Foundation", "Network", "Security"]
+        }
+    }
+}

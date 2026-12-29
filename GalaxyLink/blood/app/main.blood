@@ -1,0 +1,11 @@
+/// The installed app. It takes no options: every path below is fixed.
+namespace app
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return 1 }
+    provide { Mac } {
+        let bundle = ns.pooled() { ns.str_of(Kit.bundle_path(Kit.main_bundle(Kit.bundle_cls()))) }
+        launch(Config { dir: "$home/Library/Application Support/Galaxy Link", helper: "$bundle/Contents/MacOS/galaxyp2p" })
+    }
+}

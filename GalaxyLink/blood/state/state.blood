@@ -1,0 +1,32 @@
+/// `state`: the app's decisions with no I/O. Callers pass in time, random IDs and the pasteboard
+/// version, and carry out the returned effects.
+///
+/// - `menu.blood`: menu rows as data.
+/// - `controls.blood`: media, finder and call controls over the data link (action IDs 100–199).
+/// - `handsfree.blood`: hands-free call state and its rows (action IDs 200–299).
+/// - `image.blood`: assembly of an incoming picture.
+/// - `discovery.blood`: signed rendezvous packets for `direct`.
+namespace state
+
+/// 8-4-4-4-12 hexadecimal digits, either case.
+pub fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let b = s.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (b == '-') { return false }
+        if !dash && std.enc.hex_nibble(b) is .None { return false }
+    }
+    true
+}
+
+/// The value of `key`, or `.None` when it is missing or not JSON of that type.
+priv fn json_str(c: std.json.Cursor, key: str) -> Option<str> {
+    try { .Some(c.field(key)?.as_str()?) } catch { std.json.Bad { .. } => .None }
+}
+priv fn json_flag(c: std.json.Cursor, key: str) -> bool {
+    try { c.field(key)?.as_bool()? } catch { std.json.Bad { .. } => false }
+}
+priv fn json_int(c: std.json.Cursor, key: str) -> Option<i64> {
+    try { .Some(c.field(key)?.as_i64()?) } catch { std.json.Bad { .. } => .None }
+}

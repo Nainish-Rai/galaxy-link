@@ -1,0 +1,84 @@
+/// `app`: the Galaxy Link menu bar app.
+Package {
+    name: "app"
+    entry: "app.main"
+    caps: [.Fs, .Env, .Clock, .Random]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "wire" }
+        Dep { name: "state" }
+        Dep { name: "tlslink", allow_ffi: true, caps: [.Fs] }
+        Dep { name: "pairing", allow_ffi: true, caps: [.Fs, .Random, .Clock] }
+        Dep { name: "ble", allow_ffi: true }
+        Dep { name: "calls", allow_ffi: true }
+        Dep { name: "lime", allow_ffi: true }
+        Dep { name: "share", allow_ffi: true }
+        Dep { name: "notices", allow_ffi: true, caps: [.Clock, .Random] }
+        Dep { name: "photos", allow_ffi: true, caps: [.Clock, .Random] }
+        Dep { name: "auto", allow_ffi: true }
+        Dep { name: "history", allow_ffi: true }
+        Dep { name: "panel", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "gl_app_*", "CGColorSpaceCreateDeviceRGB", "CGDataProviderCreateWithCFData", "CGImageCreate", "dataForType:", // tests
+            "menuWillOpen:", "removePersistentDomainForName:", "menuDidClose:", "row:", "numberOfItems", "itemAtIndex:", "title", "subtitle", "isEnabled", "state", "isSeparatorItem", "isSectionHeader", "image", // tests
+            "accessibilityDescription", "submenu", "delegate", "view", "subviews", "segmentCount", "toolTipForSegment:", // tests
+            "imageForSegment:", "isEnabledForSegment:", "initWithData:", "pixelsWide", "pixelsHigh", "hasAlpha", // tests
+            "performClick:", "menuNeedsUpdate:", "keyEquivalent", // tests
+            "NSWindow", "initWithContentRect:styleMask:backing:defer:", "setReleasedWhenClosed:", "contentView", // tests
+            "center", "close", "setContentView:", "setSharingType:", "makeKeyAndOrderFront:", "superview", "initWithCGImage:size:", // pairing window
+            "layoutSubtreeIfNeeded", "NSAppearance", "appearanceNamed:", "setAppearance:", "bitmapImageRepForCachingDisplayInRect:", "cacheDisplayInRect:toBitmapImageRep:", "writeToFile:atomically:", "sharingType", "intrinsicContentSize", // tests
+            "NSPopover", "setBehavior:", "setAnimates:", "setContentViewController:", "setContentSize:", "isShown", "performClose:",
+            "showRelativeToRect:ofView:preferredEdge:", "window", "makeKeyWindow", "popUpMenuPositioningItem:atLocation:inView:",
+            "highlightedItem", "cancelTracking", "NSEvent", "mouseLocation", "convertPointFromScreen:", "convertPoint:fromView:",
+            "supermenu", "indexOfItemWithSubmenu:", "itemWithTag:", "setKeyEquivalent:", "setKeyEquivalentModifierMask:",
+            "setServicesProvider:", "activateIgnoringOtherApps:", "currentEvent", "type", "modifierFlags", "sendActionOn:", "bounds",
+            "imageNamed:", "setAccessibilityDescription:", "notificationCenter", "addObserver:selector:name:object:", "removeObserver:",
+            "setCategoryIdentifier:", "categoryIdentifier", "setNotificationCategories:", "setByAddingObject:", "actionIdentifier",
+            "notification", "request", "identifier", "copy", "body",
+            "_Block_copy", "CFRelease", "CGImageForProposedRect:context:hints:", "CGImageGetHeight",
+            "CGImageGetWidth", "CGImageSourceCopyPropertiesAtIndex", "CGImageSourceCreateImageAtIndex",
+            "CGImageSourceCreateWithData", "CGImageSourceGetCount", "CGImageSourceGetStatus",
+            "CGImageSourceGetStatusAtIndex", "CGImageSourceGetType", "NSAlert", "NSApplication", "NSArray",
+            "NSBitmapImageRep", "NSBundle", "NSDictionary", "NSFileHandle", "NSImage", "NSMenu", "NSMenuItem",
+            "NSNetService", "NSNumber", "NSPasteboard", "NSPasteboardItem", "NSPipe", "NSSegmentedControl", "NSStatusBar",
+            "NSTask", "NSTimer", "NSURL", "NSUserDefaults", "NSView", "NSWorkspace", "TIFFRepresentation",
+            "UNMutableNotificationContent", "UNNotificationRequest", "UNUserNotificationCenter", "URLWithString:",
+            "_dispatch_source_type_signal", "addButtonWithTitle:", "addItem:",
+            "addNotificationRequest:withCompletionHandler:", "addSubview:", "arrayWithObject:", "authorizationStatus",
+            "autorelease", "availableData", "boolForKey:", "bundlePath", "button", "changeCount", "class_addMethod",
+            "clearContents", "closeAndReturnError:", "count", "currentNotificationCenter", "dictionary",
+            "dictionaryWithObject:forKey:", "dispatch_async_f", "dispatch_queue_create", "dispatch_resume",
+            "dispatch_set_context", "dispatch_source_create", "dispatch_source_set_event_handler_f",
+            "fileHandleForReading", "fileHandleForWriting", "fileHandleWithNullDevice", "fileURLWithPath:",
+            "generalPasteboard", "getBytes:length:", "getDeliveredNotificationsWithCompletionHandler:",
+            "getNotificationSettingsWithCompletionHandler:", "imageWithSystemSymbolName:accessibilityDescription:",
+            "initWithCGImage:", "initWithDomain:type:name:port:", "initWithFrame:", "initWithPasteboard:",
+            "initWithSuiteName:", "initWithTitle:", "initWithTitle:action:keyEquivalent:", "invalidate", "isRunning",
+            "launchAndReturnError:", "length", "longLongValue", "mainBundle", "numberWithBool:", "objectAtIndex:",
+            "objectForKey:", "openURL:", "pasteboardWithName:", "pasteboardWithUniqueName", "pipe", "publish",
+            "releaseGlobally", "removeAllDeliveredNotifications", "removeAllItems", "removeAllPendingNotificationRequests",
+            "removeDeliveredNotificationsWithIdentifiers:", "removePendingNotificationRequestsWithIdentifiers:",
+            "representationUsingType:properties:", "requestAuthorizationWithOptions:completionHandler:",
+            "requestWithIdentifier:content:trigger:", "run", "runModal",
+            "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", "sectionHeaderWithTitle:",
+            "selectedSegment", "separatorItem", "setAction:", "setActivationPolicy:", "setArguments:",
+            "setAutoenablesItems:", "setAutoresizingMask:", "setBody:", "setBool:forKey:", "setData:forType:",
+            "setDelegate:", "setEnabled:", "setEnabled:forSegment:", "setExecutableURL:", "setHasDestructiveAction:",
+            "setImage:", "setImage:forSegment:", "setLabel:forSegment:", "setMenu:", "setMessageText:",
+            "setReadabilityHandler:", "setSegmentCount:", "setSegmentDistribution:", "setSegmentStyle:",
+            "setStandardError:", "setStandardInput:", "setStandardOutput:", "setState:", "setString:forType:",
+            "setSubmenu:", "setSubtitle:", "setTag:", "setTag:forSegment:", "setTarget:", "setLength:", "setImagePosition:", "setTemplate:",
+            "setTerminationHandler:", "setTitle:", "setToolTip:", "setToolTip:forSegment:",
+            "setTrackingMode:", "setView:", "sharedApplication", "sharedWorkspace", "signal", "standardUserDefaults",
+            "statusItemWithLength:", "stop", "stringForType:", "systemStatusBar", "tag", "tagForSegment:", "terminate",
+            "terminate:", "types", "writeObjects:",
+        ]
+        macos: Link {
+            c_sources: ["present.c", "qr.c"]
+            frameworks: ["AppKit", "ImageIO", "CoreGraphics", "UserNotifications", "CoreImage"]
+        }
+    }
+}

@@ -1,0 +1,551 @@
+/// Validating and normalizing one line. A frame is rebuilt with sorted, unique, plainly spelled
+/// keys and no spacing, so no later parser can read a different message kind out of it. Output
+/// matches Go's `encoding/json` byte for byte, which is what the Go transport sends.
+namespace wire
+
+pub struct Frame {
+    pub kind: str
+    /// The normalized line with its newline.
+    pub data: std.bytes.Bytes
+    /// The decoded size of a `dropChunk` payload, else 0. Bluetooth allows `MAX_BLE_CHUNK`.
+    pub chunk: u64 = 0
+}
+
+/// Not a position: the JSON is malformed.
+priv const BAD: u64 = 0xffff_ffff_ffff_ffff
+/// Go refuses deeper nesting.
+priv const MAX_DEPTH: u64 = 10000
+
+/// A top-level member. An escaped key was decoded into the side buffer, which `key` then indexes.
+@derive(Copy)
+priv struct Field { key: u64, key_end: u64, value: u64, value_end: u64, escaped: bool, spaced: bool }
+
+priv struct Parsed {
+    fields: Vec<Field>
+    side: std.bytes.Bytes
+    /// Whether the line already is its own normal form.
+    normal: bool
+}
+
+/// Validates and normalizes one line. `None` when this sender may not send it.
+pub fn frame(line: [u8], from_phone: bool) -> Option<Frame> {
+    if line.len() > MAX_LINE || !std.bytes.is_valid_utf8(line) { return .None }
+    let .Some(p) = parse(line) else { return .None }
+    let .Some(kind) = field(line, p, "kind") else { return .None }
+    let name = std.bytes.Bytes.new()
+    if !text(line, kind, mut name) { return .None }
+    let .Some(k) = Kind.of(name.view_of()) else { return .None }
+    let strict_values: Option<Strict> = if k.sender is .Probe | .Status | .Notice | .Exact { strict(line, mut p) } else { .None }
+    let chunk: u64 = 0
+    let ok = match k.sender {
+        .Either => true
+        .Probe => !from_phone && (match strict_values { .Some(s) => valid_probe(line, p, s), .None => false })
+        .Status => from_phone && (match strict_values { .Some(s) => valid_status(line, p, s), .None => false })
+        .Notice => from_phone && (!extended(line, p) || (match strict_values { .Some(s) => valid_notice(line, p, s), .None => false }))
+        .Exact => (match strict_values { .Some(s) => valid_message(line, p, s, k.name, from_phone, mut chunk), .None => false })
+        .Phone => from_phone
+        .Switch => !from_phone && switch_value(line, p)
+        .Control => !from_phone && control(line, p)
+    }
+    if !ok { return .None }
+    let respell = if strict_values is .Some(s) { k.sender == .Exact && !(p.normal && s.plain) } else { false }
+    let data = if respell {
+        let .Some(s) = strict_values else { return .None }
+        rebuild_strict(line, p, s)
+    } else if p.normal {
+        let same = std.bytes.Bytes.with_capacity(line.len() + 1)
+        same.push_bytes(line)
+        same
+    } else {
+        rebuild(line, move p)
+    }
+    if data.len() > MAX_LINE { return .None }
+    data.push_byte('\n')
+    .Some(Frame { kind: k.name, data: move data, chunk })
+}
+
+/// Whether `line` is a complete, unambiguous control command: exactly the five known keys, once
+/// each. The phone separately checks freshness and the current target.
+pub fn valid_control(line: [u8]) -> bool {
+    if line.len() > MAX_LINE || !std.bytes.is_valid_utf8(line) { return false }
+    match parse(line) { .Some(p) => control(line, p), .None => false }
+}
+
+// ---- Meaning -------------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum Sender { Either, Phone, Switch, Control, Probe, Status, Notice, Exact }
+
+priv struct Kind { name: str, sender: Sender }
+
+priv fn Kind.of(name: [u8]) -> Option<Kind> {
+    let text = try { std.bytes.to_str(name)? } catch { std.Malformed { .. } => return .None }
+    let sender: Sender = match text {
+        "clip" => .Either
+        "ack" => .Either
+        "wifi" => .Switch
+        "mobile" => .Switch
+        "probe" => .Probe
+        "control" => .Control
+        "notice" => .Notice
+        "remove" => .Phone
+        "status" => .Status
+        "test" => .Phone
+        "pong" => .Phone
+        "image" => .Phone
+        "imageTest" => .Phone
+        "media" => .Phone
+        "finder" => .Phone
+        "call" => .Phone
+        "controlResult" => .Phone
+        "dropStart" | "dropChunk" | "dropEnd" | "dropAck" | "dropCancel" | "handoff" | "handoffResult" | "reply"
+        | "replyResult" | "replyRefresh" | "photoRequest" | "photoThumb" | "photoResult" | "webcam" | "webcamState"
+        | "webcamFrame" | "hotspot" | "hotspotResult" | "presence" | "lockMac" | "lockResult" | "delivery" | "deliveryEnd" | "deliveryReset" | "ride" | "code" | "toggles" | "toggle" | "toggleResult" | "dismiss" | "dismissResult" | "dismissRefresh" => .Exact
+        _ => return .None
+    }
+    .Some(Kind { name: text, sender })
+}
+
+priv fn key_of(line: [u8], p: Parsed, f: Field) -> [u8] {
+    if f.escaped { p.side.view_range(f.key, f.key_end) } else { line[f.key..f.key_end] }
+}
+
+/// The last member called `name`, as Go's map decoding keeps it.
+priv fn field(line: [u8], p: Parsed, name: str) -> Option<Field> {
+    let i = p.fields.len()
+    while i > 0 {
+        i -= 1
+        if std.bytes.eq(key_of(line, p, p.fields[i]), name) { return .Some(p.fields[i]) }
+    }
+    .None
+}
+
+/// Appends the decoded string value of `f`. `null` decodes to nothing, other values are refused.
+priv fn text(line: [u8], f: Field, mut out: std.bytes.Bytes) -> bool {
+    if line[f.value] == 'n' { return true }
+    if line[f.value] != '"' { return false }
+    unescape(line, f.value + 1, f.value_end - 1, mut out)
+    true
+}
+
+/// Whether an alert uses anything 1.6 did not have.
+priv fn extended(line: [u8], p: Parsed) -> bool {
+    field(line, p, "replyToken").is_some() || field(line, p, "dismissToken").is_some() || field(line, p, "family").is_some()
+}
+
+priv fn switch_value(line: [u8], p: Parsed) -> bool {
+    match field(line, p, "enabled") {
+        .Some(f) => line[f.value] == 't' || line[f.value] == 'f'
+        .None => false
+    }
+}
+
+priv fn control(line: [u8], p: Parsed) -> bool {
+    if p.fields.len() != 5 { return false }
+    let seen: u32 = 0
+    let value = std.bytes.Bytes.with_capacity(40)
+    for f in p.fields {
+        value.clear()
+        let key = key_of(line, p, f)
+        let bit: u32 = if std.bytes.eq(key, "at") {
+            if !positive(line[f.value..f.value_end]) { return false }
+            1
+        } else {
+            if !text(line, f, mut value) { return false }
+            let v = value.view_of()
+            if std.bytes.eq(key, "kind") {
+                if !std.bytes.eq(v, "control") { return false }
+                2
+            } else if std.bytes.eq(key, "id") {
+                if !is_uuid(v) { return false }
+                4
+            } else if std.bytes.eq(key, "target") {
+                if !is_uuid(v) { return false }
+                8
+            } else if std.bytes.eq(key, "action") {
+                if !is_action(v) { return false }
+                16
+            } else { return false }
+        }
+        if seen & bit != 0 { return false }
+        seen |= bit
+    }
+    seen == 31
+}
+
+/// A plain integer in `1..=i64.MAX`. JSON already refused leading zeros.
+priv fn positive(d: [u8]) -> bool {
+    if d.len() > 19 { return false }
+    let n: u64 = 0
+    for b in d {
+        if b < '0' || b > '9' { return false }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    n > 0 && n <= 9223372036854775807
+}
+
+pub fn is_uuid(d: [u8]) -> bool {
+    if d.len() != 36 { return false }
+    for i in 0..36u64 {
+        let b = d[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if hex(b) > 15 { return false }
+    }
+    true
+}
+
+priv const ACTIONS: [str; 9] = [
+    "mediaPlay", "mediaPause", "mediaNext", "mediaPrevious", "ring", "stopRing", "answer", "decline", "hangup",
+]
+
+priv fn is_action(d: [u8]) -> bool {
+    for a in ACTIONS { if std.bytes.eq(d, a) { return true } }
+    false
+}
+
+// ---- JSON ----------------------------------------------------------------------------------
+
+/// Parses a whole line that must be one object. `line` is valid UTF-8.
+priv fn parse(line: [u8]) -> Option<Parsed> {
+    let p = Parsed { fields: Vec.with_capacity<Field>(8), side: std.bytes.Bytes.new(), normal: true }
+    let i = skip(line, 0)
+    if i >= line.len() || line[i] != '{' { return .None }
+    if i > 0 { p.normal = false }
+    i += 1
+    let first = true
+    loop {
+        let k = skip(line, i)
+        if k >= line.len() { return .None }
+        if k != i { p.normal = false }
+        if first && line[k] == '}' {
+            i = k + 1
+            break
+        }
+        first = false
+        if line[k] != '"' { return .None }
+        let end = string_end(line, k + 1)
+        if end == BAD { return .None }
+        let f = Field { key: k + 1, key_end: end - 1, value: 0, value_end: 0, escaped: false, spaced: false }
+        if !plain_key(line, f.key, f.key_end) {
+            p.normal = false
+            let from = p.side.len()
+            unescape(line, f.key, f.key_end, mut p.side)
+            f.key = from
+            f.key_end = p.side.len()
+            f.escaped = true
+        }
+        let c = skip(line, end)
+        if c >= line.len() || line[c] != ':' { return .None }
+        let v = skip(line, c + 1)
+        if c != end || v != c + 1 { p.normal = false }
+        f.value = v
+        f.value_end = value_end(line, v, mut f.spaced)
+        if f.value_end == BAD { return .None }
+        if f.spaced { p.normal = false }
+        if p.normal && p.fields.len() > 0 {
+            let prior = p.fields[p.fields.len() - 1]
+            if std.bytes.cmp(line[prior.key..prior.key_end], line[f.key..f.key_end]) != .Less { p.normal = false }
+        }
+        p.fields.push(f)
+        let n = skip(line, f.value_end)
+        if n >= line.len() { return .None }
+        if n != f.value_end { p.normal = false }
+        i = n + 1
+        if line[n] == '}' { break }
+        if line[n] != ',' { return .None }
+    }
+    if i != line.len() {
+        p.normal = false
+        if skip(line, i) != line.len() { return .None }
+    }
+    .Some(move p)
+}
+
+@inline
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+@inline
+priv fn skip(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && is_blank(d[i]) { i += 1 }
+    i
+}
+
+/// Whether a key decodes to itself and Go would write it back unchanged. Go escapes U+2028 and
+/// U+2029, which start with 0xe2, so those keys take the slow path.
+priv fn plain_key(d: [u8], from: u64, to: u64) -> bool {
+    for b in d[from..to] { if b == '\\' || b == 0xe2 { return false } }
+    true
+}
+
+/// The position after the closing quote of the string whose contents start at `from`.
+priv fn string_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    loop {
+        i = plain_end(d, i)
+        if i >= d.len() { return BAD }
+        if d[i] == '"' { return i + 1 }
+        if d[i] != '\\' || i + 1 >= d.len() { return BAD }
+        match d[i + 1] {
+            'u' => {
+                if i + 6 > d.len() || unit(d, i + 2) > 0xffff { return BAD }
+                i += 6
+            }
+            '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => { i += 2 }
+            _ => return BAD
+        }
+    }
+}
+
+/// The first quote, backslash or control byte at or after `from`.
+priv fn plain_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    let quote = std.simd.u8x16.splat('"')
+    let slash = std.simd.u8x16.splat('\\')
+    let space = std.simd.u8x16.splat(0x20)
+    while i + 64 <= d.len() {
+        let a = std.simd.u8x16.load(d, i)
+        let b = std.simd.u8x16.load(d, i + 16)
+        let c = std.simd.u8x16.load(d, i + 32)
+        let e = std.simd.u8x16.load(d, i + 48)
+        let stop = (a == quote) | (a == slash) | (a < space) | (b == quote) | (b == slash) | (b < space)
+            | (c == quote) | (c == slash) | (c < space) | (e == quote) | (e == slash) | (e < space)
+        if stop.any() { break }
+        i += 64
+    }
+    while i + 16 <= d.len() {
+        let a = std.simd.u8x16.load(d, i)
+        let stop = ((a == quote) | (a == slash) | (a < space)).bitmask()
+        if stop != 0 { return i + stop.trailing_zeros().to_u64() }
+        i += 16
+    }
+    while i < d.len() && d[i] != '"' && d[i] != '\\' && d[i] >= 0x20 { i += 1 }
+    i
+}
+
+/// The position after the JSON value at `from`, or `BAD`. Sets `spaced` when spacing outside a
+/// string has to be removed. Iterative, so nesting cannot exhaust the stack.
+priv fn value_end(d: [u8], from: u64, mut spaced: bool) -> u64 {
+    if from >= d.len() { return BAD }
+    let b = d[from]
+    if b == '"' { return string_end(d, from + 1) }
+    if b != '{' && b != '[' { return scalar_end(d, from) }
+    // One entry per open container: whether it is an object.
+    let open: Vec<bool> = [b == '{']
+    let i = from + 1
+    let fresh = true
+    loop {
+        // Expects a member, or the end of a container that has none yet.
+        let n = skip(d, i)
+        if n >= d.len() { return BAD }
+        if n != i { spaced = true }
+        i = n
+        let object = open[open.len() - 1]
+        if !(fresh && d[i] == (if object { '}' } else { ']' })) {
+            if object {
+                if d[i] != '"' { return BAD }
+                let end = string_end(d, i + 1)
+                if end == BAD { return BAD }
+                let c = skip(d, end)
+                if c >= d.len() || d[c] != ':' { return BAD }
+                i = skip(d, c + 1)
+                if c != end || i != c + 1 { spaced = true }
+                if i >= d.len() { return BAD }
+            }
+            if d[i] == '{' || d[i] == '[' {
+                // The line's own object is one more level.
+                if open.len() + 1 >= MAX_DEPTH { return BAD }
+                open.push(d[i] == '{')
+                i += 1
+                fresh = true
+                continue
+            }
+            i = if d[i] == '"' { string_end(d, i + 1) } else { scalar_end(d, i) }
+            if i == BAD { return BAD }
+        }
+        // After a value: a comma, or any number of closing brackets.
+        loop {
+            let n = skip(d, i)
+            if n >= d.len() { return BAD }
+            if n != i { spaced = true }
+            i = n + 1
+            if d[n] == ',' {
+                fresh = false
+                break
+            }
+            if d[n] != (if open[open.len() - 1] { '}' } else { ']' }) { return BAD }
+            let _ = open.pop() ?? false
+            if open.len() == 0 { return i }
+        }
+    }
+}
+
+/// `true`, `false`, `null` or a number.
+priv fn scalar_end(d: [u8], from: u64) -> u64 {
+    let word: str = match d[from] {
+        't' => "true"
+        'f' => "false"
+        'n' => "null"
+        _ => return number_end(d, from)
+    }
+    if std.bytes.starts_with(d[from..], word) { from + word.len() } else { BAD }
+}
+
+@inline
+priv fn digits_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && d[i] >= '0' && d[i] <= '9' { i += 1 }
+    i
+}
+
+priv fn number_end(d: [u8], from: u64) -> u64 {
+    let i = if d[from] == '-' { from + 1 } else { from }
+    let whole = digits_end(d, i)
+    if whole == i || (d[i] == '0' && whole > i + 1) { return BAD }
+    i = whole
+    if i < d.len() && d[i] == '.' {
+        let end = digits_end(d, i + 1)
+        if end == i + 1 { return BAD }
+        i = end
+    }
+    if i < d.len() && d[i] | 0x20 == 'e' {
+        i += 1
+        if i < d.len() && (d[i] == '+' || d[i] == '-') { i += 1 }
+        let end = digits_end(d, i)
+        if end == i { return BAD }
+        i = end
+    }
+    i
+}
+
+@inline
+priv fn hex(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u32() }
+    let l = b | 0x20
+    if l >= 'a' && l <= 'f' { (l - 'a').to_u32() + 10 } else { 0x10000 }
+}
+
+/// The four hex digits at `i`, or something above 0xffff.
+priv fn unit(d: [u8], i: u64) -> u32 {
+    let (a, b, c, e) = (hex(d[i]), hex(d[i + 1]), hex(d[i + 2]), hex(d[i + 3]))
+    if (a | b | c | e) > 15 { return 0x10000 }
+    (a << 12) | (b << 8) | (c << 4) | e
+}
+
+/// Decodes validated string contents. A lone surrogate becomes U+FFFD, as in Go.
+priv fn unescape(d: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) {
+    let i = from
+    while i < to {
+        let stop = std.bytes.find_byte(d, i, to, '\\')
+        out.push_bytes(d[i..stop])
+        if stop == to { return }
+        i = stop + 2
+        match d[stop + 1] {
+            'u' => {
+                let c = unit(d, i)
+                i += 4
+                if c >= 0xd800 && c < 0xe000 {
+                    let low = if c < 0xdc00 && i + 6 <= to && d[i] == '\\' && d[i + 1] == 'u' { unit(d, i + 2) } else { 0 }
+                    if low >= 0xdc00 && low < 0xe000 {
+                        i += 6
+                        c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00)
+                    } else { c = 0xfffd }
+                }
+                push_scalar(mut out, c)
+            }
+            'b' => out.push_byte(8)
+            'f' => out.push_byte(12)
+            'n' => out.push_byte('\n')
+            'r' => out.push_byte('\r')
+            't' => out.push_byte('\t')
+            c => out.push_byte(c)
+        }
+    }
+}
+
+priv fn push_scalar(mut out: std.bytes.Bytes, c: u32) {
+    let b: [u8; 4] = [0; 4]
+    let n = try { std.bytes.encode_utf8_at(mut b, 0, c)? } catch { std.Malformed { .. } => 0 }
+    out.push_bytes(b[0..n])
+}
+
+// ---- Rebuilding ----------------------------------------------------------------------------
+
+priv fn rebuild(line: [u8], move p: Parsed) -> std.bytes.Bytes {
+    // Sort positions by key, later duplicates last, and write the last of each key.
+    let order: Vec<u64> = Vec.with_capacity<u64>(p.fields.len())
+    for i in 0..p.fields.len() { order.push(i) }
+    order.sort_by { (a: u64, b: u64) -> Ordering =>
+        let by_key = std.bytes.cmp(key_of(line, p, p.fields[a]), key_of(line, p, p.fields[b]))
+        if by_key == .Equal { a.cmp(b) } else { by_key }
+    }
+    let out = std.bytes.Bytes.with_capacity(line.len() + 1)
+    out.push_byte('{')
+    for n in 0..order.len() {
+        let f = p.fields[order[n]]
+        let key = key_of(line, p, f)
+        if n + 1 < order.len() && std.bytes.eq(key, key_of(line, p, p.fields[order[n + 1]])) { continue }
+        if out.len() > 1 { out.push_byte(',') }
+        push_text(mut out, key)
+        out.push_byte(':')
+        if f.spaced { compact(line, f.value, f.value_end, mut out) } else { out.push_bytes(line[f.value..f.value_end]) }
+    }
+    out.push_byte('}')
+    out
+}
+
+/// Copies a validated value without the spacing outside its strings.
+priv fn compact(d: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) {
+    let i = from
+    while i < to {
+        if d[i] == '"' {
+            let end = string_end(d, i + 1)
+            out.push_bytes(d[i..end])
+            i = end
+        } else {
+            if !is_blank(d[i]) { out.push_byte(d[i]) }
+            i += 1
+        }
+    }
+}
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+/// Writes a string the way Go does with HTML escaping off.
+priv fn push_text(mut out: std.bytes.Bytes, d: [u8]) {
+    out.push_byte('"')
+    let i: u64 = 0
+    while i < d.len() {
+        // Copy whole runs. Only a payload is long, and it has nothing to escape.
+        let stop = plain_end(d, i)
+        let run = std.bytes.find_byte(d, i, stop, 0xe2)
+        out.push_bytes(d[i..run])
+        i = run
+        if i == d.len() { break }
+        let b = d[i]
+        if b == 0xe2 {
+            if d[i + 1] == 0x80 && (d[i + 2] == 0xa8 || d[i + 2] == 0xa9) {
+                out.push_str(if d[i + 2] == 0xa8 { "\\u2028" } else { "\\u2029" })
+            } else { out.push_bytes(d[i..i + 3]) }
+            i += 3
+            continue
+        }
+        match b {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            8 => out.push_str("\\b")
+            12 => out.push_str("\\f")
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            _ => {
+                out.push_str("\\u00")
+                out.push_byte(HEX[(b >> 4).to_u64()])
+                out.push_byte(HEX[(b & 15).to_u64()])
+            }
+        }
+        i += 1
+    }
+    out.push_byte('"')
+}

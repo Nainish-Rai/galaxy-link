@@ -1,0 +1,36 @@
+/// Retry timing and the words for each connection state.
+namespace phone
+
+@derive(Copy, Eq, Show)
+pub enum Retry { Wifi, Bluetooth, Mobile }
+
+/// The next delay in seconds after waiting `previous`, or the first one when it is 0.
+pub fn backoff(r: Retry, previous: i64) -> i64 {
+    let first: i64 = match r { .Wifi => 1, .Bluetooth => 2, .Mobile => 3 }
+    let most: i64 = match r { .Wifi => 15, .Bluetooth => 30, .Mobile => 120 }
+    if previous <= 0 { first } else { std.num.min(most, std.num.min(previous, most) * 2) }
+}
+
+/// `medium` is 0 for no route, then 1 Wi-Fi, 2 Bluetooth, 3 mobile. `state` is the fallback text.
+pub fn link_status(running: bool, medium: i64, state: str) -> str {
+    if !running { return "Paused" }
+    if medium == 1 { return "Connected over Wi-Fi" }
+    if medium == 2 { return "Connected over Bluetooth" }
+    if medium == 3 { return "Connected over mobile data" }
+    state.clone()
+}
+
+pub fn radio_status(running: bool, enabled: bool, nearby: bool, allowed: bool, state: str) -> str {
+    if !running { return "Bluetooth paused" }
+    if !enabled { return "Bluetooth fallback is off" }
+    if nearby { return "Mac nearby · Bluetooth connected" }
+    if !allowed { return "Allow Nearby devices to use Bluetooth" }
+    state.clone()
+}
+
+pub fn mobile_status(running: bool, enabled: bool, medium: i64, state: str) -> str {
+    if !running { return "Mobile fallback paused" }
+    if !enabled { return "Mobile fallback is off" }
+    if medium == 3 { return "Connected directly over mobile data" }
+    state.clone()
+}

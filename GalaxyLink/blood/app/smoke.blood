@@ -1,0 +1,103 @@
+/// A separate program for checking the whole app without the installed one noticing: its own
+/// directory, downloads, preferences, pasteboard and ports, and nothing that could prompt.
+/// `tests/run.sh` drives it.
+namespace app.smoke
+
+priv const TICK_MS: u64 = 50
+
+priv extern service Loop {
+    @objc("button") fn button(i: ns.Obj) -> Option<ns.Obj>
+    @objc("itemAtIndex:") fn item_at(m: ns.Obj, i: i64) -> ns.Obj
+    @objc("tag") fn tag(i: ns.Obj) -> i64
+    @objc("performClick:") fn click(b: ns.Obj, sender: Option<ns.Obj>)
+    @objc("menuNeedsUpdate:") fn update(t: ns.Obj, m: ns.Obj)
+    @objc("title") fn title(o: ns.Obj) -> ns.Obj
+    @objc("numberOfItems") fn count(m: ns.Obj) -> i64
+    @objc("submenu") fn submenu(i: ns.Obj) -> Option<ns.Obj>
+    @objc("delegate") fn delegate(m: ns.Obj) -> Option<ns.Obj>
+    @objc("keyEquivalent") fn key(i: ns.Obj) -> ns.Obj
+    @c_symbol("gl_app_smoke_tick") fn cb_tick() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+/// Clicks that a person would make, as lines in `$GL_SMOKE_DIR/command`:
+/// `send PATH`, `act ID`, `panel ACTION`, `click`, `menu`, `pairing`, `sleep` or `wake`. `click`,
+/// `menu` and `pairing` write what they show to `seen`.
+@c_fn("gl_app_smoke_tick")
+pub fn on_tick(ctx: u64) {
+    provide { app.Mac, Loop } {
+        let path = app.read("") { a => "${a.cfg.dir}/command" }
+        let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        if !text.is_empty() {
+            let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+            for line in text.lines() { ns.pooled() { obey(line) } }
+        }
+        ns.main_after(TICK_MS, 0, Loop.cb_tick())
+    }
+}
+
+priv fn seen(text: str) needs { app.Mac } {
+    let path = app.read("") { a => "${a.cfg.dir}/seen" }
+    let _ = try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Clicks the real status item, which opens or closes the panel.
+priv fn click() needs { app.Mac, Loop } {
+    let .Some(item) = app.peek() { a => a.item } else { return }
+    if Loop.button(item) is .Some(b) { Loop.click(b, .None) }
+    let s = panel.size()
+    seen("${app.is_shown()} ${s.w} ${s.h > 300.0}")
+}
+
+/// The titles in a real menu, filling the ones that fill themselves when they open.
+priv fn titles(menu: ns.Obj) -> str needs { app.Mac, Loop } {
+    let out = ""
+    for i in 0..Loop.count(menu) {
+        let item = Loop.item_at(menu, i)
+        out.push(ns.str_of(Loop.title(item)))
+        if Loop.submenu(item) is .Some(sub) {
+            if Loop.delegate(sub) is .Some(d) { if Loop.tag(item) != calls.PICKER.to_i64() { Loop.update(d, sub) } }
+            out.push("[${titles(sub)}]")
+        }
+        out.push("|")
+    }
+    out
+}
+
+priv fn menu() needs { app.Mac, Loop } {
+    app.rebuild()
+    if (app.peek() { a => a.menu }) is .Some(m) { seen(titles(m)) }
+}
+
+priv fn obey(line: str) needs { app.Mac, Loop } {
+    let space = line.find(" ") ?? line.len()
+    let rest = if space < line.len() { line[space + 1..line.len()].clone() } else { "" }
+    match line[0..space] {
+        "send" => { let _ = share.send_files([rest]) }
+        "act" => app.event() { mut c => c.click(std.num.parse_u64(rest) ?? 0) }
+        "panel" => if panel.PanelAction.parse(rest) is .Some(a) { app.choose(a) }
+        "click" => click()
+        "menu" => menu()
+        "pairing" => seen(match pairing.view() { .Code { text } => text.clone(), .Ask { name, digits } => "ask $digits|$name", .Done { name } => "done $name", v => "$v" })
+        "sleep" => app.event() { mut c => c.slept() }
+        "wake" => app.event() { mut c => c.woke() }
+        _ => {}
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let dir = std.sys.Env.var("GL_SMOKE_DIR") ?? ""
+    let base = std.num.parse_u64(std.sys.Env.var("GL_SMOKE_PORT") ?? "") ?? 0
+    if dir.is_empty() || base < 50_000 || base > 65_000 { return 2 }
+    let quit = std.num.parse_u64(std.sys.Env.var("GL_SMOKE_QUIT_MS") ?? "") ?? 0
+    provide { app.Mac, Loop } {
+        if quit > 0 { app.quit_after(quit) }
+        if std.sys.Env.var("GL_SMOKE_COMMANDS") is .Some { ns.main_after(TICK_MS, 0, Loop.cb_tick()) }
+        app.launch(app.Config {
+            dir: dir.clone(), suite: "local.galaxylink.smoke.prefs", board: "local.galaxylink.smoke"
+            helper: "$dir/helper", downloads: "$dir/downloads"
+            ports: tlslink.Ports { wifi: base.to_u16(), bluetooth: (base + 1).to_u16(), mobile: (base + 2).to_u16() }
+            pair_port: (base + 3).to_u16()
+            system: false
+        })
+    }
+}

@@ -1,0 +1,491 @@
+/// The clipboard text filter, matched by hand instead of with a regular expression:
+///
+///     (?i)(-----BEGIN [^\n]*PRIVATE KEY|\b(bearer|basic)\s+\S{8,}
+///         |(token|secret|passwd|password|api[_-]?key|authorization)\s*[:=]
+///         |passcode|verification code|one.time (code|password)
+///         |\b(sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{8,}
+///         |\b\d{4,8}\b|^[\d -]{4,24}$|[a-z0-9_-]{32,}|^[a-z0-9+/_=.-]{28,}$|://[^/\s]+:[^/\s]+@)
+///
+/// Both platforms run that pattern on ICU: `NSRegularExpression` on the Mac, and Android's
+/// `java.util.regex`. So `\d`, `\s`, `\w` and `\b` here are ICU's Unicode ones, and `(?i)` folds
+/// `ſ`, `K` (U+212A), `ß` and `ﬁ`. The Mac trimmed Unicode whitespace and Android trimmed
+/// everything up to U+0020. This trims both, which refuses whatever either of them refused.
+///
+/// Every alternative has a rare byte to anchor on, so one SIMD pass finds the few places worth
+/// checking. The checks look a bounded distance around the anchor or never revisit a byte.
+namespace wire
+
+pub const MAX_TEXT: u64 = 16384
+
+/// Whether clipboard text may leave this device or be applied on it.
+pub fn allowed(text: str) -> bool {
+    let raw: [u8] = text
+    if raw.len() == 0 || raw.len() > MAX_TEXT { return false }
+    let from = trim_start(raw)
+    if from == raw.len() { return false }
+    let to = trim_end(raw)
+    let d: [u8] = raw[from..to]
+    if numeric_line(d) || opaque_line(d) || refused(d) { return false }
+    // Android leaves U+0085, U+2028 and U+2029, and `$` matches before a final line break. Then
+    // the spaces in front of it count as well.
+    let spaces = to
+    while spaces < raw.len() && raw[spaces] == ' ' { spaces += 1 }
+    if spaces > to && spaces < raw.len() && raw[spaces] >= 0x80 && numeric_line(raw[from..spaces]) { return false }
+    // Each platform keeps some characters the other trims, and those count as `\S` after `basic`.
+    for i in to..raw.len() { if !is(raw[i], BLANK) { return !refused(raw) } }
+    true
+}
+
+/// The unanchored alternatives, folding included.
+priv fn refused(d: [u8]) -> bool {
+    if !has_wide(d) { return sensitive(d) }
+    if wide_digits(d) || sensitive(d) { return true }
+    match folded(d) {
+        .Some(f) => sensitive(f.view_of())
+        .None => false
+    }
+}
+
+// ---- Characters ----------------------------------------------------------------------------
+
+priv const RUN: u8 = 1 // [A-Za-z0-9_-]
+priv const DOT: u8 = 2 // with RUN, [A-Za-z0-9_.-]
+priv const OPAQUE: u8 = 4 // [A-Za-z0-9+/_=.-]
+priv const WORDY: u8 = 8 // \w
+priv const BLANK: u8 = 16 // \s
+
+priv fn class_table() -> [u8; 128] {
+    let t: [u8; 128] = [0; 128]
+    for i in 0..128u64 {
+        let b = i.to_u8()
+        let alnum = (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+        if alnum || b == '_' { t[i] = RUN | OPAQUE | WORDY }
+        if b == '-' { t[i] = RUN | OPAQUE }
+        if b == '.' { t[i] = DOT | OPAQUE }
+        if b == '+' || b == '/' || b == '=' { t[i] = OPAQUE }
+        if b == ' ' || (b >= 9 && b <= 13) { t[i] = BLANK }
+    }
+    t
+}
+
+priv const CLASS: [u8; 128] = class_table()
+
+@inline(always)
+priv fn is(b: u8, mask: u8) -> bool { b < 128 && CLASS[b.to_u64()] & mask != 0 }
+
+@derive(Copy)
+priv struct Scalar { c: u32, len: u64 }
+
+/// The scalar at `i`. `d` is always part of a `str`, so it decodes.
+priv fn at(d: [u8], i: u64) -> Scalar {
+    let b = d[i].to_u32()
+    if b < 0x80 { return Scalar { c: b, len: 1 } }
+    let b1 = d[i + 1].to_u32() & 63
+    if b < 0xe0 { return Scalar { c: ((b & 31) << 6) | b1, len: 2 } }
+    let b2 = d[i + 2].to_u32() & 63
+    if b < 0xf0 { return Scalar { c: ((b & 15) << 12) | (b1 << 6) | b2, len: 3 } }
+    Scalar { c: ((b & 7) << 18) | (b1 << 12) | (b2 << 6) | (d[i + 3].to_u32() & 63), len: 4 }
+}
+
+/// The scalar that ends just before `i`, which must be above zero.
+priv fn before(d: [u8], i: u64) -> Scalar {
+    let p = i - 1
+    while p > 0 && d[p] & 0xc0 == 0x80 { p -= 1 }
+    at(d, p)
+}
+
+/// Whether `c` lies in one of the sorted inclusive `ranges`.
+priv fn within(ranges: [u32], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = ranges.len() / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c > ranges[mid * 2 + 1] { lo = mid + 1 } else if c < ranges[mid * 2] { hi = mid } else { return true }
+    }
+    false
+}
+
+priv fn is_word(c: u32) -> bool { if c < 128 { is(c.to_u8(), WORDY) } else { within(WORD, c) } }
+priv fn is_space(c: u32) -> bool { if c < 128 { is(c.to_u8(), BLANK) } else { within(SPACE, c) } }
+priv fn is_joining(c: u32) -> bool { c >= 0x80 && within(JOINING, c) }
+
+priv fn is_digit(c: u32) -> bool {
+    if c < 128 { return c >= 48 && c <= 57 }
+    // Nothing between Tai Tham and Vai, and no Hangul: skips the search for most CJK text.
+    if c < 0x660 || (c > 0x1c59 && c < 0xa620) || (c >= 0xac00 && c < 0xff10) { return false }
+    within(DIGIT, c)
+}
+
+/// `[a-z0-9_-]` under `(?i)`.
+priv fn is_run(c: u32) -> bool { if c < 128 { is(c.to_u8(), RUN) } else { c == 0x17f || c == 0x212a } }
+
+/// `\b` just before `i`, given that the character at `i` is a word character.
+priv fn starts_word(d: [u8], i: u64) -> bool {
+    let p = i
+    while p > 0 {
+        let s = before(d, p)
+        if !is_joining(s.c) { return !is_word(s.c) }
+        p -= s.len
+    }
+    true
+}
+
+/// `\b` at `i`, given that the character before it is a word character.
+priv fn ends_word(d: [u8], i: u64) -> bool {
+    if i >= d.len() { return true }
+    let c = at(d, i).c
+    !is_joining(c) && !is_word(c)
+}
+
+// ---- Whole-text checks ---------------------------------------------------------------------
+
+priv fn trimmable(c: u32) -> bool { c <= 32 || (c >= 0x80 && within(TRIM, c)) }
+
+priv fn trim_start(d: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < d.len() {
+        let s = at(d, i)
+        if !trimmable(s.c) { break }
+        i += s.len
+    }
+    i
+}
+
+/// Only called when something that is not trimmable exists.
+priv fn trim_end(d: [u8]) -> u64 {
+    let i = d.len()
+    while i > 0 {
+        let s = before(d, i)
+        if !trimmable(s.c) { break }
+        i -= s.len
+    }
+    i
+}
+
+/// `^[\d -]{4,24}$`
+priv fn numeric_line(d: [u8]) -> bool {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < d.len() {
+        let s = at(d, i)
+        if n == 24 || !(s.c == 32 || s.c == 45 || is_digit(s.c)) { return false }
+        n += 1
+        i += s.len
+    }
+    n >= 4
+}
+
+/// `^[a-z0-9+/_=.-]{28,}$`
+priv fn opaque_line(d: [u8]) -> bool {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        if b < 128 {
+            if !is(b, OPAQUE) { return false }
+            i += 1
+        } else {
+            let s = at(d, i)
+            if !is_run(s.c) { return false }
+            i += s.len
+        }
+        n += 1
+    }
+    n >= 28
+}
+
+priv fn has_wide(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 16 <= d.len() {
+        if (std.simd.u8x16.load(d, i) >= std.simd.u8x16.splat(0x80)).any() { return true }
+        i += 16
+    }
+    while i < d.len() {
+        if d[i] >= 0x80 { return true }
+        i += 1
+    }
+    false
+}
+
+/// `\b\d{4,8}\b` for runs that hold a digit above ASCII.
+priv fn wide_digits(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] < 0x80 {
+            i += 1
+            continue
+        }
+        let s = at(d, i)
+        if is_digit(s.c) && digits_at(d, i) { return true }
+        i += s.len
+    }
+    false
+}
+
+/// `d` with the letters that `(?i)` treats as ASCII spelled in ASCII, or `None` without any.
+/// `ß` counts as two characters here, which can only make a match longer.
+priv fn folded(d: [u8]) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.new()
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] < 0x80 {
+            i += 1
+            continue
+        }
+        let s = at(d, i)
+        let ascii = match s.c {
+            0x17f => "s"
+            0x212a => "k"
+            0xdf => "ss"
+            0x1e9e => "ss"
+            0xfb01 => "fi"
+            _ => ""
+        }
+        if ascii.len() > 0 {
+            out.push_bytes(d[done..i])
+            out.push_str(ascii)
+            done = i + s.len
+        }
+        i += s.len
+    }
+    if done == 0 { return .None }
+    out.push_bytes(d[done..])
+    .Some(out)
+}
+
+// ---- Anchored checks -----------------------------------------------------------------------
+
+/// Carries what an earlier anchor already ruled out, to keep hostile text linear.
+@derive(Copy)
+priv struct Seen { key_checked: u64 }
+
+/// Whether the ASCII-lowercase `word` ends just before `end`, ignoring ASCII case.
+@inline
+priv fn ends(d: [u8], end: u64, word: [u8]) -> bool {
+    if end < word.len() { return false }
+    begins(d, end - word.len(), word)
+}
+
+@inline
+priv fn begins(d: [u8], from: u64, word: [u8]) -> bool {
+    if d.len() - from < word.len() { return false }
+    for i in 0..word.len() {
+        let b = d[from + i]
+        let low = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if low != word[i] { return false }
+    }
+    true
+}
+
+/// The unanchored alternatives for text whose letters are spelled in ASCII.
+priv fn sensitive(d: [u8]) -> bool {
+    let seen = Seen { key_checked: 0 }
+    let i: u64 = 0
+    let digit_before: u32 = 0
+    while i + 17 <= d.len() {
+        let v = std.simd.u8x16.load(d, i)
+        let next = std.simd.u8x16.load(d, i + 1)
+        let low = v | std.simd.u8x16.splat(0x20)
+        let after = next | std.simd.u8x16.splat(0x20)
+        let digit = std.simd.u8x16.in_range(v, '0', '9')
+        let marks = (v == std.simd.u8x16.splat(':')) | (v == std.simd.u8x16.splat('='))
+            | (v == std.simd.u8x16.splat('-')) | (v == std.simd.u8x16.splat('_'))
+        let letters = ((low == std.simd.u8x16.splat('o')) & (after == std.simd.u8x16.splat('d')))
+            | ((low == std.simd.u8x16.splat('s')) & (after == std.simd.u8x16.splat('w')))
+            | ((low == std.simd.u8x16.splat('b')) & ((after == std.simd.u8x16.splat('e')) | (after == std.simd.u8x16.splat('a'))))
+            | ((low == std.simd.u8x16.splat('i')) & (after == std.simd.u8x16.splat('a')))
+            | ((low == std.simd.u8x16.splat('y')) & (after == std.simd.u8x16.splat('j')))
+        let dashes = (v == std.simd.u8x16.splat('-')) | (v == std.simd.u8x16.splat('_'))
+        let run = std.simd.u8x16.in_range(low, 'a', 'z') | digit | dashes | (v >= std.simd.u8x16.splat(0x80))
+        // A run of 32 always covers one whole aligned block.
+        if run.all() && long_run(d, i) { return true }
+        let ds = digit.bitmask()
+        let hits = (marks | letters).bitmask() | (ds & ~((ds << 1) | digit_before))
+        digit_before = ds >> 15
+        while hits != 0 {
+            if anchor(d, i + hits.trailing_zeros().to_u64(), mut seen) { return true }
+            hits &= hits - 1
+        }
+        i += 16
+    }
+    // Under 17 bytes are left, so a run of 32 reaching in here must cover its first byte.
+    if i < d.len() && long_run(d, i) { return true }
+    while i < d.len() {
+        if anchor(d, i, mut seen) { return true }
+        i += 1
+    }
+    false
+}
+
+/// `[a-z0-9_-]{32,}` around `i`.
+priv fn long_run(d: [u8], i: u64) -> bool {
+    let from = i
+    while from > 0 && d[from] & 0xc0 == 0x80 { from -= 1 }
+    let to = from
+    let n: u64 = 0
+    while from > 0 && n < 32 {
+        let s = before(d, from)
+        if !is_run(s.c) { break }
+        from -= s.len
+        n += 1
+    }
+    // When the character at `i` is outside the set, a run may still end or start beside it.
+    while to < d.len() && n < 32 {
+        let s = at(d, to)
+        if !is_run(s.c) { break }
+        to += s.len
+        n += 1
+    }
+    n >= 32
+}
+
+/// Checks the alternatives whose anchor byte is at `i`.
+priv fn anchor(d: [u8], i: u64, mut seen: Seen) -> bool {
+    let b = d[i]
+    if b >= '0' && b <= '9' { return digits_at(d, i) }
+    match b {
+        ':' => labelled(d, i) || credentials(d, i)
+        '=' => labelled(d, i)
+        '-' => private_key(d, i, mut seen) || dashed_token(d, i)
+        '_' => underscore_token(d, i)
+        _ => match b | 0x20 {
+            'b' => scheme(d, i)
+            'i' => i >= 2 && (begins(d, i - 2, "akia") || begins(d, i - 2, "asia")) && token(d, i - 2, i + 2)
+            'y' => i >= 1 && begins(d, i - 1, "eyj") && token(d, i - 1, i + 2)
+            'o' => i >= 1 && begins(d, i - 1, "code") && passcode(d, i - 1)
+            's' => i >= 3 && begins(d, i - 3, "password") && one_time(d, i - 3)
+            _ => false
+        }
+    }
+}
+
+/// `\b\d{4,8}\b` for the digit run through `i`.
+priv fn digits_at(d: [u8], i: u64) -> bool {
+    let from = i
+    let n: u64 = 0
+    while from > 0 && n < 9 {
+        let s = before(d, from)
+        if !is_digit(s.c) { break }
+        from -= s.len
+        n += 1
+    }
+    let to = i
+    while to < d.len() && n < 9 {
+        let s = at(d, to)
+        if !is_digit(s.c) { break }
+        to += s.len
+        n += 1
+    }
+    n >= 4 && n <= 8 && starts_word(d, from) && ends_word(d, to)
+}
+
+/// `(token|secret|passwd|password|api[_-]?key|authorization)\s*[:=]` with the mark at `i`.
+priv fn labelled(d: [u8], i: u64) -> bool {
+    let end = i
+    while end > 0 {
+        let s = before(d, end)
+        if !is_space(s.c) { break }
+        end -= s.len
+    }
+    if end < 5 { return false }
+    match d[end - 1] | 0x20 {
+        'n' => ends(d, end, "token") || ends(d, end, "authorization")
+        't' => ends(d, end, "secret")
+        'd' => ends(d, end, "passwd") || ends(d, end, "password")
+        'y' => ends(d, end, "key") && (ends(d, end - 3, "api") || ends(d, end - 3, "api-") || ends(d, end - 3, "api_"))
+        _ => false
+    }
+}
+
+/// `://[^/\s]+:[^/\s]+@` with the first colon at `i`.
+priv fn credentials(d: [u8], i: u64) -> bool {
+    if !begins(d, i, "://") { return false }
+    let from = i + 3
+    let p = from
+    let colon: u64 = 0
+    while p < d.len() {
+        let s = at(d, p)
+        if s.c == 47 || is_space(s.c) { return false }
+        if s.c == 58 && colon == 0 && p > from { colon = p }
+        if s.c == 64 && colon != 0 && p > colon + 1 { return true }
+        p += s.len
+    }
+    false
+}
+
+/// `-----BEGIN [^\n]*PRIVATE KEY` starting at `i`.
+priv fn private_key(d: [u8], i: u64, mut seen: Seen) -> bool {
+    if !begins(d, i, "-----begin ") { return false }
+    let from = i + 11
+    // An earlier header on this line already found no key after it.
+    if from < seen.key_checked { return false }
+    let end = std.bytes.find_byte(d, from, d.len(), '\n')
+    seen.key_checked = end
+    let p = from
+    while p + 11 <= end {
+        if d[p] | 0x20 == 'p' && begins(d, p, "private key") { return true }
+        p += 1
+    }
+    false
+}
+
+/// `\b...[A-Za-z0-9_.-]{8,}` with the prefix at `from` and the rest at `rest`.
+priv fn token(d: [u8], from: u64, rest: u64) -> bool {
+    let p = rest
+    for _ in 0..8u64 {
+        if p >= d.len() { return false }
+        let s = at(d, p)
+        if !(is_run(s.c) || s.c == 46) { return false }
+        p += s.len
+    }
+    starts_word(d, from)
+}
+
+/// `sk-` and `xox[baprs]-` with the dash at `i`.
+priv fn dashed_token(d: [u8], i: u64) -> bool {
+    if ends(d, i, "sk") { return token(d, i - 2, i + 1) }
+    if i < 4 || !begins(d, i - 4, "xox") { return false }
+    let k = d[i - 1] | 0x20
+    (k == 'b' || k == 'a' || k == 'p' || k == 'r' || k == 's') && token(d, i - 4, i + 1)
+}
+
+/// `gh[pousr]_` and `github_pat_` with the last underscore at `i`.
+priv fn underscore_token(d: [u8], i: u64) -> bool {
+    if ends(d, i, "github_pat") { return token(d, i - 10, i + 1) }
+    if i < 3 || !begins(d, i - 3, "gh") { return false }
+    let k = d[i - 1] | 0x20
+    (k == 'p' || k == 'o' || k == 'u' || k == 's' || k == 'r') && token(d, i - 3, i + 1)
+}
+
+/// `\b(bearer|basic)\s+\S{8,}` starting at `i`.
+priv fn scheme(d: [u8], i: u64) -> bool {
+    let p = if begins(d, i, "bearer") { i + 6 } else if begins(d, i, "basic") { i + 5 } else { return false }
+    let space = p
+    while p < d.len() {
+        let s = at(d, p)
+        if !is_space(s.c) { break }
+        p += s.len
+    }
+    if p == space { return false }
+    for _ in 0..8u64 {
+        if p >= d.len() { return false }
+        let s = at(d, p)
+        if is_space(s.c) { return false }
+        p += s.len
+    }
+    starts_word(d, i)
+}
+
+/// `passcode|verification code|one.time code` with `code` at `i`.
+priv fn passcode(d: [u8], i: u64) -> bool {
+    ends(d, i, "pass") || ends(d, i, "verification ") || one_time(d, i)
+}
+
+/// `one.time ` ending at `i`, where `.` is any character but a line break.
+priv fn one_time(d: [u8], i: u64) -> bool {
+    if !ends(d, i, "time ") || i == 5 { return false }
+    let s = before(d, i - 5)
+    let line_break = (s.c >= 10 && s.c <= 13) || s.c == 0x85 || s.c == 0x2028 || s.c == 0x2029
+    !line_break && ends(d, i - 5 - s.len, "one")
+}

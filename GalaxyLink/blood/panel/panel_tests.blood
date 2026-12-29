@@ -1,0 +1,314 @@
+/// The checks in `tests/link-panel.swift`, plus every page's contents. Set `GL_SHOTS` to a folder
+/// to keep a PNG of each state, to compare with the Swift panel.
+namespace panel
+
+extern service Probe {
+    @objc_class("NSApplication") fn app_cls() -> ns.Cls
+    @objc("sharedApplication") fn shared(c: ns.Cls) -> ns.Obj
+    @objc_class("NSWindow") fn window_cls() -> ns.Cls
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: ns.Obj, move r: ns.Rect, style: u64, backing: u64, later: bool) -> ns.Obj
+    @objc("setReleasedWhenClosed:") fn keep_window(w: ns.Obj, on: bool)
+    @objc("setContentView:") fn set_content(w: ns.Obj, v: ns.Obj)
+    @objc("setContentSize:") fn set_content_size(w: ns.Obj, move s: ns.Size)
+    @objc("displayIfNeeded") fn display(w: ns.Obj)
+    @objc_class("NSAppearance") fn appearance_cls() -> ns.Cls
+    @objc("appearanceNamed:") fn appearance(c: ns.Cls, n: ns.Obj) -> Option<ns.Obj>
+    @objc("setAppearance:") fn set_appearance(w: ns.Obj, a: ns.Obj)
+    @objc("layoutSubtreeIfNeeded") fn layout_now(v: ns.Obj)
+    @objc("subviews") fn subviews(v: ns.Obj) -> ns.Obj
+    @objc("count") fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") fn at(a: ns.Obj, i: u64) -> ns.Obj
+    @objc("isKindOfClass:") fn is_kind(o: ns.Obj, c: ns.Cls) -> bool
+    @objc("accessibilityLabel") fn label(v: ns.Obj) -> Option<ns.Obj>
+    @objc("accessibilityRole") fn role(v: ns.Obj) -> Option<ns.Obj>
+    @objc("mouseEntered:") fn enter(b: ns.Obj, event: ns.Obj)
+    @objc("performClick:") fn click(b: ns.Obj, sender: Option<ns.Obj>)
+    @objc("view") fn view(c: ns.Obj) -> ns.Obj
+    @objc("preferredContentSize") fn wanted(c: ns.Obj) -> ns.Size
+    @objc("hitTest:") fn hit(v: ns.Obj, move p: ns.Point) -> Option<ns.Obj>
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn rep(v: ns.Obj, move r: ns.Rect) -> Option<ns.Obj>
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn paint(v: ns.Obj, move r: ns.Rect, to: ns.Obj)
+    @objc("representationUsingType:properties:") fn encode(r: ns.Obj, t: u64, p: ns.Obj) -> Option<ns.Obj>
+    @objc("dictionary") fn empty(c: ns.Cls) -> ns.Obj
+    @objc("initWithContentsOfFile:") fn load(i: ns.Obj, p: ns.Obj) -> Option<ns.Obj>
+    @objc("setName:") fn name(i: ns.Obj, n: ns.Obj) -> bool
+    @objc("writeToFile:atomically:") fn save(d: ns.Obj, p: ns.Obj, atomic: bool) -> bool
+}
+
+/// Test hooks: what the panel reported, kept in a spare state cell.
+priv const HEARD: u32 = 14
+struct Heard { names: Vec<str>, sizes: u64 = 0 }
+
+@export("gl_app_event")
+pub fn hear(kind: u32, text: [u8]) {
+    provide { ns.Rt } {
+        let _ = std.hot.try_with_box_mut<Heard, bool>(ns.Rt.cell_get(HEARD)) { mut h =>
+            if kind == 9 { h.names.push("over ${std.text.from_utf8_slice(text) ?? "?"}") } else if kind == 6 { h.names.push(std.text.from_utf8_slice(text) ?? "?") } else if kind == 7 { h.sizes += 1 }
+            true
+        }
+    }
+}
+priv fn listen() needs { ns.Rt } { ns.Rt.cell_set(HEARD, std.hot.box_new<Heard>(Heard { names: [] })) }
+priv fn last() -> str needs { ns.Rt } {
+    std.hot.try_with_box<Heard, str>(ns.Rt.cell_get(HEARD)) { h => if h.names.is_empty() { "" } else { h.names[h.names.len() - 1].clone() } } ?? ""
+}
+priv fn sizes() -> u64 needs { ns.Rt } { std.hot.try_with_box<Heard, u64>(ns.Rt.cell_get(HEARD)) { h => h.sizes } ?? 0 }
+
+/// The bundled logo, which has no bundle here.
+priv fn register_logo() needs { lime.Ui, Probe } {
+    if Probe.load(ns.Rt.alloc(lime.Kit.image_cls()), ns.text("brand/GalaxyLinkTemplate.pdf")) is .Some(i) {
+        lime.Kit.set_template(i, true)
+        let _ = Probe.name(i, ns.text("GalaxyLinkTemplate"))
+    }
+}
+
+/// A connected phone that shares everything.
+fn ready() -> PanelState {
+    PanelState {
+        connected: true, route: "Wi-Fi", battery: 82, nearby: true, sync_text: true, sync_alerts: true, bluetooth: true
+        mobile: true, hotspot: true, can_send: true, can_browse: true, webcam: true, can_ring: true, handoff: true
+    }
+}
+
+priv fn button(root: ns.Obj, name: str) -> Option<ns.Obj> needs { lime.Ui, Probe } {
+    let all = Probe.subviews(root)
+    for i in 0..Probe.count(all) {
+        let v = Probe.at(all, i)
+        if lime.Kit.hidden(v) || !Probe.is_kind(v, lime.Kit.button_cls()) { continue }
+        if ns.str_of(lime.Kit.title(v)) == name { return .Some(v) }
+        if Probe.label(v) is .Some(l) { if ns.str_of(l) == name { return .Some(v) } }
+    }
+    .None
+}
+priv fn press(root: ns.Obj, name: str) -> str needs { lime.Ui, Probe } {
+    let .Some(b) = button(root, name) else { return "missing $name" }
+    Probe.click(b, .None)
+    last()
+}
+
+/// Draws the panel, checks that nothing leaves it, and keeps the picture if asked.
+priv fn shot(window: ns.Obj, root: ns.Obj, folder: str, name: str) -> bool needs { lime.Ui, Entry, Probe } {
+    for dark in [false, true] {
+        let ok = ns.pooled() {
+            let look = if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }
+            if Probe.appearance(Probe.appearance_cls(), ns.text(look)) is .Some(a) { Probe.set_appearance(window, a) }
+            Probe.set_content_size(window, size())
+            Probe.layout_now(root)
+            Probe.display(window)
+            let b = lime.Kit.bounds(root)
+            let all = Probe.subviews(root)
+            for i in 0..Probe.count(all) {
+                let v = Probe.at(all, i)
+                let f = lime.Kit.frame(v)
+                if !lime.Kit.hidden(v) && (f.x < 0.0 || f.y < 0.0 || f.x + f.w > b.w || f.y + f.h > b.h) { return false }
+            }
+            let .Some(r) = Probe.rep(root, b) else { return false }
+            Probe.paint(root, b, r)
+            if folder.is_empty() { return true }
+            let .Some(png) = Probe.encode(r, 4, Probe.empty(lime.Kit.dict_cls())) else { return false }
+            let end = if dark { "-dark.png" } else { ".png" }
+            Probe.save(png, ns.text("$folder/$name$end"), true)
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+test "the panel shows, updates and reports like the Swift one" {
+    provide { lime.Ui, Entry, Probe, std.sys.Host } {
+        let folder = std.sys.Env.var("GL_SHOTS") ?? ""
+        listen()
+        let _ = Probe.shared(Probe.app_cls())
+        register_logo()
+        let window = Probe.init_window(ns.Rt.alloc(Probe.window_cls()), ns.rect(0.0, 0.0, 352.0, 600.0), 0, 2, false)
+        Probe.keep_window(window, false)
+        start(PanelState {})
+        let c = view_controller()
+        assert c == view_controller() && sizes() == 1
+        let root = Probe.view(c)
+        Probe.set_content(window, root)
+        let family = match lime.Kit.family_name(lime.font(14.0, .Regular)) { .Some(f) => ns.str_of(f), .None => "" }
+        assert family == "Hanken Grotesk"
+
+        assert shot(window, root, folder, "disconnected")
+        let .Some(find) = button(root, "Find my phone") else { assert false; return }
+        assert !lime.Kit.enabled(find)
+        assert press(root, "Connection options") == "connection"
+        let s = PanelState { issue: "Check Local Network permission" }
+        refresh(s)
+        assert shot(window, root, folder, "issue")
+
+        s = ready()
+        refresh(s)
+        assert shot(window, root, folder, "home")
+        assert press(root, "Send files") == "send"
+        assert press(root, "Clipboard history") == "enableHistory"
+        assert press(root, "Recent photos") == "photos"
+        // Resting on Handoff asks for its menu, and only while it can be used.
+        let .Some(hand) = button(root, "Handoff") else { assert false; return }
+        assert row_view(.Handoff) == .Some(hand)
+        Probe.enter(hand, hand)
+        assert last() == "over handoff" && lime.hovered(hand)
+        let .Some(photos) = button(root, "Recent photos") else { assert false; return }
+        listen()
+        Probe.enter(photos, photos)
+        assert last() == "" && lime.hovered(photos)
+        refresh(PanelState { handoff: false, ..s.clone() })
+        assert row_view(.Handoff) is .None
+        Probe.enter(hand, hand)
+        assert last() == ""
+        refresh(s)
+        let before = sizes()
+        s.notice = "Review the photo request on your Galaxy."
+        s.photo_pending = true
+        refresh(s)
+        assert sizes() == before + 1 && Probe.wanted(c) == size()
+        assert shot(window, root, folder, "request")
+        assert press(root, "View photo request") == "photoRequest"
+        s.photo_pending = false
+        s.notice = ""
+        s.order = "Zomato + 1 more"
+        s.order_time = "12 min"
+        refresh(s)
+        assert shot(window, root, folder, "order")
+        assert press(root, "Zomato + 1 more") == "orders" && press(root, "Recent photos") == "photos"
+        s.code = "482 913"
+        s.toggles = true
+        s.toggles_hint = "Vibrate"
+        s.media = true
+        refresh(s)
+        assert shot(window, root, folder, "extras")
+        assert press(root, "Copy login code") == "code" && press(root, "Quick settings") == "toggles"
+        let .Some(quick) = button(root, "Quick settings") else { assert false; return }
+        Probe.enter(quick, quick)
+        assert last() == "over toggles"
+        s.code = ""
+        s.toggles = false
+        s.media = false
+        s.order = ""
+        refresh(s)
+        assert button(root, "Zomato + 1 more") is .None
+        s.ringing = true
+        refresh(s)
+        assert shot(window, root, folder, "ringing")
+        assert press(root, "Stop ringing") == "silence"
+        s.ringing = false
+        s.clipboard = true
+        s.transfer = true
+        s.media = true
+        refresh(s)
+        assert shot(window, root, folder, "transfer")
+        assert press(root, "View transfer") == "transfer"
+        assert press(root, "Clipboard history") == "history"
+        assert press(root, "Media controls") == "media"
+        assert press(root, "Settings") == "media"
+        assert button(root, "View transfer") is .None
+        assert shot(window, root, folder, "settings")
+        assert press(root, "Clipboard sync") == "syncText"
+        assert press(root, "Phone notifications") == "syncAlerts"
+        s.sync_text = false
+        s.testing = true
+        s.test_result = "Checking…"
+        refresh(s)
+        assert shot(window, root, folder, "settings-testing")
+        let .Some(sync) = button(root, "Clipboard sync") else { assert false; return }
+        let role = match Probe.role(sync) { .Some(r) => ns.str_of(r), .None => "" }
+        assert role == "AXCheckBox"
+        // A click on a row's label belongs to the row. The root is a content view, so its
+        // superview's coordinates are its own, but not flipped.
+        let f = lime.Kit.frame(sync)
+        assert Probe.hit(root, ns.Point { x: f.x + 60.0, y: size().h - f.y - 20.0 }) == .Some(sync)
+        let _ = press(root, "Close settings")
+        assert press(root, "All controls") == "all"
+        // Opening again returns to the first page.
+        let _ = press(root, "Settings")
+        start(s)
+        assert button(root, "View transfer") is .Some
+        s.transfer = false
+        s.route = "Mobile data on a long route name"
+        refresh(s)
+        assert shot(window, root, folder, "long")
+        ns.Rt.release(window)
+    }
+}
+
+test "opening and refreshing are quick" {
+    provide { lime.Ui, Entry, Probe, std.sys.Host } {
+        listen()
+        let _ = Probe.shared(Probe.app_cls())
+        let s = ready()
+        start(s)
+        let root = Probe.view(view_controller())
+        let timed = std.perf.now_ns()
+        let offline = PanelState {}
+        for i in 0..200u64 { ns.pooled() {
+            // Alternate, so that every opening has something to draw.
+            start(if i % 2 == 0 { offline } else { s })
+            Probe.layout_now(root)
+        } }
+        let opened = (std.perf.now_ns() - timed) / 200
+        timed = std.perf.now_ns()
+        for i in 0..200u64 {
+            s.battery = (i % 100).to_i64()
+            ns.pooled() {
+                refresh(s)
+                Probe.layout_now(root)
+            }
+        }
+        let changed = (std.perf.now_ns() - timed) / 200
+        timed = std.perf.now_ns()
+        for _ in 0..200u64 { refresh(s) }
+        let same = (std.perf.now_ns() - timed) / 200
+        std.sys.Stdio.eprintln("open $opened ns, refresh $changed ns, unchanged $same ns")
+        assert same < 100_000
+    }
+}
+
+test "the most important thing takes the main button" {
+    let s = PanelState {}
+    assert primary(s).0 == PanelAction.Connection
+    s.unpaired = true
+    assert primary(s).0 == PanelAction.Pair && page(s, false).summary == "No phone paired yet"
+    s = ready()
+    assert primary(s).0 == PanelAction.Send
+    s.can_send = false
+    assert primary(s) == (PanelAction.Connection, "Check sharing settings", "gearshape")
+    s.incoming_page = true
+    assert primary(s).0 == PanelAction.Handoff
+    s.photo_pending = true
+    assert primary(s).0 == PanelAction.PhotoRequest
+    s.transfer = true
+    assert primary(s).0 == PanelAction.Transfer
+    s.call = true
+    assert primary(s).0 == PanelAction.Call
+    s.ringing = true
+    assert primary(s).0 == PanelAction.Silence
+}
+
+test "pages list what the phone allows" {
+    let s = ready()
+    let p = page(s, false)
+    assert p.summary == "Wi-Fi  ·  Nearby  ·  82% battery" && p.short == "Wi-Fi  ·  82% battery"
+    assert p.lines.len() == 7 && p.height == 300.0 + 7.0 * 40.0 + 8.0 + 54.0
+    s.media = true
+    assert page(s, false).lines.len() == 8
+    s.webcam = false
+    assert page(s, false).lines[5].hint == "Wi-Fi required" && !page(s, false).lines[5].enabled
+    s.preview = true
+    assert page(s, false).lines[5].hint == "View" && page(s, false).lines[5].enabled
+    s.battery = 101
+    assert page(s, false).summary == "Wi-Fi  ·  Nearby"
+    s.notice = "Something"
+    assert page(s, false).height == page(PanelState { media: true }, false).height + 44.0
+    let o = page(s, true)
+    assert o.lines.len() == 8 && o.lines[3].toggle == .Some(true) && o.lines[7].enabled
+    s.testing = true
+    assert !page(s, true).lines[7].enabled
+    assert page(PanelState { issue: "Broken" }, false).summary == "Broken"
+    assert page(PanelState {}, false).summary == "Waiting for your phone"
+}
+
+test "action names survive the trip through the hook" {
+    for n in NAMES { assert PanelAction.parse(n.1) == .Some(n.0) && n.0.name() == n.1 }
+    assert PanelAction.parse("nothing") is .None
+}

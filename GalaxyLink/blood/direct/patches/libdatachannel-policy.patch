@@ -1,0 +1,87 @@
+diff --git a/src/impl/dtlstransport.cpp b/src/impl/dtlstransport.cpp
+index 04a2c7f..886b611 100644
+--- a/src/impl/dtlstransport.cpp
++++ b/src/impl/dtlstransport.cpp
+@@ -566,6 +566,10 @@ void DtlsTransport::doRecv() {
+ 						mbedtls_ssl_set_mtu(&mSsl, static_cast<unsigned int>(bufferSize + 1));
+ 					}
+ 
++					// Galaxy Link: a client may send no certificate, and then nothing was checked.
++					if (!mPeerVerified)
++						throw std::runtime_error("DTLS peer sent no certificate");
++
+ 					PLOG_INFO << "DTLS handshake finished";
+ 					changeState(State::Connected);
+ 					postHandshake();
+@@ -628,6 +632,7 @@ int DtlsTransport::CertificateCallback(void *ctx, mbedtls_x509_crt *crt, int /*d
+ 		return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+ 	}
+ 
++	this_->mPeerVerified = true;
+ 	return 0;
+ }
+ 
+diff --git a/src/impl/dtlstransport.hpp b/src/impl/dtlstransport.hpp
+index 61b65f0..af2f151 100644
+--- a/src/impl/dtlstransport.hpp
++++ b/src/impl/dtlstransport.hpp
+@@ -75,6 +75,7 @@ protected:
+ #elif USE_MBEDTLS
+ 	mbedtls_ssl_config mConf;
+ 	mbedtls_ssl_context mSsl;
++	bool mPeerVerified = false; // Galaxy Link: the fingerprint callback accepted a certificate
+ 
+ 	std::recursive_mutex mSslMutex;
+ 
+diff --git a/src/impl/tcptransport.cpp b/src/impl/tcptransport.cpp
+index 3393461..223a747 100644
+--- a/src/impl/tcptransport.cpp
++++ b/src/impl/tcptransport.cpp
+@@ -19,6 +19,10 @@
+ 
+ #include <chrono>
+ 
++// Galaxy Link: honours the platform's DNS answers on Android, defined in direct/glue.c.
++extern "C" int gl_getaddrinfo(const char *host, const char *port, const struct addrinfo *hints,
++                              struct addrinfo **out);
++
+ namespace rtc::impl {
+ 
+ using namespace std::placeholders;
+@@ -175,7 +179,7 @@ void TcpTransport::resolve() {
+ 		hints.ai_flags = AI_ADDRCONFIG;
+ 
+ 		struct addrinfo *result = nullptr;
+-		if (getaddrinfo(mHostname.c_str(), mService.c_str(), &hints, &result))
++		if (gl_getaddrinfo(mHostname.c_str(), mService.c_str(), &hints, &result))
+ 			throw std::runtime_error("Resolution failed for \"" + mHostname + ":" + mService +
+ 			                         "\"");
+ 
+diff --git a/src/impl/verifiedtlstransport.cpp b/src/impl/verifiedtlstransport.cpp
+index cc09817..89c0b8a 100644
+--- a/src/impl/verifiedtlstransport.cpp
++++ b/src/impl/verifiedtlstransport.cpp
+@@ -11,6 +11,11 @@
+ 
+ #if RTC_ENABLE_WEBSOCKET
+ 
++#if USE_MBEDTLS
++// Galaxy Link: the operating system's roots, defined in direct/glue.c.
++extern "C" int gl_load_roots(mbedtls_x509_crt *chain);
++#endif
++
+ namespace rtc::impl {
+ 
+ static const string PemBeginCertificateTag = "-----BEGIN CERTIFICATE-----";
+@@ -38,8 +43,10 @@ VerifiedTlsTransport::VerifiedTlsTransport(
+ 				    &mCaCert, reinterpret_cast<const unsigned char *>(cacert->c_str()),
+ 				    cacert->size() + 1));
+ 			}
+-			mbedtls_ssl_conf_ca_chain(&mConf, &mCaCert, NULL);
++		} else {
++			mbedtls::check(gl_load_roots(&mCaCert));
+ 		}
++		mbedtls_ssl_conf_ca_chain(&mConf, &mCaCert, NULL);
+ 	} catch (...) {
+ 		mbedtls_x509_crt_free(&mCaCert);
+ 		throw;

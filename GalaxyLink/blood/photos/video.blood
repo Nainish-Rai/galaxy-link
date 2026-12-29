@@ -1,0 +1,165 @@
+/// The webcam session, without any I/O. The user's request here and a fresh approval on the phone
+/// both come before the first frame. One frame is decoded at a time, and the phone sends the next
+/// only after its acknowledgment, so a slow Mac drops frames instead of queueing them.
+///
+/// Times are monotonic milliseconds.
+namespace photos
+
+priv const APPROVAL_MS: u64 = 65_000
+priv const STALE_MS: u64 = 12_000
+priv const FRAME_TEXT: u64 = 87_384
+
+@derive(Eq, Show)
+enum VideoEffect {
+    /// Send `line`. When it cannot be sent, call `Video.unsent(id)` if `ack` is set.
+    Send { line: str, ack: bool },
+    /// Decode off the main thread, then call `Video.decoded`.
+    Frame { id: str, data: str },
+    /// The decoded frame may be shown and handed to the camera sink.
+    Show { first: bool },
+    /// The phone's camera is starting. Update the window's instructions.
+    Live,
+    /// Close the window, blank the picture and stop the sink.
+    Finished,
+    Changed,
+}
+
+struct Video {
+    enabled: bool = false
+    wifi: bool = false
+    /// The current session, or empty.
+    id: str = ""
+    live: bool = false
+    decoding: bool = false
+    sequence: i64 = 0
+    deadline: u64 = 0
+    feedback: str = ""
+    todo: Vec<VideoEffect> = []
+}
+
+fn Video.take(mut v: Video) -> Vec<VideoEffect> { std.mem.replace(mut v.todo, []) }
+fn Video.available(v: Video) -> bool { v.enabled && v.wifi }
+fn Video.active(v: Video) -> bool { !v.id.is_empty() }
+
+fn webcam_line(id: str, action: str, seq: i64, at: u64) -> str {
+    "{\"kind\":\"webcam\",\"id\":\"$id\",\"action\":\"$action\",\"seq\":$seq,\"at\":$at}"
+}
+
+fn Video.configure(mut v: Video, enabled: bool, medium: str) {
+    v.enabled = enabled
+    v.wifi = medium == "wifi"
+    if !v.available() { v.finish("Webcam disconnected", false, 0) }
+}
+
+fn Video.clear(mut v: Video) {
+    v.enabled = false
+    v.wifi = false
+    v.finish("", false, 0)
+    v.feedback = ""
+}
+
+/// Whether a new session may start. The caller sends the `start` line, then calls `started`.
+fn Video.can_start(v: Video) -> bool { v.available() && !v.active() }
+
+fn Video.started(mut v: Video, id: str, sent: bool, now: u64) {
+    v.feedback = if sent { "" } else { "Couldn’t reach your Galaxy" }
+    if sent {
+        v.id = id.clone()
+        v.deadline = now + APPROVAL_MS
+    }
+    v.todo.push(.Changed)
+}
+
+fn Video.expire(mut v: Video, now: u64, at: u64) { if v.active() && now >= v.deadline { v.finish("Webcam timed out", true, at) } }
+fn Video.stop(mut v: Video, at: u64) { v.finish("", true, at) }
+
+/// Ends the session. `at` is the wall clock for the message that tells the phone.
+priv fn Video.finish(mut v: Video, reason: str, tell: bool, at: u64) {
+    if !v.active() { return }
+    let id = std.mem.replace(mut v.id, "")
+    v.live = false
+    v.decoding = false
+    v.sequence = 0
+    v.todo.push(.Finished)
+    if tell && v.available() { v.todo.push(.Send { line: webcam_line(id, "stop", 0, at), ack: false }) }
+    v.feedback = reason.clone()
+    v.todo.push(.Changed)
+}
+
+/// A `webcamState` or `webcamFrame` line that `wire` already checked for shape.
+fn Video.receive(mut v: Video, line: [u8], now: u64, at: u64) {
+    v.expire(now, at)
+    if !v.available() || !v.active() { return }
+    let j = std.json.Cursor.new(line)
+    if text_at(j, "id") != v.id { return }
+    let kind = text_at(j, "kind")
+    if kind == "webcamState" {
+        match text_at(j, "state") {
+            "live" => if !v.live {
+                v.live = true
+                v.deadline = now + STALE_MS
+                v.todo.push(.Live)
+                v.todo.push(.Changed)
+            }
+            "expired" => v.finish("Webcam request expired", false, at)
+            "denied" => v.finish("Webcam request declined", false, at)
+            "busy" => v.finish("Galaxy camera is busy", false, at)
+            "stopped" => v.finish("", false, at)
+            "failed" => v.finish("Galaxy camera unavailable", false, at)
+            _ => {}
+        }
+        return
+    }
+    if kind != "webcamFrame" || !v.live || v.decoding { return }
+    let seq = try { j.field("seq")?.as_i64()? } catch { std.json.Bad { .. } => return }
+    if seq != v.sequence + 1 { return }
+    let data = text_at(j, "data")
+    if data.is_empty() || data.len() > FRAME_TEXT { return }
+    v.decoding = true
+    v.todo.push(.Frame { id: v.id.clone(), data })
+}
+
+/// The decoder is done with session `id`'s frame. False when that session is over.
+fn Video.decoded(mut v: Video, id: str, readable: bool, now: u64, at: u64) -> bool {
+    v.expire(now, at)
+    if !v.active() || v.id != id || !v.live || !v.decoding { return false }
+    if !readable {
+        v.finish("Invalid webcam frame", true, at)
+        return false
+    }
+    v.decoding = false
+    v.sequence += 1
+    v.deadline = now + STALE_MS
+    v.todo.push(.Send { line: webcam_line(id, "ack", v.sequence, at), ack: true })
+    v.todo.push(.Show { first: v.sequence == 1 })
+    true
+}
+
+/// An acknowledgment could not be sent.
+fn Video.unsent(mut v: Video, at: u64) { v.finish("Webcam disconnected", true, at) }
+
+fn Video.detail(v: Video, camera: str) -> str {
+    if v.live && v.sequence > 0 { "Live · $camera" } else { "Wi-Fi · Video only" }
+}
+
+const WEBCAM: u64 = 660
+const STOP_WEBCAM: u64 = 661
+
+fn Video.rows(v: Video) -> Vec<state.Row> {
+    let out: Vec<state.Row> = []
+    if !v.enabled { return out }
+    let subtitle = if v.active() {
+        if v.live { "Live over Wi-Fi" } else { "Waiting for permission on your Galaxy" }
+    } else if !v.wifi { "Connect both devices to the same Wi-Fi" } else { v.feedback }
+    out.push(state.Row {
+        title: if v.active() { "Show Galaxy Webcam" } else { "Start Galaxy Webcam…" }
+        subtitle: subtitle.clone(), symbol: "video", action: WEBCAM, enabled: v.available()
+    })
+    if v.active() { out.push(state.item(if v.live { "Stop Galaxy Webcam" } else { "Cancel Webcam Request" }, STOP_WEBCAM)) }
+    out
+}
+
+fn Video.status(v: Video) -> Vec<(str, str)> {
+    [("webcamEnabled", "${v.enabled}"), ("webcamReady", "${v.available()}"),
+        ("webcamRequested", "${v.active() && !v.live}"), ("webcamLive", "${v.live}")]
+}

@@ -1,0 +1,72 @@
+/// The pairing window in every state. `GL_SHOTS` names a folder for pictures.
+namespace app
+
+extern service PairProbe {
+    @objc("layoutSubtreeIfNeeded") fn layout_now(v: ns.Obj)
+    @objc_class("NSAppearance") fn appearance_cls() -> ns.Cls
+    @objc("appearanceNamed:") fn appearance(c: ns.Cls, n: ns.Obj) -> Option<ns.Obj>
+    @objc("setAppearance:") fn set_appearance(w: ns.Obj, a: ns.Obj)
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn canvas(v: ns.Obj, move r: ns.Rect) -> Option<ns.Obj>
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn paint(v: ns.Obj, move r: ns.Rect, to: ns.Obj)
+    @objc("representationUsingType:properties:") fn encode(r: ns.Obj, t: u64, p: ns.Obj) -> Option<ns.Obj>
+    @objc("writeToFile:atomically:") fn save(d: ns.Obj, p: ns.Obj, atomic: bool) -> bool
+    @objc("sharingType") fn shares(w: ns.Obj) -> u64
+    @objc("intrinsicContentSize") fn wants(v: ns.Obj) -> ns.Size
+    @objc("keyEquivalent") fn key(b: ns.Obj) -> ns.Obj
+    @objc("tag") fn tag(v: ns.Obj) -> i64
+}
+
+test "every view says what happened and what to do" {
+    let views: Vec<pairing.View> = [
+        .Off, .Starting, .Code { text: "x" }, .Ask { name: "Galaxy S25", digits: "482 913" }, .Done { name: "Galaxy S25" }, .Expired, .Offline, .Failed,
+    ]
+    for v in views {
+        let p = pair_words(v)
+        assert !p.title.is_empty() && !p.body.is_empty()
+        // A button always does something, and only the question has two.
+        assert p.yes.is_empty() == (p.act == 0) && (v is .Ask { .. }) == !p.no.is_empty() && (v is .Ask { .. }) == !p.digits.is_empty()
+        // Agreeing is only ever offered for a phone that is being asked about.
+        assert (p.act == PAIR_YES) == (v is .Ask { .. })
+    }
+}
+
+test "a long phone name leaves the question whole" {
+    assert pair_words(.Ask { name: "Android SDK built for arm64", digits: "1" }).title == "Pair with Android SDK built fo…?"
+    assert pair_words(.Done { name: "Galaxy S25 Ultra" }).title == "Galaxy S25 Ultra is paired"
+}
+
+test "the pairing window draws in both appearances and is hidden from recordings" {
+    provide { Mac, PairProbe, std.sys.SystemEnv } {
+        ns.pooled() {
+            let _ = Kit.shared(Kit.app_cls())
+            let folder = std.sys.Env.var("GL_SHOTS") ?? ""
+            let target = ns.Rt.new(ns.Rt.object())
+            let w = make_pair_window(target)
+            assert PairProbe.shares(w.window) == 0
+            let root = Kit.content_view(w.window)
+            let mac: [u8; 32] = [0x5Au8; 32]
+            let text = wire.Offer.new(mac, [7u8; 16], wire.PAIR_PORT, [0xC0A80108u32]).text()
+            let views: Vec<(str, pairing.View)> = [
+                ("code", pairing.View.Code { text: text.clone() }), ("ask", .Ask { name: "Galaxy S25", digits: "482 913" })
+                ("done", .Done { name: "Galaxy S25" }), ("expired", .Expired), ("offline", .Offline), ("code-again", .Code { text: text.clone() }),
+            ]
+            for v in views {
+                show_pairing(w, v.1)
+                assert lime.Kit.hidden(w.code) == (v.1 is .Ask { .. })
+                assert (ns.str_of(PairProbe.key(w.yes)) == "\r") == !(v.1 is .Ask { .. })
+                assert PairProbe.wants(w.title).w <= WIDE - 24.0
+                assert PairProbe.tag(w.yes).to_u64() == pair_words(v.1).act
+                for dark in [false, true] {
+                    if PairProbe.appearance(PairProbe.appearance_cls(), ns.text(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })) is .Some(a) { PairProbe.set_appearance(w.window, a) }
+                    PairProbe.layout_now(root)
+                    let b = lime.Kit.bounds(root)
+                    let .Some(r) = PairProbe.canvas(root, b) else { assert false; return }
+                    PairProbe.paint(root, b, r)
+                    let .Some(png) = PairProbe.encode(r, 4, lime.Kit.dict_one(lime.Kit.dict_cls(), ns.text("x"), ns.text("x"))) else { assert false; return }
+                    if !folder.is_empty() { assert PairProbe.save(png, ns.text("$folder/pair-${v.0}${if dark { "-dark" } else { "" }}.png"), true) }
+                }
+            }
+            assert Kit.qr(std.bytes.of_str(text), 8).is_none()
+        }
+    }
+}

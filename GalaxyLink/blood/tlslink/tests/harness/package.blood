@@ -1,0 +1,10 @@
+/// Runs `tlslink` behind the old transport's pipe protocol, so the Go tests can drive it.
+Package {
+    name: "harness"
+    entry: "harness.main"
+    deps: [Dep { name: "ns", allow_ffi: true }, Dep { name: "wire" }, Dep { name: "tlslink", caps: [.Fs], allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["gl_app_link", "gl_harness_*"]
+        macos: Link { c_sources: ["pipe.c"], frameworks: ["Foundation"] }
+    }
+}

@@ -1,0 +1,48 @@
+/// `share`: Universal Drop file transfers, the drop target on the status item, and the Finder services.
+Package {
+    name: "share"
+    caps: []
+    test_caps: [.Fs, .Env]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "state" }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "gl_share_*", "gl_app_*", "fsync", "close", "unlinkat", "_Block_copy", "class_addMethod",
+            "CGImageSource*", "CGPDFDocumentCreateWithURL", "CGPDFDocumentGetNumberOfPages", "CFRelease",
+            "NSSearchPathForDirectoriesInDomains", "dispatch_queue_create", "dispatch_async_f",
+            "NSURL", "fileURLWithPath:", "URLWithString:", "pathExtension", "stringByDeletingPathExtension",
+            "precomposedStringWithCanonicalMapping", "stringByAbbreviatingWithTildeInPath", "isFileURL", "host", "path",
+            "user", "password", "port", "query", "fragment", "scheme", "hasDirectoryPath", "absoluteString",
+            "NSMutableDictionary", "dictionary", "setObject:forKey:", "objectForKey:", "NSNumber", "numberWithLongLong:",
+            "numberWithBool:", "longLongValue", "NSArray", "arrayWithObject:", "count", "objectAtIndex:",
+            "isKindOfClass:", "NSString", "NSTimer", "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", "invalidate",
+            "NSApplication", "sharedApplication", "activateIgnoringOtherApps:", "NSWorkspace", "sharedWorkspace",
+            "activateFileViewerSelectingURLs:", "URLForApplicationWithBundleIdentifier:",
+            "openURLs:withApplicationAtURL:configuration:completionHandler:", "NSWorkspaceOpenConfiguration", "configuration",
+            "NSOpenPanel", "openPanel", "setCanChooseDirectories:", "setCanChooseFiles:", "setResolvesAliases:",
+            "setAllowsMultipleSelection:", "setTitle:", "setPrompt:", "setMessage:", "beginWithCompletionHandler:", "URLs",
+            "NSSharingService", "sharingServiceNamed:", "canPerformWithItems:", "performWithItems:",
+            "NSAlert", "setMessageText:", "setInformativeText:", "addButtonWithTitle:", "setAccessoryView:", "runModal",
+            "NSScrollView", "NSTextView", "initWithFrame:", "setHasVerticalScroller:", "setBorderType:", "contentSize",
+            "setEditable:", "setRichText:", "setFont:", "setTextContainerInset:", "setVerticallyResizable:",
+            "setAutoresizingMask:", "textContainer", "setWidthTracksTextView:", "setString:", "setDocumentView:",
+            "NSFont", "systemFontOfSize:", "bounds", "subviews", "superview", "addSubview:", "registerForDraggedTypes:",
+            "mouseDown:", "rightMouseDown:", "otherMouseDown:", "highlight:", "arrayWithObjects:count:",
+            "draggingPasteboard", "draggingSourceOperationMask", "types", "containsObject:", "readObjectsForClasses:options:",
+            "pasteboardWithUniqueName", "releaseGlobally", "clearContents", "setString:forType:", "setPropertyList:forType:", "writeObjects:",
+            "NSStatusBarButton", "NSView", "NSObject", "NSEvent", "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+            "draggingEntered:", "draggingUpdated:", "draggingExited:", "performDragOperation:", "NSPasteboardItem",
+            "sendToGalaxy:userData:error:", "takePhotoWithGalaxy:userData:error:", "CFRunLoopRunInMode", "kCFRunLoopDefaultMode",
+            "objc_retainAutorelease", "getxattr", "mkfifo", "setrlimit", "signal", // tests
+            "NSPasteboard", "generalPasteboard", "name", "isEqualToString:", "pasteboardItems", "stringForType:", "propertyListForType:",
+        ]
+        macos: Link {
+            c_sources: ["disk.c"]
+            c_flags: ["-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "ImageIO", "CoreGraphics", "CoreServices"]
+        }
+    }
+}

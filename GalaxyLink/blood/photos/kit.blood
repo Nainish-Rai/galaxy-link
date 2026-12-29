@@ -1,0 +1,134 @@
+/// AppKit beyond what `lime.Kit` offers, and the hooks `app` exports.
+namespace photos
+
+pub extern service App {
+    fn send(line: [u8]) -> bool = "gl_app_send"
+    fn changed() = "gl_app_changed"
+}
+
+pub extern service Kit {
+    priv fn add_method(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_size(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Size>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn serial_queue(name: std.ffi.CStr, attr: Option<ns.Obj>) -> ns.Obj = "dispatch_queue_create"
+    priv fn on_queue(q: ns.Obj, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    @objc("count") priv fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(a: ns.Obj, i: u64) -> ns.Obj
+    @objc("path") priv fn url_path(u: ns.Obj) -> ns.Obj
+    @objc("object") priv fn object_of(n: ns.Obj) -> Option<ns.Obj>
+
+    @objc_class("NSApplication") priv fn app_cls() -> ns.Cls
+    @objc("sharedApplication") priv fn shared_app(c: ns.Cls) -> ns.Obj
+    @objc("activateIgnoringOtherApps:") priv fn activate(a: ns.Obj, on: bool)
+    @objc_class("NSWorkspace") priv fn workspace_cls() -> ns.Cls
+    @objc("sharedWorkspace") priv fn workspace(c: ns.Cls) -> ns.Obj
+    @objc("notificationCenter") priv fn center_of(w: ns.Obj) -> ns.Obj
+    @objc("addObserver:selector:name:object:") priv fn observe(c: ns.Obj, o: ns.Obj, s: ns.Sel, name: ns.Obj, from: Option<ns.Obj>)
+    @objc("removeObserver:") priv fn unobserve(c: ns.Obj, o: ns.Obj)
+    @objc_class("NSTimer") priv fn timer_cls() -> ns.Cls
+    @objc("timerWithTimeInterval:target:selector:userInfo:repeats:")
+    priv fn timer(c: ns.Cls, secs: f64, target: ns.Obj, s: ns.Sel, info: Option<ns.Obj>, repeats: bool) -> ns.Obj
+    @objc_class("NSRunLoop") priv fn loop_cls() -> ns.Cls
+    @objc("mainRunLoop") priv fn main_loop(c: ns.Cls) -> ns.Obj
+    @objc("addTimer:forMode:") priv fn add_timer(l: ns.Obj, t: ns.Obj, mode: ns.Obj)
+    @objc("invalidate") priv fn invalidate(t: ns.Obj)
+
+    @objc_class("NSAlert") priv fn alert_cls() -> ns.Cls
+    @objc("setMessageText:") priv fn message(a: ns.Obj, t: ns.Obj)
+    @objc("setInformativeText:") priv fn informative(a: ns.Obj, t: ns.Obj)
+    @objc("addButtonWithTitle:") priv fn add_button(a: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("runModal") priv fn run_modal(a: ns.Obj) -> i64
+
+    @objc_class("NSPanel") priv fn panel_cls() -> ns.Cls
+    @objc_class("NSWindow") priv fn window_cls() -> ns.Cls
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    priv fn init_window(w: ns.Obj, move r: ns.Rect, style: u64, backing: u64, later: bool) -> ns.Obj
+    @objc("setTitleVisibility:") priv fn title_visibility(w: ns.Obj, v: i64)
+    @objc("setTitlebarAppearsTransparent:") priv fn clear_titlebar(w: ns.Obj, on: bool)
+    @objc("setBackgroundColor:") priv fn background(w: ns.Obj, c: ns.Obj)
+    @objc("setRestorable:") priv fn restorable(w: ns.Obj, on: bool)
+    @objc("setReleasedWhenClosed:") priv fn release_on_close(w: ns.Obj, on: bool)
+    @objc("setDelegate:") priv fn set_delegate(w: ns.Obj, d: Option<ns.Obj>)
+    @objc("setSharingType:") priv fn sharing(w: ns.Obj, t: u64)
+    @objc("setContentMinSize:") priv fn min_size(w: ns.Obj, move s: ns.Size)
+    @objc("setContentView:") priv fn set_content(w: ns.Obj, v: ns.Obj)
+    @objc("center") priv fn center(w: ns.Obj)
+    @objc("makeKeyAndOrderFront:") priv fn front(w: ns.Obj, sender: Option<ns.Obj>)
+    @objc("close") priv fn close(w: ns.Obj)
+
+    @objc("performClick:") priv fn click(b: ns.Obj, sender: Option<ns.Obj>)
+    @objc("setKeyEquivalent:") priv fn key(b: ns.Obj, k: ns.Obj)
+    @objc("setImagePosition:") priv fn image_position(b: ns.Obj, p: u64)
+    @objc("buttonWithImage:target:action:") priv fn image_button(c: ns.Cls, i: ns.Obj, target: ns.Obj, a: ns.Sel) -> ns.Obj
+    @objc("setBordered:") priv fn bordered(b: ns.Obj, on: bool)
+    @objc("setTag:") priv fn set_tag(b: ns.Obj, t: i64)
+    @objc("tag") priv fn tag(b: ns.Obj) -> i64
+    @objc("setAccessibilitySelected:") priv fn ax_selected(v: ns.Obj, on: bool)
+    @objc("removeFromSuperview") priv fn remove(v: ns.Obj)
+    @objc("cell") priv fn cell(v: ns.Obj) -> ns.Obj
+    @objc("cellSizeForBounds:") priv fn cell_size(c: ns.Obj, move r: ns.Rect) -> ns.Size
+    @objc("isFlipped") priv fn flipped(v: ns.Obj) -> bool
+    @objc_class("NSProgressIndicator") priv fn spinner_cls() -> ns.Cls
+    @objc("setStyle:") priv fn spinner_style(s: ns.Obj, style: u64)
+    @objc("setDisplayedWhenStopped:") priv fn shown_stopped(s: ns.Obj, on: bool)
+    @objc("startAnimation:") priv fn spin(s: ns.Obj, sender: Option<ns.Obj>)
+    @objc("stopAnimation:") priv fn rest(s: ns.Obj, sender: Option<ns.Obj>)
+    @objc("initWithCGImage:size:") priv fn init_image(i: ns.Obj, cg: ns.Obj, move s: ns.Size) -> ns.Obj
+
+    @objc("saveGraphicsState") priv fn push_state(c: ns.Obj)
+    @objc("restoreGraphicsState") priv fn pop_state(c: ns.Obj)
+    @objc("addClip") priv fn clip(p: ns.Obj)
+    @objc("bezierPath") priv fn path(c: ns.Cls) -> ns.Obj
+    @objc("moveToPoint:") priv fn move_to(p: ns.Obj, move at: ns.Point)
+    @objc("lineToPoint:") priv fn line_to(p: ns.Obj, move at: ns.Point)
+    @objc("setLineCapStyle:") priv fn caps(p: ns.Obj, s: u64)
+    @objc("setLineJoinStyle:") priv fn joins(p: ns.Obj, s: u64)
+
+    @objc("setWantsLayer:") priv fn wants_layer(v: ns.Obj, on: bool)
+    @objc("layer") priv fn layer(v: ns.Obj) -> Option<ns.Obj>
+    @objc("setCornerRadius:") priv fn corner(l: ns.Obj, r: f64)
+    @objc("setMasksToBounds:") priv fn masks(l: ns.Obj, on: bool)
+    @objc("setTranslatesAutoresizingMaskIntoConstraints:") priv fn autoresizing(v: ns.Obj, on: bool)
+    @objc("leadingAnchor") priv fn leading(v: ns.Obj) -> ns.Obj
+    @objc("trailingAnchor") priv fn trailing(v: ns.Obj) -> ns.Obj
+    @objc("topAnchor") priv fn top(v: ns.Obj) -> ns.Obj
+    @objc("bottomAnchor") priv fn bottom(v: ns.Obj) -> ns.Obj
+    @objc("widthAnchor") priv fn width(v: ns.Obj) -> ns.Obj
+    @objc("centerXAnchor") priv fn mid_x(v: ns.Obj) -> ns.Obj
+    @objc("centerYAnchor") priv fn mid_y(v: ns.Obj) -> ns.Obj
+    @objc("constraintEqualToAnchor:constant:") priv fn equal(a: ns.Obj, b: ns.Obj, c: f64) -> ns.Obj
+    @objc("constraintEqualToConstant:") priv fn fixed(a: ns.Obj, c: f64) -> ns.Obj
+    @objc("setActive:") priv fn active(c: ns.Obj, on: bool)
+
+    @c_symbol("gl_photos_closed") priv fn cb_closed() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_away") priv fn cb_away() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_dark") priv fn cb_dark() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_watch") priv fn cb_watch() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_select") priv fn cb_select() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_refresh") priv fn cb_refresh() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_save") priv fn cb_save() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_stop") priv fn cb_stop() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> ()>
+    @c_symbol("gl_photos_tile") priv fn cb_tile() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, move ns.Rect) -> ()>
+    @c_symbol("gl_photos_no_size") priv fn cb_no_size() -> std.ffi.CFn<fn(ns.Obj, ns.Sel) -> ns.Size>
+    @c_symbol("gl_photos_expire") priv fn cb_expire() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_done") priv fn cb_done() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_thumb") priv fn cb_thumb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_thumbed") priv fn cb_thumbed() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_frame") priv fn cb_frame() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_framed") priv fn cb_framed() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_sink") priv fn cb_sink() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_sunk") priv fn cb_sunk() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_photos_toggle") priv fn cb_toggle() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+priv const FIRST_BUTTON: i64 = 1000
+
+/// Adds the settings both windows share.
+priv fn dress(w: ns.Obj, title: str, target: ns.Obj) needs { Kit, lime.Ui } {
+    lime.Kit.set_title(w, ns.text(title))
+    Kit.title_visibility(w, 1)
+    Kit.clear_titlebar(w, true)
+    Kit.background(w, lime.color(.Raised))
+    Kit.restorable(w, false)
+    Kit.release_on_close(w, false)
+    Kit.set_delegate(w, .Some(target))
+}

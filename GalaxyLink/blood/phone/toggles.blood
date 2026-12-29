@@ -1,0 +1,46 @@
+/// Quick settings the Mac may change. Each request works once and only while it is fresh.
+namespace phone
+
+pub struct Toggles { priv seen: Vec<Seen> = [] }
+
+pub enum ToggleAsk { Ignore, Refuse { id: str, reason: str }, Set { id: str, what: str, value: i64 } }
+
+pub fn Toggles.receive(mut t: Toggles, line: [u8], enabled: bool, now: i64, elapsed: u64) -> ToggleAsk {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Ignore }
+    if v.len() != 5 || (text_at(v, "kind") ?? "") != "toggle" { return .Ignore }
+    let id = text_at(v, "id") ?? ""
+    if !lower_uuid(id) { return .Ignore }
+    let what = text_at(v, "what") ?? ""
+    let .Some(value) = int_at(v, "value") else { return .Ignore }
+    let .Some(at) = int_at(v, "at") else { return .Ignore }
+    if !enabled { return .Refuse { id, reason: "denied" } }
+    t.seen.retain { s => s.expires > elapsed }
+    if at < now - 10_000 || at > now + 5_000 || t.seen.len() >= 64 { return .Refuse { id, reason: "expired" } }
+    for s in t.seen { if s.id == id { return .Refuse { id, reason: "expired" } } }
+    let most: i64 = match what { "dnd" | "torch" => 1, "ringer" => 2, "volume" => 100, _ => -1 }
+    if value < 0 || value > most { return .Refuse { id, reason: "failed" } }
+    t.seen.push(Seen { id: id.clone(), expires: elapsed + 20_000 })
+    .Set { id, what, value }
+}
+
+/// `ringer` follows Android: 0 silent, 1 vibrate, 2 ring.
+@derive(Copy)
+pub struct PhoneState { pub dnd: bool, pub policy: bool, pub ringer: i64, pub volume: i64, pub torch: bool, pub has_torch: bool }
+
+pub fn toggles_frame(id: str, p: PhoneState) -> std.bytes.Bytes {
+    let f = Frame.new("toggles")
+    f.text("id", id)
+    f.flag("dnd", p.dnd)
+    f.flag("policy", p.policy)
+    f.int("ringer", std.num.clamp<i64>(p.ringer, 0, 2))
+    f.int("volume", std.num.clamp<i64>(p.volume, 0, 100))
+    f.flag("torch", p.torch)
+    f.flag("hasTorch", p.has_torch)
+    f.done()
+}
+pub fn toggle_result(id: str, reason: str) -> std.bytes.Bytes {
+    let f = Frame.new("toggleResult")
+    f.text("id", id)
+    f.text("reason", reason)
+    f.done()
+}

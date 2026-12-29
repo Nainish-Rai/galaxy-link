@@ -1,0 +1,298 @@
+/// The call window and playback ownership, ported from `tests/macAutomation.swift` and extended.
+/// Players are fakes: no Apple event is sent.
+namespace auto
+
+priv fn feed(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+/// `""` means the source cannot tell.
+priv fn step(mut w: CallWindow, phone: str, hands_free: str, now: f64) -> Transition { w.sample(feed(phone), feed(hands_free), now) }
+
+test "incoming calls, overlapping indicators, grace and disconnect guards" {
+    let w = CallWindow {}
+    assert step(mut w, "active", "unknown", 0.0) == .Nothing
+    assert step(mut w, "idle", "idle", 1.0) == .Nothing
+    assert step(mut w, "ringing", "", 2.0) == .Pause
+    assert w.can_pause() && !w.can_resume(feed("idle"), .None)
+    assert step(mut w, "ringing", "ringing", 3.0) == .Nothing
+    assert step(mut w, "idle", "ringing", 4.0) == .Nothing
+    assert step(mut w, "idle", "idle", 5.0) == .Nothing
+    assert !w.can_pause() && !w.can_resume(feed("idle"), feed("idle"))
+    assert step(mut w, "active", "unknown", 6.0) == .Nothing
+    assert step(mut w, "", "idle", 20.0) == .Nothing
+    assert !w.can_pause()
+    assert step(mut w, "", "idle", 34.0) == .Nothing
+    assert step(mut w, "idle", "idle", 42.0) == .Nothing
+    assert step(mut w, "idle", "idle", 43.9) == .Nothing
+    assert step(mut w, "idle", "idle", 44.0) == .Resume
+    assert w.can_resume(feed("idle"), .None)
+    assert !w.can_resume(feed("idle"), feed("active"))
+    assert !w.can_resume(.None, .None)
+    assert step(mut w, "idle", "idle", 46.0) == .Nothing
+    assert step(mut w, "", "ringing", 48.0) == .Pause
+    assert step(mut w, "", "idle", 50.0) == .Nothing
+    assert step(mut w, "", "idle", 52.0) == .Resume
+    assert step(mut w, "ringing", "", 54.0) == .Pause
+    assert step(mut w, "", "", 56.0) == .Nothing
+    assert step(mut w, "", "", 116.0) == .Abandon
+    assert step(mut w, "idle", "", 140.0) == .Nothing
+}
+
+test "a second call during the first keeps playback paused" {
+    let w = CallWindow {}
+    assert step(mut w, "ringing", "idle", 0.0) == .Pause
+    assert step(mut w, "active", "active", 5.0) == .Nothing
+    // The phone ends its call while hands-free still reports another.
+    assert step(mut w, "idle", "active", 60.0) == .Nothing
+    assert step(mut w, "ringing", "active", 61.0) == .Nothing
+    assert step(mut w, "idle", "idle", 90.0) == .Nothing
+    // A new alert inside the quiet period starts the wait again.
+    assert step(mut w, "ringing", "idle", 91.5) == .Nothing
+    assert step(mut w, "idle", "idle", 95.0) == .Nothing
+    assert step(mut w, "idle", "idle", 96.9) == .Nothing
+    assert step(mut w, "idle", "idle", 97.0) == .Resume
+}
+
+test "a source that returns in time does not end the call, and long calls are abandoned" {
+    let w = CallWindow {}
+    assert step(mut w, "ringing", "", 0.0) == .Pause
+    assert step(mut w, "", "", 10.0) == .Nothing
+    assert step(mut w, "", "", 69.9) == .Nothing
+    assert step(mut w, "active", "", 69.95) == .Nothing
+    assert w.can_pause()
+    // The missing time starts over.
+    assert step(mut w, "", "", 100.0) == .Nothing
+    assert step(mut w, "active", "", 159.0) == .Nothing
+    assert step(mut w, "active", "", 14_400.0) == .Nothing
+    assert step(mut w, "active", "", 14_400.1) == .Abandon
+    assert !w.in_call()
+}
+
+test "a clock that moves backward never resumes early" {
+    let w = CallWindow {}
+    assert step(mut w, "ringing", "", 100.0) == .Pause
+    assert step(mut w, "idle", "", 101.0) == .Nothing
+    assert step(mut w, "idle", "", 5.0) == .Nothing
+    assert step(mut w, "idle", "", 102.9) == .Nothing
+    assert step(mut w, "idle", "", 103.0) == .Resume
+}
+
+// Playback
+
+struct World {
+    state: Playback = .Playing
+    track: u8 = 1
+    position: f64 = 45.0
+    /// Applied when the pause command arrives.
+    track_after: u8 = 1
+    position_after: f64 = 45.0
+    readable: bool = true
+    accepts: bool = true
+    ignores_pause: bool = false
+    gone: bool = false
+    denies: Option<Kind> = .None
+    page: bool = true
+    /// `current` answers yes this many more times.
+    valid: u64 = 1000
+    log: Vec<str> = []
+}
+
+service Track {
+    fn get() -> World
+    fn set(w: World)
+}
+
+layer TrackMem(): Track {
+    let cell: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World {})
+    fn get() -> World { std.sync.Shared.with_mutex<World, World>(cell, |mut w: World| -> World { w.clone() }) }
+    fn set(w: World) { std.sync.Shared.with_mutex<World, ()>(cell, |mut old: World| { old = w.clone() }) }
+}
+
+layer Fake: Remote needs { Track } {
+    fn gone(p: Player) -> bool { Track.get().gone }
+    fn permitted(p: Player, ask: bool) -> bool {
+        let w = Track.get()
+        w.log.push(if ask { "ask" } else { "check" })
+        Track.set(w)
+        w.denies != .Some(p.kind)
+    }
+    fn playback(p: Player) -> Playback { Track.get().state }
+    fn receipt(p: Player) -> Option<Receipt> {
+        let w = Track.get()
+        let print: [u8; 32] = [w.track; 32]
+        if w.readable { .Some(Receipt { fingerprint: print, position: w.position }) } else { .None }
+    }
+    fn pause(p: Player) -> bool {
+        let w = Track.get()
+        w.log.push("pause ${p.kind}")
+        if w.accepts && !w.ignores_pause {
+            w.state = .Paused
+            w.track = w.track_after
+            w.position = w.position_after
+        }
+        Track.set(w)
+        w.accepts
+    }
+    fn play(p: Player) {
+        let w = Track.get()
+        w.log.push("play ${p.kind}")
+        w.state = .Playing
+        Track.set(w)
+    }
+    fn web(p: Player, script: str) -> bool {
+        let w = Track.get()
+        w.log.push("web ${p.kind} ${if script.starts_with("document.dispatchEvent") { "resume" } else { "pause" }}")
+        Track.set(w)
+        w.page
+    }
+    fn nonce() -> str {
+        let w = Track.get()
+        w.log.push("nonce")
+        Track.set(w)
+        "N${w.log.len()}"
+    }
+    fn current() -> bool {
+        let w = Track.get()
+        if w.valid == 0 { return false }
+        w.valid -= 1
+        Track.set(w)
+        true
+    }
+}
+
+priv fn player(kind: Kind) -> Player needs { ns.Rt } { Player { app: ns.text("fake"), pid: 0, kind } }
+
+priv fn commands() -> str needs { Track } {
+    let kept: Vec<str> = []
+    for l in Track.get().log { if l != "check" && l != "nonce" { kept.push(l.clone()) } }
+    std.text.join(kept, ",")
+}
+
+test "a paused player is ours only if this command certainly paused it" {
+    provide { ns.Rt, TrackMem, Fake } {
+        ns.pooled() {
+            let p = player(.Music)
+            let .Some(r) = pause_native(p) else { assert false; return }
+            assert r.position == 45.0
+            // Already paused: nothing is sent.
+            assert pause_native(p) is .None
+            assert commands() == "pause Kind.Music"
+            assert may_resume(p, r)
+            Track.set(World { state: .Playing })
+            assert !may_resume(p, r)
+            Track.set(World { state: .Paused, readable: false })
+            assert !may_resume(p, r)
+            Track.set(World { state: .Paused, track: 2 })
+            assert !may_resume(p, r)
+            Track.set(World { state: .Paused, position: 56.0 })
+            assert !may_resume(p, r)
+            Track.set(World { state: .Paused, position: 45.16 })
+            assert !may_resume(p, r)
+            Track.set(World { state: .Paused, position: 44.9 })
+            assert may_resume(p, r)
+            Track.set(World { state: .Other })
+            assert !may_resume(p, r) && pause_native(p) is .None
+
+            Track.set(World { accepts: false })
+            assert pause_native(p) is .None
+            Track.set(World { ignores_pause: true })
+            assert pause_native(p) is .None
+            Track.set(World { track_after: 2 })
+            assert pause_native(p) is .None
+            Track.set(World { position_after: 47.0 })
+            assert pause_native(p) is .Some
+            Track.set(World { position_after: 47.1 })
+            assert pause_native(p) is .None
+            Track.set(World { readable: false })
+            assert pause_native(p) is .None && commands() == ""
+            // The call ended before the command.
+            Track.set(World { valid: 0 })
+            assert pause_native(p) is .None && commands() == ""
+        }
+    }
+}
+
+test "only permitted players are paused, and only untouched ones resume" {
+    provide { ns.Rt, TrackMem, Fake } {
+        ns.pooled() {
+            Track.set(World { denies: .Some(.Tv) })
+            let (held, denied) = pause_all([player(.Tv), player(.Music), player(.Safari), player(.Chrome)])
+            assert denied && held.len() == 3
+            assert commands() == "pause Kind.Music,web Kind.Safari pause,web Kind.Chrome pause"
+            // Each page gets its own name.
+            let names: Vec<str> = []
+            for h in held { if h.hold is .Browser(n) { names.push(n.clone()) } }
+            assert names.len() == 2 && names[0] != names[1]
+            resume_all(held)
+            assert commands().ends_with("play Kind.Music,web Kind.Safari resume,web Kind.Chrome resume")
+
+            // Quit while paused: a new process with the same name is not the one we paused.
+            let w = Track.get()
+            Track.set(World { state: .Paused, gone: true })
+            resume_all(held)
+            assert commands() == ""
+            // Permission withdrawn during the call.
+            Track.set(World { state: .Paused, denies: .Some(.Music) })
+            resume_all([Held { player: player(.Music), hold: held[0].hold.clone() }])
+            assert commands() == ""
+            // Another call started, or this one is stale.
+            Track.set(World { state: .Paused, valid: 0 })
+            resume_all(held)
+            assert commands() == ""
+            Track.set(World { state: .Paused, valid: 1 })
+            resume_all([Held { player: player(.Music), hold: held[0].hold.clone() }])
+            assert commands() == ""
+            // A page with nothing playing is not held.
+            Track.set(World { page: false })
+            let (none, _) = pause_all([player(.Edge)])
+            assert none.is_empty() && w.log.len() > 0
+        }
+    }
+}
+
+test "worker jobs own their players and answer the menu" {
+    provide { ns.Rt, TrackMem, Fake } {
+        ns.pooled() {
+            let box = std.hot.box_new_shared<HeldList>(HeldList { items: [] })
+            let check = Check { why: .Pausing, generation: 1, began: 0.0 }
+            let mine = player(.Music)
+            let own: Vec<Player> = [Player { app: ns.Rt.retain(mine.app), ..mine }]
+            assert work(Job { task: .Pause, check, players: move own, held: box }) is .None
+            assert (std.hot.try_with_box<HeldList, u64>(box) { l => l.items.len() } ?? 9) == 1
+            assert work(Job { task: .Resume, check, players: [], held: box }) is .None
+            assert commands() == "pause Kind.Music,play Kind.Music"
+            // It resumes once.
+            assert work(Job { task: .Resume, check, players: [], held: box }) is .None
+            assert commands() == "pause Kind.Music,play Kind.Music"
+
+            Track.set(World { denies: .Some(.Music) })
+            let again: Vec<Player> = [Player { app: ns.Rt.retain(mine.app), ..mine }]
+            assert (work(Job { task: .Pause, check, players: move again, held: box }) ?? "") == "Allow Automation for open players"
+            Track.set(World {})
+            let third: Vec<Player> = [Player { app: ns.Rt.retain(mine.app), ..mine }]
+            let _ = work(Job { task: .Pause, check, players: move third, held: box })
+            let _ = work(Job { task: .Forget, check, players: [], held: box })
+            let _ = work(Job { task: .Resume, check, players: [], held: box })
+            assert commands() == "pause Kind.Music"
+
+            Track.set(World {})
+            let asked: Vec<Player> = [Player { app: ns.Rt.retain(mine.app), ..mine }]
+            assert (work(Job { task: .Allow, check, players: move asked, held: box }) ?? "") == "Automation allowed for open players"
+            assert Track.get().log[0] == "ask"
+            Track.set(World { denies: .Some(.Music) })
+            let refused: Vec<Player> = [Player { app: ns.Rt.retain(mine.app), ..mine }]
+            assert (work(Job { task: .Allow, check, players: move refused, held: box }) ?? "") == "Check Privacy & Security → Automation"
+            Track.set(World { valid: 0 })
+            let late: Vec<Player> = [Player { app: ns.Rt.retain(mine.app), ..mine }]
+            assert work(Job { task: .Allow, check, players: move late, held: box }) is .None && Track.get().log.is_empty()
+        }
+    }
+}
+
+test "browser scripts are the ones 2.0 sends" {
+    // Digests of `BrowserPlayback`'s output. `tests/macAutomation.swift` runs those scripts.
+    let nonce = "C5900019-1DBF-40A3-B862-8BB288A1C1DC"
+    let hold = pause_script(nonce)
+    assert hold.len() == 1011
+    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(hold))) == "33992be5cddaf58f326fc089e2de3ae07bda8fe58ce77db6f88de38a984e1cbf"
+    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(resume_script(nonce)))) == "6589a725b4508fa54e558366f9eca563f18520ad8d109f4c9897feccc2c61fb6"
+}

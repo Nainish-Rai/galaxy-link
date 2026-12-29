@@ -1,0 +1,23 @@
+/// `galaxyp2p`: the direct Internet path, as a separate process. Run `build-deps.sh` first.
+Package {
+    name: "direct"
+    entry: "direct.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [Dep { name: "state" }]
+    ffi: Ffi {
+        symbols: [
+            "gl_*", "rtc*", "poll", "read", "write", "send", "recv", "pipe", "close", "socket", "connect",
+            "setsockopt", "arc4random_buf", "_exit",
+        ]
+        // Android reads only `common`, so `build.sh` links its archives through a clang wrapper.
+        common: Link {
+            c_sources: ["glue.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-Os", "-DRTC_STATIC", "-DRTC_ENABLE_MEDIA=0"]
+        }
+        macos: Link {
+            lib_dirs: ["vendor/macos/lib"]
+            libs: ["datachannel-static", "juice-static", "usrsctp", "mbedtls", "mbedx509", "mbedcrypto", "c++"]
+        }
+    }
+}

@@ -1,0 +1,229 @@
+/// tests/photo-mac.swift and tests/webcam.swift against the real package and the real `share`, with a
+/// temporary Downloads folder. Windows are built but never shown.
+namespace photos
+
+struct Log { lines: Vec<str> = [], online: bool = true, changes: u64 = 0 }
+const LOG: u32 = 13
+
+@export("gl_app_send")
+pub fn test_send(line: [u8]) -> bool needs { ns.Rt } {
+    let text = std.text.from_utf8_slice(line) ?? ""
+    std.hot.try_with_box_mut<Log, bool>(ns.Rt.cell_get(LOG)) { mut l =>
+        if l.online { l.lines.push(text.clone()) }
+        l.online
+    } ?? false
+}
+@export("gl_app_changed")
+pub fn test_changed() needs { ns.Rt } { let _ = std.hot.try_with_box_mut<Log, bool>(ns.Rt.cell_get(LOG)) { mut l => { l.changes += 1; true } } }
+@export("gl_app_event")
+pub fn test_event(kind: u32, text: [u8]) {}
+@export("gl_app_notify")
+pub fn test_notify(id: [u8], title: [u8], body: [u8], category: [u8]) {}
+@export("gl_app_unnotify")
+pub fn test_unnotify(id: [u8]) {}
+
+priv extern service Loop { fn run(mode: ns.Obj, secs: f64, once: bool) -> i32 = "CFRunLoopRunInMode" }
+
+/// Everything sent since the last call.
+priv fn sent_now() -> Vec<str> needs { ns.Rt } {
+    std.hot.try_with_box_mut<Log, Vec<str>>(ns.Rt.cell_get(LOG)) { mut l => std.mem.replace(mut l.lines, []) } ?? []
+}
+priv fn spin() needs { ns.Rt, Loop } { let _ = ns.pooled() { Loop.run(ns.text("kCFRunLoopDefaultMode"), 0.01, false) } }
+
+/// Runs the main loop until `n` lines were sent, for three seconds at most.
+priv fn await_lines(n: u64) -> Vec<str> needs { ns.Rt, Loop } {
+    let out: Vec<str> = []
+    for _ in 0..300u64 {
+        for l in sent_now() { out.push(l.clone()) }
+        if out.len() >= n { return out }
+        spin()
+    }
+    out
+}
+priv fn field(line: str, key: str) -> str { text_at(std.json.Cursor.new(std.bytes.of_str(line)), key) }
+priv fn flag(key: str) -> str needs { ns.Rt } {
+    for s in status() { if s.0 == key { return s.1.clone() } }
+    ""
+}
+priv fn say(line: str) needs { Host } {
+    if field(line, "kind").starts_with("drop") { share.receive(std.bytes.of_str(line)) } else { receive(std.bytes.of_str(line)) }
+}
+priv fn connect() needs { Host } {
+    share.configure(true, "wifi")
+    photos_configure(true, "wifi")
+    webcam_configure(true, "wifi")
+}
+priv fn has(lines: Vec<str>, part: str) -> bool {
+    for l in lines { if l.contains(part) { return true } }
+    false
+}
+
+/// Sends a whole file the way the phone does. True when the Mac confirmed it.
+priv fn transfer(id: str, name: str, bytes: Vec<u8>) -> bool needs { Host, Loop } {
+    let _ = sent_now()
+    say("{\"kind\":\"dropStart\",\"id\":\"$id\",\"document\":false,\"size\":${bytes.len()},\"name\":\"$name\"}")
+    if has(await_lines(1), "dropCancel") { return false }
+    say("{\"kind\":\"dropChunk\",\"id\":\"$id\",\"offset\":0,\"data\":\"${b64(bytes)}\"}")
+    let _ = await_lines(1)
+    say("{\"kind\":\"dropEnd\",\"id\":\"$id\",\"sha256\":\"${std.enc.hex_32(std.crypto.sha256(bytes))}\"}")
+    let last = await_lines(1)
+    // The photo's completion reaches `photos` before or right after the acknowledgment.
+    for _ in 0..20u64 { spin() }
+    has(last, "\"done\":true")
+}
+
+priv fn newest(kind: str) -> str needs { ns.Rt } {
+    let id = ""
+    for l in sent_now() { if l.contains("\"action\":\"$kind\"") { id = field(l, "id") } }
+    id
+}
+
+test "requests, downloads and windows end to end" {
+    provide { Host, Loop, Draw, std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("gl-photos")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let gallery = "$root/Chosen folder"
+        std.sys.Fs.make_dir_all(gallery)?
+        ns.Rt.cell_set(LOG, std.hot.box_new<Log>(Log {}))
+        let jpeg_bytes = sample(72, 40, "public.jpeg", 0.0, 0.6, 1.0)
+        let png_bytes = sample(72, 40, "public.png", 0.0, 0.6, 1.0)
+        share.start(root)
+        start()
+        assert !take_photo("") && sent_now().is_empty() && photo_rows().is_empty()
+        connect()
+        assert photo_rows().len() == 2 && camera_rows().len() == 1
+
+        // Only the requested photo goes to the chosen folder, and nothing is overwritten.
+        std.sys.Fs.write("$gallery/Camera.jpg", [8u8])?
+        assert take_photo(gallery) && !take_photo("")
+        let camera = newest("camera")
+        assert state.is_uuid(camera)
+        assert transfer("11111111-1111-4111-8111-111111111111", "other.txt", std.bytes.of_str("sample"))
+        assert std.sys.Fs.exists("$root/Galaxy Link/other.txt")? && flag("photoPending") == "true"
+        say("{\"kind\":\"photoResult\",\"id\":\"$camera\",\"reason\":\"sending\"}")
+        assert transfer(camera, "Camera.jpg", jpeg_bytes)
+        assert flag("photoPending") == "false" && flag("photosSaved") == "1"
+        assert std.sys.Fs.read("$gallery/Camera (2).jpg")? == jpeg_bytes && std.sys.Fs.read("$gallery/Camera.jpg")? == [8u8]
+        assert feedback() == "Photo saved. Choose Show in Finder to view it."
+
+        // A file that is not the picture it claims to be ends the request.
+        assert take_photo(gallery)
+        assert !transfer(newest("camera"), "broken.jpg", std.bytes.of_str("not an image"))
+        assert flag("photoPending") == "false" && !std.sys.Fs.exists("$gallery/broken.jpg")? && flag("photosSaved") == "1"
+        assert !take_photo("$root/missing") && feedback() == "Check the destination folder or finish the current download."
+
+        // Recent Photos with its window.
+        let made = make_browser()
+        edit(()) { mut p => p.browser = .Some(made.clone()) }
+        assert request(.Recent, "", "")
+        let recent = newest("recent")
+        let .Some(w) = peek() { p => p.browser.clone() } else { assert false; return }
+        assert lime.Kit.hidden(w.reload) && lime.Kit.hidden(w.save)
+        let one = "22222222-2222-4222-8222-222222222222"
+        for bad in [Vec.filled(20_000, 45u8), png_bytes.clone(), sample(1500, 40, "public.jpeg", 1.0, 1.0, 1.0)] {
+            say("{\"kind\":\"photoThumb\",\"id\":\"$recent\",\"token\":\"${new_id()}\",\"data\":\"${b64(bad)}\"}")
+        }
+        say("{\"kind\":\"photoThumb\",\"id\":\"$recent\",\"token\":\"$one\",\"data\":\"${b64(jpeg_bytes)}\"}")
+        say("{\"kind\":\"photoResult\",\"id\":\"$recent\",\"reason\":\"ready\"}")
+        for _ in 0..200u64 { if flag("photoPending") == "false" { break }; spin() }
+        assert flag("photoPreviews") == "1" && feedback() == "Choose a photo to save in Downloads/Galaxy Link."
+        let .Some(shown) = peek() { p => p.browser.clone() } else { assert false; return }
+        assert shown.tiles.len() == 1 && !lime.Kit.hidden(shown.save) && !lime.Kit.enabled(shown.save)
+        Kit.click(shown.tiles[0], .None)
+        assert lime.Kit.enabled(shown.save)
+        Kit.click(shown.save, .None)
+        let refused = newest("download")
+        say("{\"kind\":\"photoResult\",\"id\":\"$refused\",\"reason\":\"denied\"}")
+        assert flag("photoPreviews") == "1"
+        let .Some(again) = peek() { p => p.browser.clone() } else { assert false; return }
+        assert again.selected == one
+        Kit.click(again.save, .None)
+        let download = newest("download")
+        assert download != refused && transfer(download, "Photo.png", png_bytes)
+        assert std.sys.Fs.exists("$root/Galaxy Link/Photo.png")? && flag("photosSaved") == "2" && flag("photoPreviews") == "0"
+
+        // Closing the window forgets it. A lost session stops a file that is still arriving.
+        Kit.close(again.panel)
+        assert (peek() { p => p.browser.clone() }) is .None && feedback().is_empty()
+        assert take_photo(gallery)
+        let cut = newest("camera")
+        say("{\"kind\":\"dropStart\",\"id\":\"$cut\",\"document\":false,\"size\":${jpeg_bytes.len()},\"name\":\"cut.jpg\"}")
+        let _ = await_lines(1)
+        assert share.receiving_photo(cut) && photo_rows().len() == 3
+        clear()
+        share.clear()
+        assert flag("photoPending") == "false" && flag("photosSaved") == "2" && !std.sys.Fs.exists("$gallery/cut.jpg")?
+
+        connect()
+        check_webcam()
+        stop()
+    }
+}
+
+priv fn check_webcam() needs { Host, Loop, Draw, std.test.Asserts } {
+    let _ = sent_now()
+    // The window is built as `show_preview` builds it, but never ordered in.
+    assert start_webcam() && !start_webcam()
+    let w = make_preview()
+    edit(()) { mut p => p.preview = .Some(w) }
+    update_detail()
+    assert ns.str_of(lime.Kit.title(w.stop)) == "Cancel request" && ns.str_of(lime.Kit.text(w.detail)) == "Wi-Fi · Video only"
+    let id = newest("start")
+    let live = "{\"kind\":\"webcamState\",\"id\":\"$id\",\"state\":\"live\"}"
+    let small = b64(jpeg(96, 64))
+    let tall = b64(jpeg(480, 640))
+    say(live)
+    assert ns.str_of(lime.Kit.title(w.stop)) == "Stop webcam" && ns.str_of(lime.Kit.text(w.title)) == "Starting camera…"
+    say("{\"kind\":\"webcamFrame\",\"id\":\"$id\",\"seq\":1,\"data\":\"$small\"}")
+    // A second frame before the acknowledgment is dropped.
+    say("{\"kind\":\"webcamFrame\",\"id\":\"$id\",\"seq\":1,\"data\":\"$small\"}")
+    let ack = await_lines(1)
+    assert ack.len() == 1 && ack[0].contains("\"action\":\"ack\",\"seq\":1")
+    assert lime.Kit.hidden(w.title) && lime.Kit.image_of(w.image) is .Some
+    assert ns.str_of(lime.Kit.text(w.detail)) == "Live · Preview only · Signed camera extension required"
+    say("{\"kind\":\"webcamFrame\",\"id\":\"$id\",\"seq\":2,\"data\":\"$tall\"}")
+    assert await_lines(1)[0].contains("\"seq\":2")
+    let .Some(shown) = lime.Kit.image_of(w.image) else { assert false; return }
+    assert lime.Kit.image_size(shown) == ns.Size { w: 480.0, h: 640.0 }
+    // Stopping during a decode shows nothing more.
+    say("{\"kind\":\"webcamFrame\",\"id\":\"$id\",\"seq\":3,\"data\":\"$small\"}")
+    Kit.click(w.stop, .None)
+    assert (peek() { p => p.preview }) is .None && flag("webcamLive") == "false"
+    for _ in 0..10u64 { spin() }
+    let after = sent_now()
+    assert after.len() == 1 && after[0].contains("\"action\":\"stop\"")
+
+    // Nor does a late frame reach the next session's window.
+    assert start_webcam()
+    let first = newest("start")
+    say("{\"kind\":\"webcamState\",\"id\":\"$first\",\"state\":\"live\"}")
+    say("{\"kind\":\"webcamFrame\",\"id\":\"$first\",\"seq\":1,\"data\":\"$small\"}")
+    stop_webcam()
+    assert start_webcam()
+    let clean = make_preview()
+    edit(()) { mut p => p.preview = .Some(clean) }
+    for _ in 0..10u64 { spin() }
+    assert lime.Kit.image_of(clean.image) is .None && flag("webcamRequested") == "true"
+    stop_webcam()
+    let _ = sent_now()
+
+    let good = jpeg(96, 64)
+    for bad in [b64([1u8, 2, 3]), b64(good.view_of()[0..good.len() - 1]), b64(jpeg(641, 480)), "AAF=x"] {
+        assert start_webcam()
+        let next = newest("start")
+        say("{\"kind\":\"webcamState\",\"id\":\"$next\",\"state\":\"live\"}")
+        say("{\"kind\":\"webcamFrame\",\"id\":\"$next\",\"seq\":1,\"data\":\"$bad\"}")
+        let end = await_lines(1)
+        assert end.len() == 1 && end[0].contains("\"action\":\"stop\"") && flag("webcamRequested") == "false"
+    }
+    // An acknowledgment that cannot be sent ends the session.
+    assert start_webcam()
+    let last = newest("start")
+    say("{\"kind\":\"webcamState\",\"id\":\"$last\",\"state\":\"live\"}")
+    let _ = std.hot.try_with_box_mut<Log, bool>(ns.Rt.cell_get(LOG)) { mut l => { l.online = false; true } }
+    say("{\"kind\":\"webcamFrame\",\"id\":\"$last\",\"seq\":1,\"data\":\"$small\"}")
+    for _ in 0..200u64 { if flag("webcamLive") == "false" { break }; spin() }
+    assert flag("webcamLive") == "false" && webcam_rows()[0].subtitle == "Webcam disconnected"
+    let _ = std.hot.try_with_box_mut<Log, bool>(ns.Rt.cell_get(LOG)) { mut l => { l.online = true; true } }
+}

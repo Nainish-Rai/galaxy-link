@@ -1,0 +1,92 @@
+/// Reading the pairing files. The key never leaves this process and is wiped after use.
+namespace tlslink
+
+@derive(Copy)
+@repr(transparent) pub struct Identity { priv raw: u64 }
+
+priv const P256_SPKI: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
+
+/// The bytes between the first `label` markers.
+priv fn pem_block(text: str, label: str) -> Option<Vec<u8>> {
+    try {
+        let head = "-----BEGIN $label-----"
+        let start = text.find(head)? + head.len()
+        let end = text.find_from("-----END $label-----", start)?
+        let packed: Vec<u8> = Vec.with_capacity<u8>(end - start)
+        for i in start..end {
+            let b = text.byte(i)
+            if b != '\n' && b != '\r' { packed.push(b) }
+        }
+        let out = std.enc.base64_decode_vec(packed.view_of(), .Standard)?
+        std.mem.volatile_zero(mut packed)
+        .Some(move out)
+    } catch { NotFound { .. } | std.Malformed { .. } => .None }
+}
+
+@derive(Copy)
+priv struct Tlv { tag: u8, start: u64, end: u64 }
+
+/// The DER element at `at`, or `None` when it does not fit. Lengths up to 64 KiB.
+priv fn der(b: [u8], at: u64) -> Option<Tlv> {
+    if at + 2 > b.len() { return .None }
+    let first = b[at + 1]
+    let start = at + 2
+    let len: u64 = first.to_u64()
+    if first >= 0x80 {
+        let n = (first & 0x7f).to_u64()
+        if n == 0 || n > 2 || start + n > b.len() { return .None }
+        len = 0
+        for i in 0..n { len = len * 256 + b[start + i].to_u64() }
+        start += n
+    }
+    if start + len > b.len() { return .None }
+    .Some(Tlv { tag: b[at], start, end: start + len })
+}
+
+/// The 32-byte scalar inside a SEC1 `ECPrivateKey`.
+priv fn sec1_scalar(b: [u8], at: u64) -> Option<u64> {
+    let .Some(seq) = der(b, at) else { return .None }
+    let .Some(version) = der(b, seq.start) else { return .None }
+    let .Some(key) = der(b, version.end) else { return .None }
+    if seq.tag != 0x30 || version.tag != 0x02 || key.tag != 0x04 || key.end - key.start != 32 { return .None }
+    .Some(key.start)
+}
+
+/// The scalar inside a PKCS#8 `PrivateKeyInfo` for P-256.
+priv fn pkcs8_scalar(b: [u8]) -> Option<u64> {
+    let .Some(seq) = der(b, 0) else { return .None }
+    let .Some(version) = der(b, seq.start) else { return .None }
+    let .Some(alg) = der(b, version.end) else { return .None }
+    let .Some(key) = der(b, alg.end) else { return .None }
+    if seq.tag != 0x30 || version.tag != 0x02 || alg.tag != 0x30 || key.tag != 0x04 { return .None }
+    let curve = alg.end - 8
+    if alg.end - alg.start < 8 { return .None }
+    for i in 0..8u64 { if b[curve + i] != P256_SPKI[i] { return .None } }
+    sec1_scalar(b, key.start)
+}
+
+/// Loads `mac.pem` and `mac.key` from `dir`. `None` when either is unreadable, is not P-256,
+/// or the two do not match.
+priv fn load_identity(dir: str) -> Option<Identity> needs { std.sys.Fs, Nw } {
+    let pem = std.sys.Fs.read_text("$dir/mac.pem") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let .Some(cert) = pem_block(pem, "CERTIFICATE") else { return .None }
+    let secret = std.sys.Fs.read_text("$dir/mac.key") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let pkcs8 = pem_block(secret, "PRIVATE KEY")
+    let is_pkcs8 = pkcs8.is_some()
+    let raw = match move pkcs8 {
+        .Some(k) => k
+        .None => match pem_block(secret, "EC PRIVATE KEY") { .Some(k) => k, .None => return .None }
+    }
+    defer std.mem.volatile_zero(mut raw)
+    let at = if is_pkcs8 { pkcs8_scalar(raw) } else { sec1_scalar(raw, 0) }
+    let .Some(scalar) = at else { return .None }
+    let key: [u8; 97] = [0u8; 97]
+    defer std.mem.volatile_zero(mut key)
+    if !Nw.point(cert, mut key[0..65]) { return .None }
+    for i in 0..32u64 { key[65 + i] = raw[scalar + i] }
+    Nw.identity(cert, key)
+}
+
+/// The same identity for the pairing listener, which has to be the Mac the phone will meet later.
+pub fn open_identity(dir: str) -> Option<Identity> needs { std.sys.Fs, Nw } { load_identity(dir) }
+pub fn close_identity(i: Identity) needs { Nw } { Nw.release_identity(i) }

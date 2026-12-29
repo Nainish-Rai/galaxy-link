@@ -1,0 +1,53 @@
+/// Control requests from the paired Mac: shape, freshness, replay and rate limits.
+namespace phone
+
+@derive(Copy, Eq, Show)
+pub enum Group { Media, Finder, Calls, Unknown }
+
+pub fn group(action: str) -> Group {
+    if action == "mediaPrevious" || action == "mediaPlay" || action == "mediaPause" || action == "mediaNext" { return .Media }
+    if action == "ring" || action == "stopRing" { return .Finder }
+    if action == "answer" || action == "decline" || action == "hangup" { return .Calls }
+    .Unknown
+}
+
+pub enum Command {
+    /// Malformed: no answer at all.
+    Drop,
+    Refuse { id: str, reason: str },
+    Run { id: str, action: str, target: str },
+}
+
+priv struct Seen { id: str, expires: u64 }
+pub struct Commands { priv recent: Vec<Seen> = [] }
+
+priv const WINDOW_MS: u64 = 16000
+priv const MAX_RECENT: u64 = 128
+
+/// `now` is wall-clock and `elapsed` monotonic, both in milliseconds.
+pub fn Commands.receive(mut c: Commands, line: [u8], now: i64, elapsed: u64) -> Command {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Drop }
+    if !v.is_object() || v.len() != 5 || (text_at(v, "kind") ?? "") != "control" { return .Drop }
+    let .Some(id) = text_at(v, "id") else { return .Drop }
+    let .Some(action) = text_at(v, "action") else { return .Drop }
+    let .Some(target) = text_at(v, "target") else { return .Drop }
+    let .Some(at) = int_at(v, "at") else { return .Drop }
+    if !is_uuid(id) || !is_uuid(target) || at <= 0 { return .Drop }
+    c.recent.retain { s => s.expires > elapsed }
+    if at < now - 10000 || at > now + 5000 { return .Refuse { id, reason: "Command expired" } }
+    let key = std.text.ascii_lower_str(id)
+    for s in c.recent {
+        if s.id == key { return .Refuse { id, reason: "Command already received" } }
+    }
+    if c.recent.len() >= MAX_RECENT { return .Refuse { id, reason: "Too many commands" } }
+    c.recent.push(Seen { id: key, expires: elapsed + WINDOW_MS })
+    .Run { id, action, target }
+}
+
+pub fn result_frame(id: str, v: Verdict) -> std.bytes.Bytes {
+    let f = Frame.new("controlResult")
+    f.text("id", id)
+    f.flag("ok", v.is_ok())
+    f.text("message", match v { .Ok => "", .No(reason) => reason.clone() })
+    f.done()
+}

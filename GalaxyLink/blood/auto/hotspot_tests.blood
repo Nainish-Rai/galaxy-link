@@ -1,0 +1,101 @@
+/// Ported from `tests/hotspot.swift` and extended.
+namespace auto
+
+priv fn ready() -> Hotspot { Hotspot { enabled: true, alerts: true } }
+
+priv fn result(id: str, reason: str) -> str { "{\"id\":\"$id\",\"kind\":\"hotspotResult\",\"reason\":\"$reason\"}" }
+
+test "offers wait for a sustained Wi-Fi loss and another connection" {
+    let o = Offer {}
+    o.observe(false, 0.0)
+    assert !o.take(true, 9.0)
+    o.observe(true, 10.0)
+    o.observe(false, 18.0)
+    assert !o.take(true, 25.0)
+    o.observe(true, 25.0)
+    assert !o.take(true, 30.0)
+    o.observe(false, 40.0)
+    assert !o.take(false, 50.0)
+    assert o.take(true, 65.0)
+    assert !o.take(true, 66.0)
+    o.observe(true, 67.0)
+    o.observe(false, 68.0)
+    assert !o.take(true, 205.0)
+    // Too late once, too late for good.
+    assert !o.take(true, 100.0)
+}
+
+test "repeated path updates do not restart the grace period" {
+    let o = Offer {}
+    o.observe(true, 0.0)
+    o.observe(false, 10.0)
+    o.observe(false, 15.0)
+    assert !o.take(true, 17.9)
+    assert o.take(true, 18.0)
+}
+
+test "an offer needs alerts, the preference and no pending request, and shows once" {
+    let h = ready()
+    assert h.wifi(true, 0.0).is_empty() && h.wifi(false, 1.0).is_empty()
+    h.alerts = false
+    assert h.consider(10.0, "a").is_empty()
+    h.alerts = true
+    h.offers = false
+    assert h.consider(10.0, "a").is_empty()
+    h.offers = true
+    assert h.requested("r", true).len() == 2
+    assert h.consider(10.0, "a").is_empty()
+    assert h.receive(std.bytes.of_str(result("r", "failed"))).len() == 2
+    assert h.consider(10.0, "a") == [HotspotEffect.Offer { id: "a" }]
+    assert h.consider(11.0, "b").is_empty() && h.is_offer("a") && !h.is_offer("b")
+    // Its 90-second timer, a late timer, and Wi-Fi coming back.
+    assert h.withdraw_if("old").is_empty()
+    assert h.withdraw_if("a") == [HotspotEffect.Withdraw { id: "a" }] && h.withdraw_if("a").is_empty()
+    let _ = h.wifi(true, 20.0)
+    let _ = h.wifi(false, 21.0)
+    assert h.consider(30.0, "c").len() == 1
+    assert h.wifi(true, 31.0) == [HotspotEffect.Withdraw { id: "c" }]
+    let _ = h.wifi(false, 32.0)
+    assert h.consider(41.0, "d").len() == 1
+    assert h.allow(false) == [HotspotEffect.Withdraw { id: "d" }]
+}
+
+test "explicit requests, duplicate suppression, late messages and timeouts" {
+    let h = Hotspot {}
+    assert !h.can_request() && h.rows()[0].subtitle == "Connect and enable hotspot requests on Galaxy"
+    h.enabled = true
+    assert h.can_request() && h.rows()[0].enabled && h.rows()[0].subtitle.is_empty()
+    assert h.requested("one", false) == [HotspotEffect.Changed, HotspotEffect.After { ms: 12_000, token: 1 }]
+    assert !h.waiting() && h.feedback == "Request failed. Check the connection."
+    assert h.requested("one", true) == [HotspotEffect.Changed, HotspotEffect.After { ms: 22_000, token: 2 }]
+    assert h.waiting() && !h.can_request() && !h.rows()[0].enabled
+    assert h.receive(std.bytes.of_str(result("wrong", "opened"))).is_empty()
+    assert h.expire(1).is_empty()
+    assert h.receive(std.bytes.of_str(result("one", "waiting"))) == [HotspotEffect.Changed, HotspotEffect.After { ms: 90_000, token: 3 }]
+    assert h.receive(std.bytes.of_str(result("one", "waiting"))).is_empty()
+    assert h.receive(std.bytes.of_str(result("one", "ready"))).is_empty() && h.waiting()
+    let _ = h.receive(std.bytes.of_str(result("one", "opened")))
+    assert !h.waiting() && h.rows()[0].subtitle.contains("Turn on Mobile Hotspot")
+    let _ = h.requested("two", true)
+    assert h.receive(std.bytes.of_str(result("one", "opened"))).is_empty() && h.waiting()
+    // Nothing answered in 22 seconds.
+    assert h.expire(5) == [HotspotEffect.Changed, HotspotEffect.After { ms: 12_000, token: 6 }]
+    assert !h.waiting() && h.feedback == "No confirmation. Check your Galaxy."
+    assert h.expire(6) == [HotspotEffect.Changed] && h.feedback.is_empty()
+    // Acknowledged but never finished: quietly over.
+    let _ = h.requested("three", true)
+    let _ = h.receive(std.bytes.of_str(result("three", "waiting")))
+    assert h.expire(8) == [HotspotEffect.Changed] && !h.waiting()
+    for reason in ["denied", "expired", "failed", "unavailable"] {
+        let _ = h.requested("four", true)
+        let _ = h.receive(std.bytes.of_str(result("four", reason)))
+        assert !h.waiting() && h.feedback == "Check Mobile Hotspot on your Galaxy"
+    }
+    let _ = h.requested("five", true)
+    let _ = h.receive(std.bytes.of_str(result("five", "busy")))
+    assert h.feedback == "Check the existing request on your Galaxy"
+    let _ = h.requested("six", true)
+    let _ = h.clear()
+    assert !h.can_request() && !h.waiting() && h.receive(std.bytes.of_str(result("six", "opened"))).is_empty()
+    assert request_frame("x", 5) == "{\"at\":5,\"id\":\"x\",\"kind\":\"hotspot\"}"
+}

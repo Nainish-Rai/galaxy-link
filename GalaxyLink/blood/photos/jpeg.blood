@@ -1,0 +1,100 @@
+/// JPEG checks and decoding. Everything here is safe off the main thread. Sizes come from the header
+/// and are checked before any pixels are allocated.
+namespace photos
+
+pub extern service Im {
+    priv fn source(d: ns.Obj, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCreateWithData"
+    priv fn kind(s: ns.Obj) -> Option<ns.Obj> = "CGImageSourceGetType"
+    priv fn frames(s: ns.Obj) -> u64 = "CGImageSourceGetCount"
+    priv fn status(s: ns.Obj) -> i32 = "CGImageSourceGetStatus"
+    priv fn status_at(s: ns.Obj, i: u64) -> i32 = "CGImageSourceGetStatusAtIndex"
+    priv fn props(s: ns.Obj, i: u64, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCopyPropertiesAtIndex"
+    priv fn image(s: ns.Obj, i: u64, opts: Option<ns.Obj>) -> Option<ns.Obj> = "CGImageSourceCreateImageAtIndex"
+    priv fn thumbnail(s: ns.Obj, i: u64, opts: ns.Obj) -> Option<ns.Obj> = "CGImageSourceCreateThumbnailAtIndex"
+    priv fn width(i: ns.Obj) -> u64 = "CGImageGetWidth"
+    priv fn height(i: ns.Obj) -> u64 = "CGImageGetHeight"
+    fn cf_release(o: ns.Obj) = "CFRelease"
+    @objc_class("NSMutableDictionary") priv fn dict_cls() -> ns.Cls
+    @objc("dictionary") priv fn dict(c: ns.Cls) -> ns.Obj
+    @objc("setObject:forKey:") priv fn set(d: ns.Obj, v: ns.Obj, k: ns.Obj)
+    @objc("objectForKey:") priv fn at_key(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSNumber") priv fn num_cls() -> ns.Cls
+    @objc("numberWithBool:") priv fn yes(c: ns.Cls, b: bool) -> ns.Obj
+    @objc("numberWithLongLong:") priv fn num(c: ns.Cls, n: i64) -> ns.Obj
+    @objc("longLongValue") priv fn int(n: ns.Obj) -> i64
+}
+
+priv const COMPLETE: i32 = 0
+/// Largest thumbnail side the phone may send, and what it is scaled to.
+priv const THUMB_SIDE: i64 = 1024
+priv const THUMB_SHOWN: i64 = 320
+priv const FRAME_BYTES: u64 = 65_536
+
+@derive(Copy)
+struct Limit { side: i64, pixels: i64 }
+const WEBCAM_LIMIT: Limit = Limit { side: 640, pixels: 640 * 480 }
+const SINK_LIMIT: Limit = Limit { side: 1280, pixels: 1280 * 720 }
+
+/// Strict base64 with one spelling: no line breaks and no stray padding bits.
+fn base64(text: str) -> Option<Vec<u8>> {
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? } catch { std.Malformed { .. } => return .None }
+    if bytes.is_empty() || std.enc.base64_str(bytes, .Standard) != text { .None } else { .Some(bytes) }
+}
+
+priv fn side(props: ns.Obj, key: str) -> i64 needs { Im, ns.Rt } {
+    match Im.at_key(props, ns.text(key)) { .Some(n) => Im.int(n), .None => 0 }
+}
+
+/// An image source holding exactly one JPEG within `limit`, retained, or nothing.
+priv fn open(bytes: [u8], limit: Limit, complete: bool) -> Option<ns.Obj> needs { Im, ns.Rt } {
+    let .Some(src) = Im.source(ns.data(bytes), .None) else { return .None }
+    if checked(src, limit, complete) { return .Some(src) }
+    Im.cf_release(src)
+    .None
+}
+
+priv fn checked(src: ns.Obj, limit: Limit, complete: bool) -> bool needs { Im, ns.Rt } {
+    let .Some(kind) = Im.kind(src) else { return false }
+    if ns.str_of(kind) != "public.jpeg" || Im.frames(src) != 1 || (complete && Im.status(src) != COMPLETE) { return false }
+    let .Some(props) = Im.props(src, 0, .None) else { return false }
+    defer Im.cf_release(props)
+    let w = side(props, "PixelWidth")
+    let h = side(props, "PixelHeight")
+    w >= 1 && w <= limit.side && h >= 1 && h <= limit.side && w * h <= limit.pixels
+}
+
+/// A retained `CGImage` of at most 320 pixels a side from a `photoThumb`'s data.
+fn thumbnail(text: str) -> Option<ns.Obj> needs { Im, ns.Rt } {
+    let .Some(bytes) = base64(text) else { return .None }
+    ns.pooled() {
+        let .Some(src) = open(bytes, Limit { side: THUMB_SIDE, pixels: THUMB_SIDE * THUMB_SIDE }, true) else { return .None }
+        defer Im.cf_release(src)
+        let opts = Im.dict(Im.dict_cls())
+        Im.set(opts, Im.num(Im.num_cls(), THUMB_SHOWN), ns.text("kCGImageSourceThumbnailMaxPixelSize"))
+        Im.set(opts, Im.yes(Im.num_cls(), true), ns.text("kCGImageSourceCreateThumbnailFromImageAlways"))
+        Im.set(opts, Im.yes(Im.num_cls(), true), ns.text("kCGImageSourceCreateThumbnailWithTransform"))
+        Im.thumbnail(src, 0, opts)
+    }
+}
+
+/// Whether `b` starts and ends like one JPEG file.
+fn jpeg_shape(b: [u8]) -> bool {
+    let n = b.len()
+    n >= 4 && n <= FRAME_BYTES && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff && b[n - 2] == 0xff && b[n - 1] == 0xd9
+}
+
+/// Decodes one complete JPEG within `limit` now, not when it is first drawn. The `CGImage` is retained.
+fn decode(bytes: [u8], limit: Limit) -> Option<ns.Obj> needs { Im, ns.Rt } {
+    if !jpeg_shape(bytes) { return .None }
+    ns.pooled() {
+        let .Some(src) = open(bytes, limit, limit.side == WEBCAM_LIMIT.side) else { return .None }
+        defer Im.cf_release(src)
+        let opts = Im.dict(Im.dict_cls())
+        Im.set(opts, Im.yes(Im.num_cls(), true), ns.text("kCGImageSourceShouldCacheImmediately"))
+        let .Some(image) = Im.image(src, 0, .Some(opts)) else { return .None }
+        if Im.width(image) >= 1 && Im.width(image) <= limit.side.to_u64() && Im.height(image) >= 1
+            && Im.height(image) <= limit.side.to_u64() && Im.status_at(src, 0) == COMPLETE { return .Some(image) }
+        Im.cf_release(image)
+        .None
+    }
+}

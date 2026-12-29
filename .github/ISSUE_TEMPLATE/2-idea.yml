@@ -1,0 +1,14 @@
+name: Idea
+description: Something Galaxy Link should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: "What are you trying to do?"
+      placeholder: "The situation, more than the solution"
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes:
+      label: "How could it work?"

@@ -1,0 +1,193 @@
+/// Call status from dialer notifications. Never exposes a notification key, number or action.
+namespace phone
+
+/// One action on a call notification. Java interns each `PendingIntent` as a nonzero `intent`.
+pub struct CallAction {
+    pub intent: i64 = 0
+    /// The button text, or empty when longer than 24 characters.
+    pub label: str = ""
+    pub is_answer: bool = false
+    pub is_decline: bool = false
+    pub is_hangup: bool = false
+    /// Immutable, created by the dialer itself, and needing neither unlock nor input.
+    pub allowed: bool = false
+}
+
+pub struct CallNote {
+    pub key: str = ""
+    pub posted: i64 = 0
+    pub secret: bool = false
+    /// `EXTRA_CALL_TYPE`: 1 incoming, 2 ongoing, 0 for a dialer without CallStyle.
+    pub style: i64 = 0
+    /// Posted by the default or system dialer under its own package.
+    pub trusted: bool = false
+    pub has_actions: bool = false
+    pub video: bool = false
+    pub actions: Vec<CallAction> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum CallState { Idle, Ringing, Active, Unknown }
+
+priv struct Call {
+    key: str
+    posted: i64
+    state: CallState
+    answer: i64 = 0
+    decline: i64 = 0
+    hangup: i64 = 0
+    id: str = ""
+    ambiguous: bool = false
+    spent: bool = false
+}
+
+pub struct Calls { priv current: Option<Call> = .None }
+
+@derive(Copy, Eq)
+priv enum Role { None, Answer, Decline, Hangup }
+
+priv fn role_of(label: str) -> Role {
+    let s = std.text.ascii_lower_str(trimmed(label))
+    if s == "answer" || s == "answer call" || s == "accept" || s == "accept call" { return .Answer }
+    if s == "decline" || s == "reject" || s == "decline call" || s == "reject call" { return .Decline }
+    if s == "end" || s == "end call" || s == "hang up" || s == "hangup" { return .Hangup }
+    .None
+}
+
+priv fn bare(n: CallNote, state: CallState) -> Call { Call { key: n.key.clone(), posted: n.posted, state } }
+
+priv fn inspect(n: CallNote, controls: bool) -> Call {
+    let state: CallState = if n.style == 1 { .Ringing } else if n.style == 2 { .Active } else { .Unknown }
+    if !n.trusted || !n.has_actions || (n.style != 0 && state == .Unknown) { return bare(n, state) }
+    // CallStyle identities are independent of the UI language. Older dialers must offer an
+    // exact, unambiguous label.
+    let c = bare(n, state)
+    let answers = false
+    let declines = false
+    let hangups = false
+    for a in n.actions {
+        if a.intent == 0 { continue }
+        let role: Role = .None
+        if n.style == 0 { role = role_of(a.label) }
+        else if state == .Ringing {
+            if a.is_answer && a.is_decline { return bare(n, state) }
+            if a.is_answer { role = .Answer }
+            if a.is_decline { role = .Decline }
+        } else if a.is_hangup { role = .Hangup }
+        let usable = controls && a.allowed
+        match role {
+            .None => {}
+            .Answer => {
+                if answers { return bare(n, state) }
+                answers = true
+                if usable { c.answer = a.intent }
+            }
+            .Decline => {
+                if declines { return bare(n, state) }
+                declines = true
+                if usable { c.decline = a.intent }
+            }
+            .Hangup => {
+                if hangups { return bare(n, state) }
+                hangups = true
+                if usable { c.hangup = a.intent }
+            }
+        }
+    }
+    if n.style == 0 {
+        let incoming = answers || declines
+        if incoming == hangups { return bare(n, .Unknown) }
+        c.state = if incoming { .Ringing } else { .Active }
+    }
+    if c.answer != 0 && c.answer == c.decline {
+        c.answer = 0
+        c.decline = 0
+    }
+    if n.video { c.answer = 0 }
+    c
+}
+
+priv fn same(a: Call, b: Call) -> bool {
+    a.ambiguous == b.ambiguous && a.posted == b.posted && a.key == b.key && a.state == b.state
+        && a.answer == b.answer && a.decline == b.decline && a.hangup == b.hangup
+}
+
+/// Reads the live call notifications again. `fresh` becomes the ID if the call is a new one.
+pub fn Calls.refresh(mut s: Calls, notes: [CallNote], controls: bool, fresh: str) {
+    let best: Option<Call> = .None
+    for n in notes {
+        if n.secret { continue }
+        let next = inspect(n, controls)
+        let take = match best {
+            .None => true
+            .Some(b) => next.state == .Ringing || b.state == .Unknown
+        }
+        if take { best = .Some(next) }
+    }
+    let .Some(call) = best else {
+        s.current = .None
+        return
+    }
+    // A dialer action may act on whichever call has focus, so nothing is offered when ambiguous.
+    call.ambiguous = notes.len() > 1
+    call.id = fresh.clone()
+    if s.current is .Some(old) {
+        if same(call, old) {
+            call.id = old.id.clone()
+            call.spent = old.spent
+        }
+    }
+    s.current = .Some(call)
+}
+
+pub fn Calls.clear(mut s: Calls) { s.current = .None }
+
+/// Forgets the call when its own notification goes away.
+pub fn Calls.removed(mut s: Calls, key: str) {
+    if s.tracks(key) { s.current = .None }
+}
+
+pub fn Calls.tracks(s: Calls, key: str) -> bool {
+    match s.current { .Some(c) => c.key == key, .None => false }
+}
+
+priv fn intent_for(c: Call, action: str) -> i64 {
+    if c.ambiguous || c.spent { return 0 }
+    if action == "answer" { return c.answer }
+    if action == "decline" { return c.decline }
+    if action == "hangup" { return c.hangup }
+    0
+}
+
+/// The intent to send, exactly once, for `action` on the call `target`. Call `refresh` first.
+pub fn Calls.act(mut s: Calls, action: str, target: str) -> Result<i64, str> {
+    let .Some(c) = s.current.clone() else { return .Err("Call changed or ended") }
+    if c.id != target { return .Err("Call changed or ended") }
+    let intent = intent_for(c, action)
+    if intent == 0 { return .Err("Use your phone for this call") }
+    c.spent = true
+    s.current = .Some(c)
+    .Ok(intent)
+}
+
+pub fn Calls.frame(s: Calls, enabled: bool) -> std.bytes.Bytes {
+    let f = Frame.new("call")
+    f.flag("enabled", enabled)
+    match s.current {
+        .Some(c) => {
+            f.text("state", match c.state { .Idle => "idle", .Ringing => "ringing", .Active => "active", .Unknown => "unknown" })
+            f.text("target", c.id)
+            f.flag("canAnswer", intent_for(c, "answer") != 0)
+            f.flag("canDecline", intent_for(c, "decline") != 0)
+            f.flag("canHangup", intent_for(c, "hangup") != 0)
+        }
+        .None => {
+            f.text("state", "idle")
+            f.text("target", "")
+            f.flag("canAnswer", false)
+            f.flag("canDecline", false)
+            f.flag("canHangup", false)
+        }
+    }
+    f.done()
+}

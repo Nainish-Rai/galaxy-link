@@ -1,0 +1,324 @@
+/// The Bluetooth bridge as a pure state machine. `step` takes one event and returns the effects to
+/// run, in order. Nothing here touches CoreBluetooth or a socket, so every flow-control rule is
+/// testable. `glue.blood` turns callbacks into events and effects into calls.
+///
+/// Names used on both sides: a `central` is its identifier's UUID text, a `peer` is a serial that
+/// is never reused, a `request` is a glue-owned ticket for one ATT request, and a `timer` is a
+/// serial that comes back in `.Timer`. A stale serial is ignored, which is what makes late socket
+/// callbacks and cancelled timers harmless.
+namespace ble
+
+/// At most this many centrals hold a loopback socket.
+pub const MAX_PEERS: u64 = 6
+/// One ATT value, and one whole write transaction.
+pub const MAX_VALUE: u64 = 512
+pub const MAX_WRITE: u64 = 4096
+pub const RETRY_MS: u64 = 5_000
+pub const STALL_MS: u64 = 20_000
+
+/// `CBManagerState`; unknown and resetting are both `.Starting`.
+@derive(Copy, Eq, Show)
+pub enum Power { Starting, Unsupported, Unauthorized, Off, On }
+
+/// `CBATTError` codes used in responses.
+@derive(Copy, Eq, Show)
+pub enum Att { Success, WriteNotPermitted, InvalidLength, Unlikely, Resources }
+
+/// One request of a write transaction. `ok` is false when it names another characteristic or has a
+/// nonzero offset; `data` is empty when the value is missing.
+@derive(Eq, Show)
+pub struct Write {
+    pub request: u64
+    pub central: str
+    pub ok: bool
+    pub data: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Start
+    Stop
+    PowerChanged
+    /// Only for the service this machine asked for.
+    ServiceAdded { ok: bool }
+    Advertising { ok: bool }
+    Subscribed { central: str }
+    Unsubscribed { central: str }
+    /// `subscribed`: whether the first request's central is subscribed right now.
+    Writes { subscribed: bool, writes: Vec<Write> }
+    Ready { peer: u64 }
+    Down { peer: u64 }
+    Sent { peer: u64, ok: bool }
+    /// Empty `data` means the read ended or failed.
+    Received { peer: u64, data: Vec<u8> }
+    /// Answers `.AskLimit`.
+    Limit { peer: u64, bytes: u64 }
+    /// Answers `.Notify`.
+    Notified { peer: u64, ok: bool }
+    CanNotify
+    Timer { timer: u64 }
+}
+
+@derive(Eq, Show)
+pub enum Effect {
+    Report { state: str }
+    CreateManager
+    DropManager
+    AddService
+    Advertise
+    /// Stop advertising and remove all services. Only while powered on.
+    ClearRadio
+    /// Open the loopback socket for the central that sent `request`.
+    Open { peer: u64, request: u64 }
+    Send { peer: u64, data: Vec<u8> }
+    Receive { peer: u64 }
+    Close { peer: u64 }
+    /// Consumes the ticket.
+    Respond { request: u64, code: Att }
+    /// Consumes the ticket without answering, because the radio is gone.
+    Forget { request: u64 }
+    /// The glue must answer with `.Limit` before any later event.
+    AskLimit { peer: u64 }
+    /// The glue must answer with `.Notified` before any later event.
+    Notify { peer: u64, data: Vec<u8> }
+    After { timer: u64, ms: u64 }
+}
+
+priv struct Peer {
+    id: u64
+    central: str
+    /// The one unanswered ATT request, or 0.
+    request: u64 = 0
+    /// The current socket read, with `at` bytes already notified.
+    outbound: Vec<u8> = []
+    at: u64 = 0
+    limit: u64 = 0
+    /// The stalled-notify timer, or 0.
+    stall: u64 = 0
+}
+
+pub struct Radio {
+    priv running: bool = false
+    priv published: bool = false
+    priv retry: u64 = 0
+    priv serial: u64 = 0
+    priv peers: Vec<Peer> = []
+    /// Centrals whose socket died. They must subscribe again before writing.
+    priv failed: Vec<str> = []
+}
+
+pub fn Radio.new() -> Radio { Radio {} }
+
+/// Whether some peer still owes `request` an answer.
+pub fn Radio.awaits(r: Radio, request: u64) -> bool {
+    for p in r.peers { if p.request == request { return true } }
+    false
+}
+
+priv fn next(mut r: Radio) -> u64 {
+    r.serial += 1
+    r.serial
+}
+
+priv fn index_of(r: Radio, peer: u64) -> Option<u64> {
+    for i in 0..r.peers.len() { if r.peers[i].id == peer { return .Some(i) } }
+    .None
+}
+
+priv fn index_for(r: Radio, central: str) -> Option<u64> {
+    for i in 0..r.peers.len() { if r.peers[i].central == central { return .Some(i) } }
+    .None
+}
+
+priv fn forgive(mut r: Radio, central: str) {
+    r.failed.retain { c => c != central }
+}
+
+priv fn close(mut r: Radio, i: u64, on: bool, mut out: Vec<Effect>) {
+    let p = try { r.peers.remove(i)? } catch { NotFound { .. } => return }
+    if !r.failed.contains(p.central) { r.failed.push(p.central.clone()) }
+    out.push(.Close { peer: p.id })
+    if p.request != 0 {
+        out.push(if on { .Respond { request: p.request, code: .Unlikely } } else { .Forget { request: p.request } })
+    }
+}
+
+priv fn reset(mut r: Radio, on: bool, mut out: Vec<Effect>) {
+    r.retry = 0
+    while !r.peers.is_empty() { close(mut r, 0, on, mut out) }
+    r.failed.clear()
+    if on { out.push(.ClearRadio) }
+    r.published = false
+}
+
+priv fn report(mut out: Vec<Effect>, state: str) { out.push(.Report { state: state.clone() }) }
+
+priv fn power_changed(mut r: Radio, power: Power, mut out: Vec<Effect>) {
+    reset(mut r, power == .On, mut out)
+    match power {
+        .On => {
+            r.published = true
+            out.push(.AddService)
+        }
+        .Unauthorized => report(mut out, "Allow Bluetooth in System Settings")
+        .Off => report(mut out, "Bluetooth is off")
+        .Unsupported => report(mut out, "Bluetooth unavailable")
+        .Starting => report(mut out, "Starting Bluetooth")
+    }
+}
+
+priv fn retry_later(mut r: Radio, mut out: Vec<Effect>) {
+    report(mut out, "Retrying Bluetooth")
+    r.retry = next(mut r)
+    out.push(.After { timer: r.retry, ms: RETRY_MS })
+}
+
+/// Validates the entire ATT transaction before any of it is written. The response waits until the
+/// socket accepts the data, which also throttles a fast sender.
+priv fn writes(mut r: Radio, on: bool, subscribed: bool, move list: Vec<Write>, mut out: Vec<Effect>) {
+    if list.is_empty() { return }
+    let first = list[0].request
+    let central = list[0].central.clone()
+    if !on || !subscribed || r.failed.contains(central) {
+        out.push(.Respond { request: first, code: .WriteNotPermitted })
+        return
+    }
+    let bytes: Vec<u8> = []
+    for w in list {
+        let n = w.data.len()
+        if w.central != central || !w.ok || n == 0 || n > MAX_VALUE || n + bytes.len() > MAX_WRITE {
+            out.push(.Respond { request: w.request, code: .InvalidLength })
+            return
+        }
+        bytes.append_copy(w.data)
+    }
+    let found = index_for(r, central)
+    let busy = match found { .Some(i) => r.peers[i].request != 0, .None => r.peers.len() >= MAX_PEERS }
+    if busy {
+        out.push(.Respond { request: first, code: .Resources })
+        return
+    }
+    let i = match found {
+        .Some(i) => i
+        .None => {
+            // Open a socket only on the first write, never on subscription alone.
+            let id = next(mut r)
+            r.peers.push(Peer { id, central: move central })
+            out.push(.Open { peer: id, request: first })
+            r.peers.len() - 1
+        }
+    }
+    r.peers[i].request = first
+    out.push(.Send { peer: r.peers[i].id, data: move bytes })
+}
+
+/// Sends the next chunk, or reads more once the current read has gone out completely.
+priv fn pump_peer(mut r: Radio, i: u64, mut out: Vec<Effect>) {
+    let id = r.peers[i].id
+    let at = r.peers[i].at
+    let total = r.peers[i].outbound.len()
+    if at >= total {
+        r.peers[i].outbound.clear()
+        r.peers[i].at = 0
+        out.push(.Receive { peer: id })
+        return
+    }
+    let end = std.num.min(total, at + r.peers[i].limit)
+    out.push(.Notify { peer: id, data: r.peers[i].outbound.slice(at, end) })
+}
+
+/// Runs one event. `power` is the manager's state at this moment.
+pub fn Radio.step(mut r: Radio, power: Power, move event: Event) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let on = power == .On
+    if event is .Start {
+        if !r.running {
+            r.running = true
+            out.push(.CreateManager)
+        }
+        return out
+    }
+    if !r.running { return out }
+    match move event {
+        .Start => {}
+        .Stop => {
+            reset(mut r, on, mut out)
+            r.running = false
+            out.push(.DropManager)
+            report(mut out, "Bluetooth stopped")
+        }
+        .PowerChanged => power_changed(mut r, power, mut out)
+        .ServiceAdded { ok } => {
+            if on && r.published { if ok { out.push(.Advertise) } else { retry_later(mut r, mut out) } }
+        }
+        .Advertising { ok } => {
+            if on { if ok { report(mut out, "Bluetooth ready") } else { retry_later(mut r, mut out) } }
+        }
+        .Subscribed { central } | .Unsubscribed { central } => {
+            if index_for(r, central) is .Some(i) { close(mut r, i, on, mut out) }
+            forgive(mut r, central)
+        }
+        .Writes { subscribed, writes: list } => writes(mut r, on, subscribed, move list, mut out)
+        .Ready { peer } => { if index_of(r, peer) is .Some(_) { out.push(.Receive { peer }) } }
+        .Down { peer } => { if index_of(r, peer) is .Some(i) { close(mut r, i, on, mut out) } }
+        .Sent { peer, ok } => {
+            if index_of(r, peer) is .Some(i) {
+                if !ok || !on {
+                    close(mut r, i, on, mut out)
+                } else {
+                    let request = r.peers[i].request
+                    r.peers[i].request = 0
+                    if request != 0 { out.push(.Respond { request, code: .Success }) }
+                }
+            }
+        }
+        .Received { peer, data } => {
+            if index_of(r, peer) is .Some(i) {
+                if data.is_empty() {
+                    close(mut r, i, on, mut out)
+                } else {
+                    r.peers[i].outbound = move data
+                    r.peers[i].at = 0
+                    if on { out.push(.AskLimit { peer }) }
+                }
+            }
+        }
+        .Limit { peer, bytes } => {
+            if index_of(r, peer) is .Some(i) {
+                r.peers[i].limit = std.num.min(MAX_VALUE, bytes)
+                if bytes == 0 { close(mut r, i, on, mut out) } else { pump_peer(mut r, i, mut out) }
+            }
+        }
+        .Notified { peer, ok } => {
+            if index_of(r, peer) is .Some(i) {
+                if ok {
+                    r.peers[i].stall = 0
+                    r.peers[i].at = std.num.min(r.peers[i].outbound.len(), r.peers[i].at + r.peers[i].limit)
+                    pump_peer(mut r, i, mut out)
+                } else if r.peers[i].stall == 0 {
+                    // The transmit queue is full. Keep the chunk for `.CanNotify`.
+                    let timer = next(mut r)
+                    r.peers[i].stall = timer
+                    out.push(.After { timer, ms: STALL_MS })
+                }
+            }
+        }
+        .CanNotify => {
+            if on { for p in r.peers { if !p.outbound.is_empty() { out.push(.AskLimit { peer: p.id }) } } }
+        }
+        .Timer { timer } => {
+            if timer == r.retry {
+                r.retry = 0
+                if on { power_changed(mut r, power, mut out) }
+            } else {
+                for i in 0..r.peers.len() {
+                    if r.peers[i].stall == timer {
+                        close(mut r, i, on, mut out)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    out
+}

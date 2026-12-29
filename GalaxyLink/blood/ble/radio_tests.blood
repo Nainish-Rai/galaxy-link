@@ -1,0 +1,295 @@
+namespace ble
+
+priv fn fill(n: u64, seed: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * 31 + seed) % 251).to_u8()) }
+    v
+}
+
+priv fn write(request: u64, central: str, n: u64) -> Write {
+    Write { request, central: central.clone(), ok: true, data: fill(n, request) }
+}
+
+/// A powered-on machine with its service up.
+priv fn ready() -> Radio {
+    let r = Radio.new()
+    let _ = r.step(.Starting, .Start)
+    let _ = r.step(.On, .PowerChanged)
+    let _ = r.step(.On, .ServiceAdded { ok: true })
+    let _ = r.step(.On, .Advertising { ok: true })
+    r
+}
+
+priv fn put(mut r: Radio, request: u64, central: str, n: u64) -> Vec<Effect> {
+    r.step(.On, .Writes { subscribed: true, writes: [write(request, central, n)] })
+}
+
+/// The peer opened by a first write, already accepted by its socket.
+priv fn join(mut r: Radio, request: u64, central: str) -> u64 {
+    let peer: u64 = 0
+    for e in put(mut r, request, central, 4) { if e is .Open { peer: p, .. } { peer = p } }
+    let _ = r.step(.On, .Sent { peer, ok: true })
+    peer
+}
+
+test "start and stop create and drop one manager" {
+    let r = Radio.new()
+    assert r.step(.On, .PowerChanged) == []
+    assert r.step(.Starting, .Start) == [.CreateManager]
+    assert r.step(.Starting, .Start) == []
+    assert r.step(.On, .Stop) == [.ClearRadio, .DropManager, .Report { state: "Bluetooth stopped" }]
+    assert r.step(.On, .Stop) == []
+    assert r.step(.Starting, .Start) == [.CreateManager]
+    assert r.step(.Off, .Stop) == [.DropManager, .Report { state: "Bluetooth stopped" }]
+}
+
+test "power states report the same text as v1.6" {
+    let r = Radio.new()
+    let _ = r.step(.Starting, .Start)
+    assert r.step(.Starting, .PowerChanged) == [.Report { state: "Starting Bluetooth" }]
+    assert r.step(.Unsupported, .PowerChanged) == [.Report { state: "Bluetooth unavailable" }]
+    assert r.step(.Unauthorized, .PowerChanged) == [.Report { state: "Allow Bluetooth in System Settings" }]
+    assert r.step(.Off, .PowerChanged) == [.Report { state: "Bluetooth is off" }]
+    assert r.step(.On, .PowerChanged) == [.ClearRadio, .AddService]
+    assert r.step(.On, .ServiceAdded { ok: true }) == [.Advertise]
+    assert r.step(.On, .Advertising { ok: true }) == [.Report { state: "Bluetooth ready" }]
+}
+
+test "a failed service or advertisement retries after five seconds, latest timer only" {
+    let r = Radio.new()
+    let _ = r.step(.Starting, .Start)
+    let _ = r.step(.On, .PowerChanged)
+    assert r.step(.On, .ServiceAdded { ok: false }) == [.Report { state: "Retrying Bluetooth" }, .After { timer: 1, ms: 5000 }]
+    assert r.step(.On, .Advertising { ok: false }) == [.Report { state: "Retrying Bluetooth" }, .After { timer: 2, ms: 5000 }]
+    assert r.step(.On, .Timer { timer: 1 }) == []
+    assert r.step(.On, .Timer { timer: 2 }) == [.ClearRadio, .AddService]
+    assert r.step(.On, .Timer { timer: 2 }) == []
+    // Power loss cancels the retry, and a retry never runs while the radio is off.
+    let _ = r.step(.On, .ServiceAdded { ok: false })
+    let _ = r.step(.Off, .PowerChanged)
+    assert r.step(.On, .Timer { timer: 3 }) == []
+    let _ = r.step(.On, .PowerChanged)
+    let _ = r.step(.On, .ServiceAdded { ok: false })
+    assert r.step(.Off, .Timer { timer: 4 }) == []
+}
+
+test "service callbacks are ignored while the radio is off" {
+    let r = Radio.new()
+    let _ = r.step(.Starting, .Start)
+    let _ = r.step(.On, .PowerChanged)
+    assert r.step(.Off, .ServiceAdded { ok: true }) == []
+    assert r.step(.Off, .ServiceAdded { ok: false }) == []
+    assert r.step(.Off, .Advertising { ok: false }) == []
+    let _ = r.step(.Off, .PowerChanged)
+    assert r.step(.On, .ServiceAdded { ok: true }) == []
+}
+
+test "the first write opens a socket and its response waits for the socket" {
+    let r = ready()
+    assert r.step(.On, .Subscribed { central: "a" }) == []
+    assert put(mut r, 7, "a", 20) == [.Open { peer: 1, request: 7 }, .Send { peer: 1, data: fill(20, 7) }]
+    assert r.awaits(7)
+    assert r.step(.On, .Sent { peer: 1, ok: true }) == [.Respond { request: 7, code: .Success }]
+    assert !r.awaits(7)
+    assert put(mut r, 8, "a", 3) == [.Send { peer: 1, data: fill(3, 8) }]
+}
+
+test "one outstanding request per central" {
+    let r = ready()
+    let _ = put(mut r, 1, "a", 5)
+    assert put(mut r, 2, "a", 5) == [.Respond { request: 2, code: .Resources }]
+    assert r.awaits(1) && !r.awaits(2)
+    let other = put(mut r, 3, "b", 5)
+    assert other[0] is .Open
+}
+
+test "writes need power, a subscription and a central that has not failed" {
+    let r = ready()
+    let denied: Vec<Effect> = [.Respond { request: 1, code: .WriteNotPermitted }]
+    assert r.step(.Off, .Writes { subscribed: true, writes: [write(1, "a", 5)] }) == denied
+    assert r.step(.On, .Writes { subscribed: false, writes: [write(1, "a", 5)] }) == denied
+    let peer = join(mut r, 9, "a")
+    assert r.step(.On, .Down { peer }) == [.Close { peer }]
+    assert put(mut r, 1, "a", 5) == denied
+    // Another central is unaffected, and subscribing again clears the failure.
+    assert put(mut r, 2, "b", 5)[0] is .Open
+    let _ = r.step(.On, .Subscribed { central: "a" })
+    assert put(mut r, 3, "a", 5)[0] is .Open
+    assert r.step(.On, .Writes { subscribed: true, writes: [] }) == []
+}
+
+priv fn refuse(mut r: Radio, move list: Vec<Write>, bad: u64) needs { std.test.Asserts } {
+    assert r.step(.On, .Writes { subscribed: true, writes: move list }) == [.Respond { request: bad, code: .InvalidLength }]
+}
+
+test "the whole transaction is validated before any of it is sent" {
+    let r = ready()
+    refuse(mut r, [write(1, "a", 5), write(2, "b", 5)], 2)
+    refuse(mut r, [write(1, "a", 5), Write { ok: false, ..write(2, "a", 5) }], 2)
+    refuse(mut r, [write(1, "a", 0)], 1)
+    refuse(mut r, [write(1, "a", 513)], 1)
+    refuse(mut r, [write(1, "a", 5), write(2, "a", 0), write(3, "a", 5)], 2)
+    // 8 x 512 is exactly the limit. One more byte is refused at the request that crosses it.
+    let full: Vec<Write> = []
+    let all: Vec<u8> = []
+    for i in 1..=8u64 {
+        full.push(write(i, "a", 512))
+        all.append_copy(fill(512, i))
+    }
+    let over = full.clone()
+    over.push(write(9, "a", 1))
+    refuse(mut r, move over, 9)
+    assert r.step(.On, .Writes { subscribed: true, writes: move full }) == [.Open { peer: 1, request: 1 }, .Send { peer: 1, data: move all }]
+}
+
+test "at most six centrals hold a socket" {
+    let r = ready()
+    for i in 1..=6u64 { let _ = join(mut r, i, "c$i") }
+    assert put(mut r, 70, "c7", 5) == [.Respond { request: 70, code: .Resources }]
+    // An existing peer still writes, and a freed slot is reusable.
+    assert put(mut r, 71, "c6", 5).len() == 1
+    assert r.step(.On, .Unsubscribed { central: "c1" }) == [.Close { peer: 1 }]
+    assert put(mut r, 72, "c7", 5)[0] is .Open
+}
+
+test "closing answers the pending request, or forgets it when the radio is gone" {
+    let r = ready()
+    let _ = put(mut r, 5, "a", 5)
+    assert r.step(.On, .Down { peer: 1 }) == [.Close { peer: 1 }, .Respond { request: 5, code: .Unlikely }]
+    assert r.step(.On, .Down { peer: 1 }) == []
+    let _ = r.step(.On, .Subscribed { central: "a" })
+    let _ = put(mut r, 6, "a", 5)
+    assert r.step(.Off, .PowerChanged) == [.Close { peer: 2 }, .Forget { request: 6 }, .Report { state: "Bluetooth is off" }]
+    // Late callbacks from the dead socket do nothing.
+    assert r.step(.On, .Sent { peer: 2, ok: true }) == []
+    assert r.step(.On, .Received { peer: 2, data: [1] }) == []
+    assert r.step(.On, .Ready { peer: 2 }) == []
+}
+
+test "a failed send, or an accepted one after power loss, closes the peer" {
+    let r = ready()
+    let _ = put(mut r, 1, "a", 5)
+    assert r.step(.On, .Sent { peer: 1, ok: false }) == [.Close { peer: 1 }, .Respond { request: 1, code: .Unlikely }]
+    let _ = put(mut r, 2, "b", 5)
+    assert r.step(.Off, .Sent { peer: 2, ok: true }) == [.Close { peer: 2 }, .Forget { request: 2 }]
+}
+
+test "power coming back clears failed centrals" {
+    let r = ready()
+    let peer = join(mut r, 1, "a")
+    let _ = r.step(.On, .Down { peer })
+    let _ = r.step(.On, .PowerChanged)
+    assert put(mut r, 2, "a", 5)[0] is .Open
+}
+
+test "resubscribing drops the old socket" {
+    let r = ready()
+    let peer = join(mut r, 1, "a")
+    assert r.step(.On, .Subscribed { central: "a" }) == [.Close { peer }]
+    assert put(mut r, 2, "a", 5) == [.Open { peer: 2, request: 2 }, .Send { peer: 2, data: fill(5, 2) }]
+}
+
+/// Answers `.AskLimit` and `.Notify` like a queue with room for `room` chunks. Returns the
+/// notified bytes and the effects that need the outside world.
+priv fn drain(mut r: Radio, move first: Vec<Effect>, limit: u64, mut room: u64, mut sent: Vec<u8>) -> Vec<Effect> {
+    let rest: Vec<Effect> = []
+    let todo = move first
+    while !todo.is_empty() {
+        let e = try { todo.remove(0)? } catch { NotFound { .. } => return rest }
+        match move e {
+            .AskLimit { peer } => todo.append_move(r.step(.On, .Limit { peer, bytes: limit }))
+            .Notify { peer, data } => {
+                assert data.len() > 0 && data.len() <= std.num.min(512, limit)
+                let ok = room > 0
+                if ok {
+                    room -= 1
+                    sent.append_copy(data)
+                }
+                todo.append_move(r.step(.On, .Notified { peer, ok }))
+            }
+            other => rest.push(move other)
+        }
+    }
+    rest
+}
+
+test "a socket read is chunked to the limit, then read again" {
+    for (limit, chunks) in [(20u64, 410u64), (182, 46), (512, 16), (4000, 16)] {
+        let r = ready()
+        let peer = join(mut r, 1, "a")
+        assert r.step(.On, .Ready { peer }) == [.Receive { peer }]
+        let data = fill(8192, 3)
+        let sent: Vec<u8> = []
+        let room = chunks
+        let first = r.step(.On, .Received { peer, data: data.clone() })
+        assert drain(mut r, move first, limit, mut room, mut sent) == [.Receive { peer }]
+        assert room == 0
+        assert sent == data
+        assert r.step(.On, .CanNotify) == []
+    }
+}
+
+test "a full transmit queue pauses reads and resumes with the same bytes" {
+    let r = ready()
+    let peer = join(mut r, 1, "a")
+    let data = fill(3000, 9)
+    let sent: Vec<u8> = []
+    let first = r.step(.On, .Received { peer, data: data.clone() })
+    let room = 2u64
+    let paused = drain(mut r, move first, 182, mut room, mut sent)
+    assert paused == [.After { timer: 2, ms: 20000 }]
+    assert sent.len() == 364
+    // Still full: the first stall timer keeps running.
+    room = 0
+    let again = r.step(.On, .CanNotify)
+    assert drain(mut r, move again, 182, mut room, mut sent) == []
+    room = 100
+    let resumed = r.step(.On, .CanNotify)
+    assert drain(mut r, move resumed, 182, mut room, mut sent) == [.Receive { peer }]
+    assert sent == data
+    // Progress cancelled the stall timer.
+    assert r.step(.On, .Timer { timer: 2 }) == []
+}
+
+test "a central stalled for twenty seconds is closed" {
+    let r = ready()
+    let peer = join(mut r, 1, "a")
+    let sent: Vec<u8> = []
+    let room = 0u64
+    let first = r.step(.On, .Received { peer, data: fill(100, 1) })
+    assert drain(mut r, move first, 50, mut room, mut sent) == [.After { timer: 2, ms: 20000 }]
+    assert r.step(.On, .Timer { timer: 2 }) == [.Close { peer }]
+    assert put(mut r, 2, "a", 5) == [.Respond { request: 2, code: .WriteNotPermitted }]
+}
+
+test "peers stall independently" {
+    let r = ready()
+    let a = join(mut r, 1, "a")
+    let b = join(mut r, 2, "b")
+    let none: Vec<u8> = []
+    let zero = 0u64
+    let fa = r.step(.On, .Received { peer: a, data: fill(10, 1) })
+    let _ = drain(mut r, move fa, 50, mut zero, mut none)
+    let fb = r.step(.On, .Received { peer: b, data: fill(10, 2) })
+    let _ = drain(mut r, move fb, 50, mut zero, mut none)
+    assert r.step(.On, .CanNotify) == [.AskLimit { peer: a }, .AskLimit { peer: b }]
+    let _ = r.step(.On, .Limit { peer: a, bytes: 50 })
+    assert r.step(.On, .Notified { peer: a, ok: true }) == [.Receive { peer: a }]
+    assert r.step(.On, .CanNotify) == [.AskLimit { peer: b }]
+}
+
+test "the end of a socket read, or a zero limit, closes the peer" {
+    let r = ready()
+    let a = join(mut r, 1, "a")
+    assert r.step(.On, .Received { peer: a, data: [] }) == [.Close { peer: a }]
+    let b = join(mut r, 2, "b")
+    assert r.step(.On, .Received { peer: b, data: [1, 2] }) == [.AskLimit { peer: b }]
+    assert r.step(.On, .Limit { peer: b, bytes: 0 }) == [.Close { peer: b }]
+}
+
+test "nothing is notified while the radio is off" {
+    let r = ready()
+    let a = join(mut r, 1, "a")
+    assert r.step(.Off, .Received { peer: a, data: [1] }) == []
+    assert r.step(.Off, .CanNotify) == []
+}

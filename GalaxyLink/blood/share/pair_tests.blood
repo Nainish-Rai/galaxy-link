@@ -1,0 +1,646 @@
+/// Two machines with real files in a temporary directory. The disk runs in line, so every step is
+/// deterministic. Nothing here uses the package's state cell or a thread.
+namespace share
+
+struct Peer {
+    d: Drop
+    dir: str
+    folder: Option<Folder> = .None
+    /// Frames sent, newest last.
+    out: Vec<str> = []
+    saved: Vec<(str, bool)> = []
+    photos: Vec<(str, str)> = []
+    ids: u64 = 0
+    /// Refuse the next sends.
+    offline: bool = false
+    /// Hold disk jobs back in `held`.
+    hold: bool = false
+    held: Vec<DiskJob> = []
+    now: u64 = 1_000
+}
+
+priv fn peer(dir: str, medium: str) -> Peer {
+    let p = Peer { d: Drop.new(), dir: dir.clone() }
+    p.d.configure(true, medium)
+    p
+}
+
+priv fn id_of(n: u64) -> str {
+    let s = ""
+    std.text.push_u64_pad_start(mut s, n, 12, std.text.Char('0'))
+    "00000000-0000-4000-8000-$s"
+}
+
+priv fn hear(mut p: Peer, line: str) needs { Mac } {
+    let name = ns.pooled() { compose(proposed_name(line)) }
+    p.d.receive(line, name, p.now, 5_000)
+}
+
+priv fn run_job(mut p: Peer, job: DiskJob) needs { Mac } {
+    let folder: Option<Folder> = match p.folder { .Some(f) => f.share(), .None => .None }
+    if job is .Publish { serial, .. } { Disk.live(serial) }
+    let answer = perform(Work { job: job.clone(), downloads: p.dir.clone(), folder })
+    if answer is .Some(a) {
+        p.ids += 1
+        p.d.disk(a, id_of(p.ids + p.dir.len() * 1_000), p.now)
+    }
+}
+
+/// Carries out one effect. Frames go to `out`, and to the other peer through `pass`.
+priv fn turn(mut p: Peer) -> bool needs { Mac } {
+    let next: Option<Effect> = p.d.todo.pop_front()
+    let .Some(e) = move next else { return false }
+    match e {
+        .Send { serial, line } => if p.offline { p.d.send_failed(serial, p.now) } else { p.out.push(line) }
+        .Tell { line } => if !p.offline { p.out.push(line) }
+        .Confirm { line } => {
+            if !p.offline { p.out.push(line) }
+            p.d.confirmed(!p.offline, p.now)
+        }
+        .Disk(job) => if p.hold { p.held.push(job) } else { run_job(mut p, job) }
+        .PhotoDone { id, path } => p.photos.push((id, path))
+        .Saved { path, document } => p.saved.push((path, document))
+        _ => {}
+    }
+    true
+}
+priv fn settle(mut p: Peer) needs { Mac } { while turn(mut p) {} }
+
+priv struct Tally { frames: u64 = 0, chunks: u64 = 0, biggest: u64 = 0 }
+
+/// Runs both until nothing moves.
+priv fn talk(mut a: Peer, mut b: Peer) -> Tally needs { Mac } {
+    let t = Tally {}
+    let from_a: u64 = a.out.len()
+    let from_b: u64 = b.out.len()
+    while true {
+        settle(mut a)
+        settle(mut b)
+        if from_a == a.out.len() && from_b == b.out.len() { return t }
+        while from_a < a.out.len() {
+            let line = a.out[from_a].clone()
+            from_a += 1
+            t.frames += 1
+            if line.contains("\"dropChunk\"") {
+                t.chunks += 1
+                t.biggest = std.num.max(t.biggest, decoded_len(text(std.json.Cursor.new(line), "data") ?? ""))
+            }
+            hear(mut b, line)
+        }
+        while from_b < b.out.len() {
+            let line = b.out[from_b].clone()
+            from_b += 1
+            hear(mut a, line)
+        }
+    }
+    t
+}
+
+priv fn last(p: Peer) -> str { if p.out.is_empty() { "" } else { p.out[p.out.len() - 1].clone() } }
+priv fn reason(p: Peer) -> str { text(std.json.Cursor.new(last(p)), "reason") ?? "" }
+priv fn send(mut p: Peer, paths: Vec<str>, document: bool) -> bool needs { Mac } {
+    let names = ns.pooled() { names_of(paths) }
+    p.d.enqueue(paths, names, document, p.now)
+}
+priv fn put(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, data.to_vec())? }
+priv fn files(dir: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.list(dir) ?? []).len() }
+
+priv fn pattern(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(n)
+    let x: u32 = 2_463_534_242
+    for _ in 0..n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 17)
+        x = x ^ (x << 5)
+        v.push(x.to_u8())
+    }
+    v
+}
+
+priv fn round_trip(root: str, medium: str) needs { Mac, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let da = std.path.join(root, "$medium A")
+    let db = std.path.join(root, "$medium BB")
+    std.sys.Fs.make_dir_all(da)?
+    std.sys.Fs.make_dir_all(db)?
+    let sample = std.path.join(da, "A sample – ◇.txt")
+    let empty = std.path.join(da, "Empty.txt")
+    let other = std.path.join(db, "Reverse.bin")
+    let data = pattern(198_800)
+    put(sample, data)?
+    put(empty, [])?
+    put(other, [0u8, 255u8, 32u8])?
+    let a = peer(da, medium)
+    let b = peer(db, medium)
+    assert !send(mut a, [sample.clone()], true)
+    a.d.allow_documents(true, 0)
+    b.d.allow_documents(true, 0)
+    assert send(mut a, [sample.clone(), empty.clone()], false)
+    assert send(mut a, [sample.clone()], true)
+    assert send(mut b, [other.clone()], false)
+    let t = talk(mut a, mut b)
+    assert a.d.sent == 3 && a.d.saved == 1 && b.d.sent == 1 && b.d.saved == 3
+    assert t.biggest == (if medium == "bluetooth" { 4_096 } else { 32_768 })
+    assert t.chunks == (if medium == "bluetooth" { 98 } else { 14 })
+    assert !b.saved[0].1 && !b.saved[1].1 && b.saved[2].1
+    assert last_component(b.saved[0].0) == "A sample – ◇.txt"
+    assert last_component(b.saved[2].0) == "A sample – ◇ (2).txt"
+    assert std.sys.Fs.read(b.saved[0].0)? == data
+    assert std.sys.Fs.read(b.saved[1].0)?.is_empty()
+    assert std.sys.Fs.read(b.saved[2].0)? == data
+    assert std.sys.Fs.read(a.saved[0].0)? == [0u8, 255u8, 32u8]
+    // Only finished files remain, and the outside sees flags and counts only.
+    assert files(std.path.join(db, "Galaxy Link")) == 3
+    for s in b.d.status() { assert !s.1.contains("sample") && !s.1.contains("/") }
+}
+
+test "files, an empty file and a document cross both ways on every route" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for medium in ["bluetooth", "wifi", "mobile"] { round_trip(t.path(), medium)? }
+    }
+}
+
+priv fn start_line(id: str, name: str, size: str, document: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"kind\":\"dropStart\",\"id\":\"$id\",\"name\":")
+    std.json.push_str(mut b, name)
+    b.push_str(",\"size\":$size,\"document\":$document}")
+    b.to_str() ?? ""
+}
+priv fn chunk_line(id: str, offset: u64, data: str) -> str { "{\"kind\":\"dropChunk\",\"id\":\"$id\",\"offset\":$offset,\"data\":\"$data\"}" }
+priv fn end_line(id: str, digest: str) -> str { "{\"kind\":\"dropEnd\",\"id\":\"$id\",\"sha256\":\"$digest\"}" }
+priv fn ack_line(id: str, offset: u64, done: bool) -> str { "{\"kind\":\"dropAck\",\"id\":\"$id\",\"offset\":$offset,\"done\":$done}" }
+priv fn say(mut p: Peer, line: str) needs { Mac } {
+    hear(mut p, line)
+    settle(mut p)
+}
+priv const ZEROS: str = "0000000000000000000000000000000000000000000000000000000000000000"
+priv const X_HASH: str = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+
+test "malformed, replayed and oversized starts are refused" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = peer(t.path(), "bluetooth")
+        let n: u64 = 0
+        let long = ""
+        for _ in 0..101u64 { long.push("é") }
+        for name in ["", ".", "..", "/root", "a/b", "a:b", "a\\b", ".hidden", "bad\u{202e}exe", "nul\0byte", " trailing ", long,
+                     "../../etc/passwd", "a\nb", "ends.", "zero\u{200b}width", "tag\u{e0041}", "a\u{2028}b", "\u{a0}pad"] {
+            n += 1
+            say(mut p, start_line(id_of(n), name, "1", "false"))
+            assert reason(p) == "invalid"
+        }
+        for size in ["true", "-1", "1.5", "\"3\"", "null"] {
+            n += 1
+            say(mut p, start_line(id_of(n), "test", size, "false"))
+            assert reason(p) == "invalid"
+        }
+        say(mut p, start_line(id_of(50), "test", "268435457", "false"))
+        assert reason(p) == "tooLarge"
+        say(mut p, start_line(id_of(51), "test", "1", "1"))
+        assert reason(p) == "invalid"
+        say(mut p, start_line(id_of(52), "test", "1", "true"))
+        assert reason(p) == "unavailable"
+        let sent = p.out.len()
+        say(mut p, start_line("00000000-0000-4000-8000-0000000000AB", "test", "1", "false"))
+        assert p.out.len() == sent // an ambiguous ID is not answered
+
+        say(mut p, start_line(id_of(60), "one", "1", "false"))
+        assert last(p).contains("dropAck")
+        say(mut p, start_line(id_of(61), "busy", "1", "false"))
+        assert reason(p) == "busy"
+        say(mut p, chunk_line(id_of(60), 1, "eA=="))
+        assert reason(p) == "invalid"
+        say(mut p, start_line(id_of(60), "one", "1", "false"))
+        assert reason(p) == "invalid" // replay
+        assert files(std.path.join(t.path(), "Galaxy Link")) == 0
+    }
+}
+
+test "bad chunks, early ends, wrong hashes, timeouts and route changes leave nothing behind" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = std.path.join(t.path(), "Galaxy Link")
+        let p = peer(t.path(), "bluetooth")
+        let n: u64 = 100
+        for bad in ["", "^^^^", "AB==", "eA=", "eA==\\n", std.enc.base64_str(pattern(4_097), .Standard)] {
+            n += 1
+            say(mut p, start_line(id_of(n), "bad", "4097", "false"))
+            say(mut p, chunk_line(id_of(n), 0, bad))
+            assert reason(p) == "invalid"
+        }
+        say(mut p, start_line(id_of(120), "early", "1", "false"))
+        say(mut p, end_line(id_of(120), ZEROS))
+        assert reason(p) == "invalid"
+        say(mut p, start_line(id_of(121), "corrupt", "1", "false"))
+        say(mut p, chunk_line(id_of(121), 0, "eA=="))
+        assert last(p).contains("\"offset\":1,\"done\":false")
+        say(mut p, end_line(id_of(121), ZEROS))
+        assert reason(p) == "invalid"
+        say(mut p, start_line(id_of(122), "too much", "1", "false"))
+        say(mut p, chunk_line(id_of(122), 0, "eHg="))
+        assert reason(p) == "invalid"
+        say(mut p, start_line(id_of(123), "canceled", "1", "false"))
+        p.d.cancel_down(p.now)
+        settle(mut p)
+        assert reason(p) == "canceled"
+        // Late frames for a canceled file change nothing.
+        let sent = p.out.len()
+        say(mut p, chunk_line(id_of(123), 0, "eA=="))
+        say(mut p, end_line(id_of(123), X_HASH))
+        assert p.out.len() == sent && !p.d.receiving()
+        say(mut p, start_line(id_of(124), "expired", "1", "false"))
+        p.d.expire(p.now + TIMEOUT_MS - 1)
+        assert p.d.receiving()
+        p.d.expire(p.now + TIMEOUT_MS)
+        settle(mut p)
+        assert reason(p) == "timeout"
+        say(mut p, start_line(id_of(125), "rerouted", "1", "false"))
+        p.d.configure(true, "wifi")
+        settle(mut p)
+        assert p.d.feedback == "The file or connection changed" && p.d.saved == 0
+        assert files(folder) == 0
+        say(mut p, start_line(id_of(126), "good.txt", "1", "false"))
+        say(mut p, chunk_line(id_of(126), 0, "eA=="))
+        say(mut p, end_line(id_of(126), X_HASH))
+        assert last(p).contains("\"done\":true") && files(folder) == 1
+    }
+}
+
+test "a chunk still being written when the file is canceled does not resurrect it" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = peer(t.path(), "wifi")
+        say(mut p, start_line(id_of(1), "x.txt", "1", "false"))
+        p.hold = true
+        say(mut p, chunk_line(id_of(1), 0, "eA=="))
+        p.d.cancel_down(p.now)
+        settle(mut p)
+        p.hold = false
+        let jobs = std.mem.replace(mut p.held, [])
+        assert jobs.len() == 2 // the write, then the removal
+        for j in jobs { run_job(mut p, j) }
+        settle(mut p)
+        assert reason(p) == "canceled" && files(std.path.join(t.path(), "Galaxy Link")) == 0
+        // The same with the opening still pending: the late file is closed and removed.
+        p.hold = true
+        say(mut p, start_line(id_of(2), "y.txt", "1", "false"))
+        p.d.cancel_down(p.now)
+        settle(mut p)
+        p.hold = false
+        for j in std.mem.replace(mut p.held, []) { run_job(mut p, j) }
+        settle(mut p)
+        assert files(std.path.join(t.path(), "Galaxy Link")) == 0
+    }
+}
+
+test "a download canceled while it is being published is not published" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = std.path.join(t.path(), "Galaxy Link")
+        let .Some(Answer.Created { file, .. }) = perform(Work { job: .Create { serial: 7, photo: false }, downloads: t.path().clone() }) else { assert false; return }
+        assert perform(Work { job: .Write { serial: 7, file, bytes: ['x'] } }) is .Some(.Written)
+        Disk.live(0)
+        let done = perform(Work { job: .Publish { serial: 7, file, name: "x", digest: X_HASH, kind: "" } })
+        assert done == .Some(Answer.Failed { serial: 7, reason: .Canceled })
+        assert files(folder) == 0
+    }
+}
+
+test "symbolic links and swapped folders cannot redirect a download" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let outside = std.path.join(t.path(), "escape")
+        let base = std.path.join(t.path(), "base")
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.make_dir_all(base)?
+        std.sys.Fs.symlink(outside, std.path.join(base, "Galaxy Link"))?
+        let p = peer(base, "wifi")
+        say(mut p, start_line(id_of(1), "test", "1", "false"))
+        assert reason(p) == "storage" && files(outside) == 0
+        // The Downloads folder itself may not be a link either.
+        let alias = std.path.join(t.path(), "downloads")
+        std.sys.Fs.symlink(outside, alias)?
+        let q = peer(alias, "wifi")
+        say(mut q, start_line(id_of(1), "test", "1", "false"))
+        assert reason(q) == "storage" && files(outside) == 0
+        // Replacing Galaxy Link with a link during a transfer is noticed before the rename.
+        let real = std.path.join(t.path(), "real")
+        std.sys.Fs.make_dir_all(real)?
+        let r = peer(real, "wifi")
+        say(mut r, start_line(id_of(1), "test", "1", "false"))
+        say(mut r, chunk_line(id_of(1), 0, "eA=="))
+        std.sys.Fs.rename(std.path.join(real, "Galaxy Link"), std.path.join(real, "moved"))?
+        std.sys.Fs.symlink(outside, std.path.join(real, "Galaxy Link"))?
+        say(mut r, end_line(id_of(1), X_HASH))
+        assert reason(r) == "storage" || reason(r) == "changed"
+        assert files(outside) == 0 && files(std.path.join(real, "moved")) == 0
+    }
+}
+
+@repr(C) struct Limit { now: u64, most: u64 }
+priv const FILE_SIZE: i32 = 1
+priv const UNLIMITED: u64 = 0x7FFF_FFFF_FFFF_FFFF
+
+extern service Posix {
+    fn getxattr(p: std.ffi.CStr, name: std.ffi.CStr, mut out: [u8], at: u32, options: i32) -> i64 = "getxattr"
+    fn mkfifo(p: std.ffi.CStr, mode: u16) -> i32 = "mkfifo"
+    fn setrlimit(what: i32, r: Limit) -> i32 = "setrlimit"
+    fn signal(n: i32, handler: u64) -> u64 = "signal"
+}
+test "a full disk fails the download and removes the partial file" {
+    provide { Mac, std.sys.Host, Posix } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = peer(t.path(), "wifi")
+        say(mut p, start_line(id_of(1), "big.bin", "8192", "false"))
+        let _ = Posix.signal(25, 1) // the write must fail instead of raising SIGXFSZ
+        let _ = Posix.setrlimit(FILE_SIZE, Limit { now: 1_000, most: UNLIMITED })
+        say(mut p, chunk_line(id_of(1), 0, std.enc.base64_str(pattern(8_192), .Standard)))
+        let _ = Posix.setrlimit(FILE_SIZE, Limit { now: UNLIMITED, most: UNLIMITED })
+        assert reason(p) == "storage" && p.d.feedback == "Check storage and Downloads access"
+        assert files(std.path.join(t.path(), "Galaxy Link")) == 0
+    }
+}
+
+test "the sender refuses what is not a plain file and enforces its window" {
+    provide { Mac, std.sys.Host, Posix } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "file.txt")
+        put(path, pattern(200_000))?
+        let alias = std.path.join(t.path(), "alias.txt")
+        std.sys.Fs.symlink(path, alias)?
+        let pipe = std.path.join(t.path(), "pipe")
+        let made = with_c(pipe) { c => Posix.mkfifo(c, 384) }
+        assert made == 0
+        let folder = std.path.join(t.path(), "folder")
+        std.sys.Fs.make_dir_all(folder)?
+        let p = peer(t.path(), "mobile")
+        for bad in [folder, alias, pipe, "$path-missing", "$path\0"] {
+            let _ = send(mut p, [bad.clone()], false)
+            settle(mut p)
+            assert p.out.is_empty() && !p.d.sending()
+        }
+        assert send(mut p, [path.clone()], false)
+        settle(mut p)
+        let id = text(std.json.Cursor.new(p.out[0]), "id") ?? ""
+        say(mut p, ack_line(id, 0, false))
+        assert p.out.len() == 5 // the start and four chunks
+        say(mut p, ack_line(id, 32_768, false))
+        assert p.out.len() == 6
+        say(mut p, ack_line(id, 200_000, true)) // forged: the file has not ended
+        assert reason(p) == "invalid" && p.d.sent == 0
+        // Stale acknowledgments and a skipped offset.
+        let count = p.out.len()
+        say(mut p, ack_line(id, 0, false))
+        assert p.out.len() == count
+        assert send(mut p, [path.clone(), path.clone()], false)
+        settle(mut p)
+        let second = text(std.json.Cursor.new(last(p)), "id") ?? ""
+        assert p.d.queue.len() == 1
+        say(mut p, ack_line(second, 0, false))
+        say(mut p, ack_line(second, 65_536, false))
+        assert reason(p) == "invalid" && p.d.queue.is_empty()
+    }
+}
+
+test "a file that changes while it is sent is not confirmed" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "live.log")
+        // Truncated below what was promised, grown, and rewritten at the same length.
+        for next in [pattern(10), pattern(50_000), pattern(40_000)] {
+            put(path, pattern(40_000))?
+            let p = peer(t.path(), "bluetooth")
+            assert send(mut p, [path.clone()], false)
+            settle(mut p)
+            let id = text(std.json.Cursor.new(p.out[0]), "id") ?? ""
+            say(mut p, ack_line(id, 0, false))
+            let fd = std.sys.Fs.open(path, .ReadWriteCreateTrunc)?
+            let ok = try {
+                std.sys.Fs.write_all(fd, next)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            std.sys.Fs.close(move fd)?
+            assert ok
+            let at: u64 = 4_096
+            while p.d.sending() && at <= 45_056 {
+                say(mut p, ack_line(id, std.num.min(at, 40_000), false))
+                at += 4_096
+            }
+            assert reason(p) == "changed" && p.d.sent == 0
+        }
+    }
+}
+
+test "a file swapped for a link after it was chosen is refused" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "picked.txt")
+        let secret = std.path.join(t.path(), "secret.txt")
+        put(path, pattern(10))?
+        put(secret, pattern(20))?
+        let p = peer(t.path(), "wifi")
+        assert send(mut p, [path.clone()], false)
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.symlink(secret, path)?
+        settle(mut p)
+        assert p.out.is_empty() && p.d.feedback == "File or transfer could not be verified"
+        // Once open, the original file is what gets sent.
+        std.sys.Fs.remove(path)?
+        put(path, pattern(10))?
+        assert send(mut p, [path.clone()], false)
+        settle(mut p)
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.symlink(secret, path)?
+        let id = text(std.json.Cursor.new(p.out[0]), "id") ?? ""
+        say(mut p, ack_line(id, 0, false))
+        assert text(std.json.Cursor.new(last(p)), "data") == .Some(std.enc.base64_str(pattern(10), .Standard))
+    }
+}
+
+test "losing the connection, the queue limit and document sharing" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "a.txt")
+        put(path, pattern(100))?
+        let p = Peer { d: Drop.new(), dir: t.path().clone() }
+        assert !send(mut p, [path.clone()], false)
+        p.d.configure(true, "carrier pigeon")
+        assert !p.d.available
+        say(mut p, start_line(id_of(1), "x", "1", "false"))
+        assert reason(p) == "unavailable"
+        p.d.configure(true, "wifi")
+        let many: Vec<str> = []
+        for _ in 0..33u64 { many.push(path.clone()) }
+        assert !send(mut p, many, false) && !send(mut p, [], false)
+        let _ = many.pop() ?? ""
+        assert send(mut p, many, false) && !send(mut p, [path.clone()], false)
+        p.offline = true
+        settle(mut p)
+        assert !p.d.sending() && p.d.queue.is_empty() && p.d.feedback == "Connect to Galaxy Link and try again"
+        p.offline = false
+        p.d.allow_documents(true, p.now)
+        assert send(mut p, [path.clone()], true)
+        settle(mut p)
+        p.d.allow_documents(false, p.now)
+        settle(mut p)
+        assert reason(p) == "canceled"
+        // The file stays saved even if the last confirmation is lost.
+        say(mut p, start_line(id_of(2), "kept.txt", "1", "false"))
+        say(mut p, chunk_line(id_of(2), 0, "eA=="))
+        hear(mut p, end_line(id_of(2), X_HASH))
+        p.offline = true
+        settle(mut p)
+        assert p.d.saved == 1 && p.d.feedback == "Saved locally. Phone confirmation failed."
+    }
+}
+
+test "photos go to the pinned folder, only as real pictures, and never to Downloads by accident" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let chosen = std.path.join(t.path(), "Chosen")
+        std.sys.Fs.make_dir_all(chosen)?
+        let png = std.enc.base64_decode_vec(PNG, .Standard)?
+        let p = peer(t.path(), "wifi")
+        expect(mut p, chosen, id_of(1))
+        give(mut p, id_of(1), "Shot.png", png)
+        assert p.photos == [(id_of(1), std.path.join(chosen, "Shot.png"))]
+        assert std.sys.Fs.read(std.path.join(chosen, "Shot.png"))? == png
+        // Text named as a picture, and a picture under another type's name.
+        expect(mut p, chosen, id_of(2))
+        give(mut p, id_of(2), "Fake.png", pattern(500))
+        assert reason(p) == "invalid" && p.photos[1].1.is_empty()
+        expect(mut p, chosen, id_of(3))
+        give(mut p, id_of(3), "Shot.jpg", png)
+        assert reason(p) == "invalid"
+        expect(mut p, chosen, id_of(4))
+        say(mut p, start_line(id_of(4), "run.command", "5", "false"))
+        assert reason(p) == "invalid"
+        // Late: neither the folder nor Downloads.
+        expect(mut p, chosen, id_of(5))
+        p.d.cancel_photo(id_of(5), true, p.now)
+        settle(mut p)
+        say(mut p, start_line(id_of(5), "Late.png", "5", "false"))
+        assert reason(p) == "invalid" && files(std.path.join(t.path(), "Galaxy Link")) == 0
+        expect(mut p, chosen, id_of(6))
+        p.d.receive(start_line(id_of(6), "Slow.png", "5", "false"), "Slow.png", p.now, 60_000)
+        settle(mut p)
+        assert reason(p) == "invalid"
+        // The folder is moved while the camera is open.
+        expect(mut p, chosen, id_of(7))
+        std.sys.Fs.rename(chosen, std.path.join(t.path(), "Elsewhere"))?
+        std.sys.Fs.make_dir_all(chosen)?
+        say(mut p, start_line(id_of(7), "Shot.png", "${png.len()}", "false"))
+        assert reason(p) == "storage" && files(chosen) == 0
+        assert !p.d.can_expect(id_of(7), 60_000, 5_000) && p.d.can_expect(id_of(8), 60_000, 5_000)
+        assert !p.d.can_expect(id_of(8), 5_000, 5_000) && !p.d.can_expect("x", 60_000, 5_000)
+        assert Folder.open(std.path.join(chosen, "missing")) is .None
+        std.sys.Fs.symlink(chosen, std.path.join(t.path(), "chosen link"))?
+        assert Folder.open(std.path.join(t.path(), "chosen link")) is .None
+    }
+}
+
+priv fn expect(mut p: Peer, folder: str, id: str) needs { Disk } {
+    p.folder = Folder.open(folder)
+    p.d.expect(id, 60_000)
+}
+priv fn give(mut p: Peer, id: str, name: str, data: [u8]) needs { Mac } {
+    say(mut p, start_line(id, name, "${data.len()}", "false"))
+    say(mut p, chunk_line(id, 0, std.enc.base64_str(data, .Standard)))
+    say(mut p, end_line(id, digest(data)))
+}
+priv fn digest(data: [u8]) -> str needs { Disk } {
+    let h = Disk.hash()
+    Disk.hash_add(h, data)
+    hash_hex(h)
+}
+priv const PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+test "an existing name is never replaced" {
+    provide { Mac, std.sys.Host, Posix } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = std.path.join(t.path(), "Galaxy Link")
+        std.sys.Fs.make_dir_all(folder)?
+        put(std.path.join(folder, "a.tar.gz"), [1u8])?
+        std.sys.Fs.symlink(std.path.join(t.path(), "nowhere"), std.path.join(folder, "a.tar (2).gz"))?
+        let p = peer(t.path(), "wifi")
+        for name in ["a.tar.gz", "README", "README", "-rf"] {
+            p.ids += 1
+            let id = id_of(p.ids)
+            say(mut p, start_line(id, name, "1", "false"))
+            say(mut p, chunk_line(id, 0, "eA=="))
+            say(mut p, end_line(id, X_HASH))
+        }
+        let names: Vec<str> = []
+        for s in p.saved { names.push(last_component(s.0).to_owned()) }
+        assert names == ["a.tar (3).gz", "README", "README (2)", "-rf"]
+        assert std.sys.Fs.read(std.path.join(folder, "a.tar.gz"))? == [1u8]
+        assert !std.sys.Fs.exists(std.path.join(t.path(), "nowhere"))?
+        let mark: [u8; 200] = [0u8; 200]
+        let marked = with_c(p.saved[0].0) { c => Posix.getxattr(c, c"com.apple.quarantine", mut mark, 0, 0).to_i32() }
+        assert marked > 0
+    }
+}
+
+priv fn look(dir: str, name: str, data: [u8]) -> str needs { Mac, std.sys.Fs } fails { std.sys.IoError } {
+    let p = std.path.join(dir, name)
+    put(p, data)?
+    ns.pooled() { viewer(p) }
+}
+
+test "only verified formats open directly" {
+    provide { Mac, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("glshare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = t.path()
+        let png = std.enc.base64_decode_vec(PNG, .Standard)?
+        assert look(d, "a.txt", "héllo")? == "com.apple.TextEdit"
+        assert look(d, "nul.txt", [65u8, 0u8])? == "" && look(d, "bad.txt", [255u8])? == "" && look(d, "none.txt", [])? == ""
+        assert look(d, "a.png", png)? == "com.apple.Preview" && look(d, "a.jpg", png)? == "" && look(d, "b.png", pattern(90))? == ""
+        assert look(d, "a.pdf", pattern(90))? == "" && look(d, "a.html", "x")? == "" && look(d, "a.command", "x")? == ""
+        std.sys.Fs.symlink(std.path.join(t.path(), "a.txt"), std.path.join(t.path(), "link.txt"))?
+        assert viewer(std.path.join(t.path(), "link.txt")) == ""
+    }
+}
+
+test "menu rows stay bound to the file they showed" {
+    let d = Drop.new()
+    // AirDrop works without the phone app.
+    assert d.rows().len() == 1 && d.rows()[0].action == SEND_AIRDROP
+    d.configure(true, "wifi")
+    d.documents = true
+    d.last = .Some(Landed { path: "/x/Galaxy Link/Report.pdf", document: true })
+    d.generation = 1
+    let first = d.rows()
+    let titles: Vec<str> = []
+    for r in first { titles.push(r.title.clone()) }
+    assert titles == ["Send Files to Galaxy…", "Handoff Document…", "Send with AirDrop…", "Open Document", "Show in Finder"]
+    assert first[4].subtitle == "Report.pdf" && first[4].enabled
+    d.generation = 2
+    assert d.rows()[4].action != first[4].action
+    d.documents = false
+    assert d.rows().len() == 3
+}
+
+test "slow connections point to AirDrop" {
+    assert !panel_message(false, "wifi").contains("AirDrop")
+    assert panel_message(false, "bluetooth").contains("AirDrop") && panel_message(false, "mobile").contains("AirDrop")
+    assert panel_message(true, "").contains("Share with Apple devices")
+}
+
+test "macOS knows the AirDrop service" {
+    provide { Mac } { ns.pooled() { assert Kit.sharing(Kit.sharing_cls(), ns.text(AIRDROP)).is_some() } }
+}

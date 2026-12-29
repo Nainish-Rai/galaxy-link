@@ -1,0 +1,68 @@
+namespace app
+
+priv const T: i64 = 1_798_468_200_000
+priv const FIRST: str = "11111111-1111-4111-8111-111111111111"
+priv const SECOND: str = "22222222-2222-4222-8222-222222222222"
+
+priv fn Orders.say(mut o: Orders, id: str, shop: str, stage: str, eta: i64, now: i64) -> bool {
+    o.hear(std.bytes.of_str("{\"app\":\"$shop\",\"eta\":$eta,\"id\":\"$id\",\"kind\":\"delivery\",\"state\":\"$stage\"}"), now)
+}
+priv fn Orders.end(mut o: Orders, kind: str, id: str) -> bool { o.hear(std.bytes.of_str("{\"id\":\"$id\",\"kind\":\"$kind\"}"), T) }
+
+test "an order counts down, warns once and leaves" {
+    let o = Orders {}
+    assert o.title(T) == "" && o.line(T) == ("", "") && o.rows(T).is_empty()
+    assert o.say(FIRST, "Zomato", "preparing", T + 65 * MINUTE, T)
+    assert o.title(T) == "1 h 5 min" && o.title(T + 5 * MINUTE) == "1 h" && o.title(T + 53 * MINUTE + 1) == "12 min"
+    assert o.line(T + 53 * MINUTE) == ("Zomato order", "12 min")
+    // Close, but the kitchen still has it.
+    assert o.arriving(T + 61 * MINUTE).is_empty()
+    assert o.say(FIRST, "Zomato", "coming", T + 65 * MINUTE, T + 50 * MINUTE)
+    assert o.arriving(T + 59 * MINUTE).is_empty()
+    assert o.arriving(T + 60 * MINUTE) == [(FIRST.clone(), "Zomato is almost here", "Arriving in about 5 min.")] && o.arriving(T + 61 * MINUTE).is_empty()
+    assert o.title(T + 65 * MINUTE) == "now" && o.rows(T + 66 * MINUTE)[0].subtitle == "Should be here any moment"
+    assert o.say(FIRST, "Zomato", "delivered", T + 65 * MINUTE, T + 67 * MINUTE)
+    assert o.title(T + 67 * MINUTE) == "" && o.line(T + 67 * MINUTE).1 == "Delivered"
+    assert !o.prune(T + 70 * MINUTE) && o.prune(T + 73 * MINUTE) && o.list.is_empty()
+}
+
+test "the soonest order leads, and those without a time follow" {
+    let o = Orders {}
+    let _ = o.say(FIRST, "Swiggy", "coming", 0, T)
+    assert o.title(T) == "" && o.line(T) == ("Swiggy order", "On the way")
+    let _ = o.say(SECOND, "Blinkit", "coming", T + 8 * MINUTE, T)
+    assert o.title(T) == "8 min" && o.line(T) == ("Blinkit + 1 more", "8 min")
+    assert o.rows(T)[0].title == "Blinkit  ·  8 min" && o.rows(T)[1].title == "Swiggy  ·  On the way"
+    assert o.end("deliveryEnd", SECOND) && !o.end("deliveryEnd", SECOND) && o.list.len() == 1
+}
+
+test "a reconnected phone starts over without repeating itself" {
+    let o = Orders {}
+    let _ = o.say(FIRST, "Zepto", "coming", T + 4 * MINUTE, T)
+    assert o.arriving(T).len() == 1
+    let _ = o.say(SECOND, "Blinkit", "coming", T + 4 * MINUTE, T)
+    assert o.end("deliveryReset", "33333333-3333-4333-8333-333333333333") && o.list.is_empty()
+    let _ = o.say(FIRST, "Zepto", "coming", T + 4 * MINUTE, T)
+    assert o.arriving(T).is_empty() && o.list.len() == 1
+}
+
+test "orders nobody mentions again do not stay forever" {
+    let o = Orders {}
+    let _ = o.say(FIRST, "Zomato", "coming", T + 10 * MINUTE, T)
+    let _ = o.say(SECOND, "Swiggy", "preparing", 0, T)
+    assert !o.prune(T + 50 * MINUTE)
+    assert o.prune(T + 56 * MINUTE) && o.list[0].shop == "Swiggy"
+    assert o.prune(T + 91 * MINUTE) && o.list.is_empty()
+}
+
+test "a ride is announced close and here, then shows the drop" {
+    let o = Orders {}
+    let say = "{\"app\":\"Uber\",\"eta\":0,\"id\":\"$FIRST\",\"kind\":\"ride\",\"state\":\"coming\"}"
+    assert o.hear(std.bytes.of_str(say.replace("\"eta\":0", "\"eta\":${T + 4 * MINUTE}")), T)
+    assert o.arriving(T).is_empty() && o.line(T) == ("Uber ride", "4 min") && o.rows(T)[0].symbol == "car"
+    assert o.arriving(T + 2 * MINUTE)[0].1 == "Your Uber is almost here" && o.arriving(T + 2 * MINUTE).is_empty()
+    assert o.hear(std.bytes.of_str(say.replace("coming", "arrived")), T + 4 * MINUTE)
+    assert o.arriving(T + 4 * MINUTE)[0].1 == "Your Uber is here" && o.arriving(T + 5 * MINUTE).is_empty() && o.title(T + 5 * MINUTE) == "here"
+    assert o.hear(std.bytes.of_str(say.replace("coming", "trip").replace("\"eta\":0", "\"eta\":${T + 20 * MINUTE}")), T + 6 * MINUTE)
+    assert o.title(T + 6 * MINUTE) == "14 min" && o.rows(T + 6 * MINUTE)[0].subtitle == "On your way" && o.arriving(T + 19 * MINUTE).is_empty()
+}

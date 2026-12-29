@@ -1,0 +1,402 @@
+/// The checks in `tests/smart-clipboard.swift`, on a pasteboard of their own. They never read the
+/// real clipboard, register the shortcut, save a preference or show a window. `GL_SHOTS` names a
+/// folder for pictures of the browser.
+namespace history
+
+extern service Probe {
+    @objc("setActivationPolicy:") fn policy(a: ns.Obj, p: i64) -> bool
+    @objc("pasteboardWithUniqueName") fn unique(c: ns.Cls) -> ns.Obj
+    @objc("releaseGlobally") fn forget(b: ns.Obj)
+    @objc("setString:forType:") fn put(b: ns.Obj, s: ns.Obj, t: ns.Obj) -> bool
+    @objc("initWithPasteboard:") fn read_image(i: ns.Obj, b: ns.Obj) -> Option<ns.Obj>
+    @objc("initWithSuiteName:") fn suite(o: ns.Obj, n: ns.Obj) -> Option<ns.Obj>
+    fn space() -> ns.Obj = "CGColorSpaceCreateDeviceRGB"
+    fn provider(d: ns.Obj) -> ns.Obj = "CGDataProviderCreateWithCFData"
+    fn image(w: u64, h: u64, bits: u64, pixel: u64, row: u64, space: ns.Obj, info: u32, p: ns.Obj, decode: Option<ns.Obj>, smooth: bool, intent: i32) -> Option<ns.Obj> = "CGImageCreate"
+    @objc_class("NSBitmapImageRep") fn rep_cls() -> ns.Cls
+    @objc("initWithCGImage:") fn rep_of(r: ns.Obj, i: ns.Obj) -> ns.Obj
+    @objc("TIFFRepresentation") fn tiff(r: ns.Obj) -> Option<ns.Obj>
+    @objc("representationUsingType:properties:") fn encode(r: ns.Obj, t: u64, p: ns.Obj) -> Option<ns.Obj>
+    @objc("dictionary") fn empty(c: ns.Cls) -> ns.Obj
+    @objc_class("NSDate") fn date_cls() -> ns.Cls
+    @objc("dateWithTimeIntervalSinceNow:") fn soon(c: ns.Cls, secs: f64) -> ns.Obj
+    @objc_class("NSRunLoop") fn loop_cls() -> ns.Cls
+    @objc("mainRunLoop") fn main_loop(c: ns.Cls) -> ns.Obj
+    @objc("runUntilDate:") fn run(l: ns.Obj, d: ns.Obj)
+    @objc_class("NSNotification") fn note_cls() -> ns.Cls
+    @objc("notificationWithName:object:") fn note(c: ns.Cls, n: ns.Obj, o: Option<ns.Obj>) -> ns.Obj
+    @objc("contentView") fn content(w: ns.Obj) -> ns.Obj
+    @objc("layoutSubtreeIfNeeded") fn layout_now(v: ns.Obj)
+    @objc("sizeLastColumnToFit") fn fit(t: ns.Obj)
+    @objc("numberOfRows") fn row_count(t: ns.Obj) -> i64
+    @objc("viewAtColumn:row:makeIfNecessary:") fn cell_at(t: ns.Obj, c: i64, r: i64, make: bool) -> Option<ns.Obj>
+    @objc("isRestorable") fn restores(w: ns.Obj) -> bool
+    @objc("sharingType") fn shares(w: ns.Obj) -> u64
+    @objc_class("NSAppearance") fn appearance_cls() -> ns.Cls
+    @objc("appearanceNamed:") fn appearance(c: ns.Cls, n: ns.Obj) -> Option<ns.Obj>
+    @objc("setAppearance:") fn set_appearance(w: ns.Obj, a: ns.Obj)
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn canvas(v: ns.Obj, move r: ns.Rect) -> Option<ns.Obj>
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn paint(v: ns.Obj, move r: ns.Rect, to: ns.Obj)
+    @objc("writeToFile:atomically:") fn save(d: ns.Obj, p: ns.Obj, atomic: bool) -> bool
+    @objc("control:textView:doCommandBySelector:") fn command(o: ns.Obj, c: ns.Obj, t: ns.Obj, k: ns.Sel) -> bool
+    @objc("controlTextDidChange:") fn typed(o: ns.Obj, n: ns.Obj)
+    @objc("sessionChanged:") fn session(o: ns.Obj, n: ns.Obj)
+    fn new_event(a: Option<ns.Obj>, class: u32, kind: u32, when: f64, attributes: u32, mut out: Ref) -> i32 = "CreateEvent"
+    fn set_key(e: u64, name: u32, kind: u32, size: u64, key: HotKey) -> i32 = "SetEventParameter"
+    fn send(e: u64, target: u64) -> i32 = "SendEventToEventTarget"
+    fn release_event(e: u64) = "ReleaseEvent"
+    @objc("performClick:") fn click(b: ns.Obj, sender: Option<ns.Obj>)
+}
+bundle Test = { Env, Probe }
+
+priv const HEARD: u32 = 14
+struct Heard { restored: str = "", changes: u64 = 0 }
+
+@export("gl_app_event")
+pub fn hear(kind: u32, text: [u8]) {
+    provide { ns.Rt } {
+        let _ = std.hot.try_with_box_mut<Heard, bool>(ns.Rt.cell_get(HEARD)) { mut h =>
+            if kind == 5 { h.restored = std.text.from_utf8_slice(text) ?? "?" }
+            true
+        }
+    }
+}
+@export("gl_app_changed")
+pub fn hear_change() {
+    provide { ns.Rt } {
+        let _ = std.hot.try_with_box_mut<Heard, bool>(ns.Rt.cell_get(HEARD)) { mut h =>
+            h.changes += 1
+            true
+        }
+    }
+}
+priv fn changes() -> u64 needs { ns.Rt } { std.hot.try_with_box<Heard, u64>(ns.Rt.cell_get(HEARD)) { h => h.changes } ?? 0 }
+priv fn restored() -> str needs { ns.Rt } { std.hot.try_with_box<Heard, str>(ns.Rt.cell_get(HEARD)) { h => h.restored.clone() } ?? "" }
+
+/// Fresh state over a new pasteboard, with the shortcut left alone and a clock at 100 s.
+priv fn fresh_start() -> ns.Obj needs { Test } {
+    let _ = Probe.policy(Mac.app(Mac.app_cls()), 2)
+    ns.Rt.cell_set(HEARD, std.hot.box_new<Heard>(Heard {}))
+    let b = ns.Rt.retain(Probe.unique(Mac.board_cls()))
+    let prefs = Probe.suite(ns.Rt.alloc(Mac.defaults_cls()), ns.text("local.galaxylink.history-tests")) ?? Mac.standard(Mac.defaults_cls())
+    let _ = install(b, prefs)
+    edit(()) { mut h =>
+        h.shortcut = false
+        h.clock = .Some(100_000)
+    }
+    b
+}
+priv fn tick(ms: i64) needs { Test } { edit(()) { mut h => h.clock = .Some((h.clock ?? 0) + ms) } }
+priv fn write(b: ns.Obj, s: str) needs { Test } {
+    tick(1_000)
+    let _ = Mac.clear_board(b)
+    let _ = Probe.put(b, ns.text(s), ns.text(TEXT))
+}
+priv fn copy(b: ns.Obj, s: str) needs { Test } {
+    write(b, s)
+    poll()
+}
+priv fn put_data(b: ns.Obj, d: ns.Obj, kind: str, marker: str) needs { Test } {
+    tick(1_000)
+    let item = ns.Rt.autorelease(ns.Rt.new(Mac.item_cls()))
+    let _ = Mac.item_data(item, d, ns.text(kind))
+    if !marker.is_empty() { let _ = Mac.item_string(item, ns.text("1"), ns.text(marker)) }
+    let _ = Mac.clear_board(b)
+    let _ = Mac.write(b, lime.Kit.one(lime.Kit.array_cls(), item))
+}
+priv fn titles_now() -> Vec<str> needs { Env } {
+    read([]) { h =>
+        let out: Vec<str> = []
+        for c in h.core.store.clips { out.push(c.title()) }
+        out
+    }
+}
+priv fn newest() -> Option<Clip> needs { Env } { peek() { h => h.core.store.clips.get_cloned(0) } }
+priv fn from_galaxy() -> bool needs { Env } { match newest() { .Some(c) => c.origin == Origin.Galaxy, .None => false } }
+priv fn decoding() -> bool needs { Env } { read(false) { h => h.core.decoding } }
+priv fn wait_for_picture() -> bool needs { Test } {
+    for _ in 0..500u64 {
+        if !decoding() { return true }
+        ns.pooled() { Probe.run(Probe.main_loop(Probe.loop_cls()), Probe.soon(Probe.date_cls(), 0.01)) }
+    }
+    false
+}
+
+/// The object AppKit sends messages to.
+priv fn answerer() -> ns.Obj needs { Env } {
+    let t: Option<ns.Obj> = peek() { h => .Some(h.target) }
+    t ?? ns.text("")
+}
+priv fn press(v: Views, key: str) -> bool needs { Test } { Probe.command(answerer(), v.search, v.search, ns.sel(key)) }
+
+/// A 64 by 48 gradient as a bitmap.
+priv fn sample() -> ns.Obj needs { Test } {
+    let b = Vec.filled<u8>(64 * 48 * 4, 255)
+    for y in 0..48u64 {
+        for x in 0..64u64 {
+            let at = (y * 64 + x) * 4
+            b[at] = (x * 4).to_u8()
+            b[at + 1] = (y * 5).to_u8()
+            b[at + 2] = 228
+        }
+    }
+    let p = Probe.provider(ns.data(b))
+    let s = Probe.space()
+    // Alpha last.
+    let .Some(i) = Probe.image(64, 48, 8, 32, 256, s, 3, p, .None, false, 0) else { return ns.data([]) }
+    let r = ns.Rt.autorelease(Probe.rep_of(ns.Rt.alloc(Probe.rep_cls()), i))
+    for o in [i, p, s] { Mac.cf_release(o) }
+    r
+}
+
+priv fn shot(v: Views, folder: str, name: str) needs { Test } {
+    if folder.is_empty() { return }
+    let root = Probe.content(v.window)
+    Mac.wants_layer(root, true)
+    for dark in [false, true] {
+        ns.pooled() {
+            let look = if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }
+            if Probe.appearance(Probe.appearance_cls(), ns.text(look)) is .Some(a) { Probe.set_appearance(v.window, a) }
+            Probe.layout_now(root)
+            let b = lime.Kit.bounds(root)
+            let .Some(r) = Probe.canvas(root, b) else { return }
+            Probe.paint(root, b, r)
+            let .Some(png) = Probe.encode(r, 4, Probe.empty(lime.Kit.dict_cls())) else { return }
+            let end = if dark { "-dark.png" } else { ".png" }
+            let _ = Probe.save(png, ns.text("$folder/$name$end"), true)
+        }
+    }
+}
+
+test "opt in, then text from both devices, but nothing private" {
+    provide { Test } {
+        let b = fresh_start()
+        ns.pooled() {
+            write(b, "Existing, skip me")
+            poll()
+            received(Mac.version(b))
+            assert titles_now().is_empty() && !polls() && status() == [("smartClipboard", "false"), ("clipboardShortcut", "false")]
+            configure(true)
+            poll()
+            assert titles_now().is_empty()
+            copy(b, "Meeting notes for Wednesday")
+            assert titles_now().len() == 1 && !from_galaxy()
+            write(b, "Bring a charging cable")
+            received(Mac.version(b))
+            poll()
+            assert titles_now().len() == 2 && from_galaxy()
+            let long = Vec.filled<u8>(18_000, 97)
+            for bad in ["", "   ", "verification code 123456", "password: sample", std.text.from_utf8_slice(long) ?? ""] { copy(b, bad) }
+            for marker in PRIVATE {
+                // The pasteboard itself refuses the old name with no dots.
+                if !marker.contains(".") { continue }
+                put_data(b, ns.data(std.bytes.of_str("Never capture")), TEXT, marker)
+                poll()
+            }
+            put_data(b, ns.data(std.bytes.of_str("Never capture")), TEXT, "org.nspasteboard.ConcealedType")
+            poll()
+            assert titles_now() == ["Bring a charging cable", "Meeting notes for Wednesday"]
+            // A NUL inside survives, and what follows it is still checked.
+            copy(b, "odd\0text")
+            assert titles_now()[0] == "odd\0text"
+            copy(b, "odd\0password: sample")
+            assert titles_now().len() == 3
+        }
+        configure(false)
+        Probe.forget(b)
+    }
+}
+
+test "a pasteboard caught between clearing and writing is read at the next poll" {
+    provide { Test } {
+        let b = fresh_start()
+        ns.pooled() {
+            configure(true)
+            let _ = Mac.clear_board(b)
+            poll()
+            let _ = Probe.put(b, ns.text("Written a moment later"), ns.text(TEXT))
+            poll()
+            assert titles_now() == ["Written a moment later"]
+        }
+        configure(false)
+        Probe.forget(b)
+    }
+}
+
+test "the browser searches, moves by keyboard and puts text and pictures back" {
+    provide { Test, std.sys.Host } {
+        let folder = std.sys.Env.var("GL_SHOTS") ?? ""
+        let b = fresh_start()
+        ns.pooled() {
+            configure(true)
+            make_browser()
+            let .Some(blank) = views() else { assert false; return }
+            reload_browser()
+            assert lime.Kit.hidden(blank.reset) && !lime.Kit.enabled(blank.copy) && !lime.Kit.hidden(blank.empty)
+            shot(blank, folder, "picker-empty")
+            Mac.close(blank.window)
+            assert views() is .None
+
+            copy(b, "Meeting notes for Wednesday")
+            write(b, "Bring a charging cable")
+            received(Mac.version(b))
+            put_data(b, ns.data(std.bytes.of_str("malformed")), "public.png", "")
+            poll()
+            assert decoding() && wait_for_picture() && titles_now().len() == 2
+            let picture = sample()
+            let .Some(tiff) = Probe.tiff(picture) else { assert false; return }
+            let .Some(png) = Probe.encode(picture, 4, Probe.empty(lime.Kit.dict_cls())) else { assert false; return }
+            put_data(b, png, "public.png", "org.nspasteboard.TransientType")
+            poll()
+            assert !decoding()
+            put_data(b, tiff, "public.tiff", "")
+            poll()
+            assert wait_for_picture()
+            let order = titles_now()
+            assert order == ["Image · 64 × 48", "Bring a charging cable", "Meeting notes for Wednesday"]
+
+            make_browser()
+            let .Some(v) = views() else { assert false; return }
+            Probe.layout_now(Probe.content(v.window))
+            reload_browser()
+            Probe.fit(v.table)
+            Probe.layout_now(v.table)
+            assert Probe.row_count(v.table) == 3 && Mac.selected(v.table) == 0
+            assert !Probe.restores(v.window) && !Mac.visible(v.window) && Probe.shares(v.window) == 0
+            for i in 0..3i64 { assert Probe.cell_at(v.table, 0, i, true) is .Some }
+            shot(v, folder, "picker")
+            let t = v.table
+            assert press(v, "moveDown:") && Mac.selected(t) == 1
+            assert press(v, "moveUp:") && Mac.selected(t) == 0
+            assert press(v, "moveUp:") && Mac.selected(t) == 0
+            assert !press(v, "moveLeft:")
+            // The selection follows its clip through a reload.
+            select(2)
+            reload_browser()
+            assert Mac.selected(t) == 2
+            for q in [("Meeting", 1i64), ("galaxy", 1), (" CABLE ", 1), ("a", 3), ("missing", 0)] {
+                lime.Kit.set_text(v.search, ns.text(q.0))
+                Probe.typed(answerer(), v.search)
+                assert Probe.row_count(t) == q.1
+            }
+            assert !lime.Kit.hidden(v.empty) && !lime.Kit.enabled(v.copy) && !lime.Kit.hidden(v.reset) && lime.Kit.hidden(v.copy)
+            shot(v, folder, "picker-missing")
+            Probe.click(v.reset, .None)
+            assert Probe.row_count(t) == 3 && lime.Kit.hidden(v.reset) && lime.Kit.enabled(v.copy) && !lime.Kit.hidden(v.copy)
+            assert restored() == ""
+
+            // Copying from the browser closes it.
+            select(2)
+            Probe.click(v.copy, .None)
+            assert views() is .None && restored() == "${Mac.version(b)}"
+            assert ns.str_of(Mac.string(b, ns.text(TEXT)) ?? ns.text("")) == "Meeting notes for Wednesday"
+            poll()
+            let .Some(first) = newest() else { assert false; return }
+            assert restore(first.id) && !decoding() && restored() == "${Mac.version(b)}"
+            assert Probe.read_image(ns.Rt.alloc(lime.Kit.image_cls()), b) is .Some
+            poll()
+            assert titles_now() == order && !decoding()
+
+            // The same picture from the phone takes over the entry, and frees the old pixels.
+            put_data(b, png, "public.png", "")
+            received(Mac.version(b))
+            poll()
+            assert wait_for_picture() && from_galaxy()
+            let held = read(0) { h => h.pixels.len() }
+            assert held == titles_now().len() - 2
+        }
+        configure(false)
+        assert read(9) { h => h.pixels.len() } == 0
+        Probe.forget(b)
+    }
+}
+
+test "stale copies, limits, age, sleep and clearing during a decode" {
+    provide { Test } {
+        let b = fresh_start()
+        ns.pooled() {
+            configure(true)
+            let stale = Mac.version(b)
+            copy(b, "Local changes win")
+            received(stale)
+            assert !from_galaxy()
+            let .Some(old) = newest() else { assert false; return }
+            copy(b, "Local changes win")
+            assert !restore(old.id) && titles_now().len() == 1
+            for n in 0..35u64 { copy(b, "Sample number $n") }
+            assert titles_now().len() == 30 && titles_now()[0] == "Sample number 34"
+            for s in status() { assert !s.1.contains("Sample") }
+            tick(3_600_000)
+            let .Some(last) = newest() else { assert false; return }
+            assert !restore(last.id) && titles_now().is_empty()
+            let .Some(png) = Probe.encode(sample(), 4, Probe.empty(lime.Kit.dict_cls())) else { assert false; return }
+            put_data(b, png, "public.png", "")
+            poll()
+            assert decoding()
+            clear()
+            assert wait_for_picture()
+            poll()
+            assert titles_now().is_empty() && read(9) { h => h.pixels.len() } == 0
+
+            copy(b, "Before screen sleep")
+            Probe.session(answerer(), Probe.note(Probe.note_cls(), ns.text("NSWorkspaceScreensDidSleepNotification"), .None))
+            copy(b, "While sleeping")
+            // The app runs its clipboard timer by `polls`, so it has to hear about the wake.
+            assert !polls()
+            let heard = changes()
+            Probe.session(answerer(), Probe.note(Probe.note_cls(), ns.text("NSWorkspaceScreensDidWakeNotification"), .None))
+            assert polls() && changes() > heard
+            poll()
+            assert titles_now().is_empty()
+            copy(b, "After wake")
+            assert titles_now().len() == 1
+            act(CLEAR)
+            assert titles_now().is_empty() && polls()
+            configure(false)
+            assert !polls() && ns.str_of(Mac.string(b, ns.text(TEXT)) ?? ns.text("")) == "After wake"
+        }
+        Probe.forget(b)
+    }
+}
+
+test "the menu offers what is possible" {
+    provide { Test } {
+        let b = fresh_start()
+        ns.pooled() {
+            let off = rows()
+            assert off.len() == 1 && off[0].title == "Smart Clipboard" && off[0].kind == state.RowKind.Submenu
+            assert off[0].children.len() == 1 && !off[0].children[0].checked && off[0].children[0].action == TOGGLE
+            configure(true)
+            let on = rows()[0].children.clone()
+            assert on.len() == 3 && on[0].checked && on[1].action == BROWSE && on[2].action == CLEAR
+            assert on[1].subtitle == "⌥V unavailable. Open from this menu."
+        }
+        configure(false)
+        Probe.forget(b)
+    }
+}
+
+/// Sends a made-up shortcut event to this process only.
+priv fn send_key(k: HotKey) -> i32 needs { Test } {
+    let e = Ref { v: 0 }
+    if Probe.new_event(.None, KEY_CLASS, HOTKEY_PRESSED, 0.0, 0, mut e) != 0 { return -1 }
+    let _ = Probe.set_key(e.v, DIRECT_OBJECT, HOTKEY_TYPE, 8, k)
+    let r = Probe.send(e.v, Mac.event_target())
+    Probe.release_event(e.v)
+    r
+}
+
+test "the shortcut handler answers only its own key, and lets go" {
+    provide { Test } {
+        // History is off, so a handled key opens nothing. The real shortcut is never claimed.
+        let b = fresh_start()
+        assert send_key(KEY_ID) == NOT_HANDLED
+        assert listen() && !shortcut_on()
+        assert send_key(KEY_ID) == 0
+        assert send_key(HotKey { signature: KEY_ID.signature, id: 2 }) == NOT_HANDLED
+        assert send_key(HotKey { signature: 1, id: 1 }) == NOT_HANDLED
+        unregister()
+        assert send_key(KEY_ID) == NOT_HANDLED
+        Probe.forget(b)
+    }
+}

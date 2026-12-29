@@ -1,0 +1,110 @@
+/// Hands-free delegate callbacks. They can arrive on any thread, and after a timeout or a different
+/// selection. Each one crosses to the main queue in order and counts only for the current device.
+/// Every indicator change is applied on its own: reading only the latest cached values could
+/// collapse two consecutive calls into one.
+namespace calls
+
+@derive(Copy)
+priv enum What { Connected, Disconnected, Active, Setup, Held, Audio }
+
+/// Holds its own reference to `hf`, so the address cannot be reused before delivery.
+@derive(Copy)
+priv struct Event { hf: ns.Obj, what: What, value: Option<i32> }
+
+priv fn make_delegate() -> Option<ns.Obj> needs { ns.Rt, Hf } {
+    let .Some(c) = ns.begin("GLHandsFreeDelegate") else { return .None }
+    let _ = Hf.add_method(c, ns.sel("handsFree:connected:"), Hf.cb_connected(), c"v@:@@")
+    let _ = Hf.add_method(c, ns.sel("handsFree:disconnected:"), Hf.cb_disconnected(), c"v@:@@")
+    let _ = Hf.add_method(c, ns.sel("handsFree:isCallActive:"), Hf.cb_active(), c"v@:@@")
+    let _ = Hf.add_method(c, ns.sel("handsFree:callSetupMode:"), Hf.cb_setup(), c"v@:@@")
+    let _ = Hf.add_method(c, ns.sel("handsFree:callHoldState:"), Hf.cb_held(), c"v@:@@")
+    let _ = Hf.add_method(c, ns.sel("handsFree:scoConnectionOpened:"), Hf.cb_sco(), c"v@:@@")
+    let _ = Hf.add_method(c, ns.sel("handsFree:scoConnectionClosed:"), Hf.cb_sco(), c"v@:@@")
+    .Some(ns.finish(c))
+}
+
+priv fn post(hf: Option<ns.Obj>, what: What, number: Option<ns.Obj>) needs { ns.Rt, Hf } {
+    let .Some(from) = hf else { return }
+    let value: Option<i32> = match number { .Some(n) => .Some(Hf.int_value(n)), .None => .None }
+    let e = Event { hf: ns.Rt.retain(from), what, value }
+    ns.main_async(std.hot.box_new_shared<Event>(e), Hf.cb_event())
+}
+
+@c_fn("gl_calls_connected")
+pub fn on_connected(this: ns.Obj, cmd: ns.Sel, hf: Option<ns.Obj>, value: Option<ns.Obj>) {
+    provide { ns.Rt, Hf } { post(hf, .Connected, value) }
+}
+@c_fn("gl_calls_disconnected")
+pub fn on_disconnected(this: ns.Obj, cmd: ns.Sel, hf: Option<ns.Obj>, value: Option<ns.Obj>) {
+    provide { ns.Rt, Hf } { post(hf, .Disconnected, value) }
+}
+@c_fn("gl_calls_active")
+pub fn on_active(this: ns.Obj, cmd: ns.Sel, hf: Option<ns.Obj>, value: Option<ns.Obj>) {
+    provide { ns.Rt, Hf } { post(hf, .Active, value) }
+}
+@c_fn("gl_calls_setup")
+pub fn on_setup(this: ns.Obj, cmd: ns.Sel, hf: Option<ns.Obj>, value: Option<ns.Obj>) {
+    provide { ns.Rt, Hf } { post(hf, .Setup, value) }
+}
+@c_fn("gl_calls_held")
+pub fn on_held(this: ns.Obj, cmd: ns.Sel, hf: Option<ns.Obj>, value: Option<ns.Obj>) {
+    provide { ns.Rt, Hf } { post(hf, .Held, value) }
+}
+@c_fn("gl_calls_sco")
+pub fn on_sco(this: ns.Obj, cmd: ns.Sel, hf: Option<ns.Obj>, value: Option<ns.Obj>) {
+    provide { ns.Rt, Hf } { post(hf, .Audio, value) }
+}
+
+@c_fn("gl_calls_event")
+pub fn on_event(ctx: u64) {
+    provide { ns.Rt, Hf } { deliver(ctx) }
+}
+
+priv fn deliver(ctx: u64) needs { ns.Rt, Hf } {
+    let .Some(e) = std.hot.try_box_into_inner<Event>(ctx) else { return }
+    ns.pooled() { if device() == .Some(e.hf) { apply(e) } }
+    ns.Rt.release(e.hf)
+}
+
+priv fn apply(e: Event) needs { ns.Rt, Hf } {
+    match e.what {
+        .Connected => {
+            if e.value != .Some(0) || !Hf.is_connected(e.hf) {
+                reset("Couldn’t connect. Allow calls in Bluetooth settings.")
+                return
+            }
+            edit(()) { mut a => a.connected = true }
+            Hf.audio_to_phone(e.hf)
+            refresh()
+            Hf.notify_app()
+        }
+        .Disconnected => reset("Hands-Free disconnected")
+        .Audio => refresh()
+        .Active | .Setup | .Held => {
+            if !is_connected() || !Hf.is_connected(e.hf) { return }
+            let next = read(state.Indicators {}) { a => a.call.indicators() }
+            let v = e.value ?? -1
+            match e.what {
+                .Active => next.active = v
+                .Setup => next.setup = v
+                _ => next.held = v
+            }
+            observe(next, e.hf)
+        }
+    }
+}
+
+@c_fn("gl_calls_reconnect")
+pub fn on_reconnect(ctx: u64) { provide { ns.Rt, Hf } { ns.pooled() { reconnect() } } }
+
+@c_fn("gl_calls_connect_timeout")
+pub fn on_connect_timeout(generation: u64) {
+    provide { ns.Rt, Hf } { connect_timed_out(generation) }
+}
+
+priv fn connect_timed_out(generation: u64) needs { ns.Rt, Hf } {
+    let late = read(false) { a => a.generation == generation && a.device.is_some() && !a.connected }
+    if late {
+        ns.pooled() { reset("Hands-Free timed out. Check call access on the phone.") }
+    }
+}

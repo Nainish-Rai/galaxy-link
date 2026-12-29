@@ -22,6 +22,12 @@ class CallChecks {
     public static void main(String[] args) {
         PhoneCalls.start(service);
         state("idle");
+        service.unavailable = true;
+        PhoneCalls.publish(service);
+        check(Bridge.retries == 1 && !((Boolean)Link.state.get("enabled")));
+        service.unavailable = false;
+        PhoneCalls.publish(service);
+        check(Bridge.retries == 1 && ((Boolean)Link.state.get("enabled")));
         StatusBarNotification incoming = new StatusBarNotification(1);
         Notification n = incoming.n;
         PendingIntent answer = n.actions[0].actionIntent;
@@ -167,7 +173,11 @@ class PackageManager {
 }
 class Alerts extends Context {
     StatusBarNotification[] events = {};
-    StatusBarNotification[] getActiveNotifications(){return events;}
+    boolean unavailable;
+    StatusBarNotification[] getActiveNotifications(){
+        if (unavailable) throw new IllegalStateException();
+        return events;
+    }
 }
 class Link {
     static Map<String,Object> state;
@@ -175,6 +185,11 @@ class Link {
     static boolean send(Map<String,Object> value){state=value; return true;}
 }
 class Bridge {
+    static int retries;
+    static void retrySnapshot(Context c,String kind){
+        if(!"call".equals(kind)) throw new AssertionError();
+        retries++;
+    }
     static Set<String> off = new HashSet<>();
     static boolean enabled(Context c,String key){return !off.contains(key);}
     static Map<String,Object> message(String kind,Object...fields){

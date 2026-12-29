@@ -1,0 +1,146 @@
+/// AppKit, as far as sharing files needs it.
+namespace share
+
+/// Provide this next to `ns.Rt` and `share.Disk` to call the package.
+pub extern service Kit {
+    priv fn app_send(line: [u8]) -> bool = "gl_app_send"
+    priv fn app_changed() = "gl_app_changed"
+    priv fn app_event(kind: u32, text: [u8]) = "gl_app_event"
+
+    priv fn search_paths(directory: u64, domain: u64, expand: bool) -> ns.Obj = "NSSearchPathForDirectoriesInDomains"
+    priv fn serial_queue(name: std.ffi.CStr, attr: Option<ns.Obj>) -> ns.Obj = "dispatch_queue_create"
+    priv fn on_queue(q: ns.Obj, ctx: u64, w: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    priv fn call(f: std.ffi.CFn<fn(u64) -> ()>, ctx: u64) = "gl_share_call"
+    priv fn put_error(where: u64, text: ns.Obj) = "gl_share_put"
+
+    @objc("precomposedStringWithCanonicalMapping") priv fn composed(s: ns.Obj) -> ns.Obj
+    @objc("stringByAbbreviatingWithTildeInPath") priv fn tilde(s: ns.Obj) -> ns.Obj
+    @objc("isFileURL") priv fn is_file(u: ns.Obj) -> bool
+    @objc("host") priv fn host(u: ns.Obj) -> Option<ns.Obj>
+    @objc("path") priv fn path(u: ns.Obj) -> Option<ns.Obj>
+    @objc("user") priv fn user(u: ns.Obj) -> Option<ns.Obj>
+    @objc("password") priv fn password(u: ns.Obj) -> Option<ns.Obj>
+    @objc("port") priv fn port(u: ns.Obj) -> Option<ns.Obj>
+    @objc("query") priv fn query(u: ns.Obj) -> Option<ns.Obj>
+    @objc("fragment") priv fn fragment(u: ns.Obj) -> Option<ns.Obj>
+    @objc("scheme") priv fn scheme(u: ns.Obj) -> Option<ns.Obj>
+    @objc("hasDirectoryPath") priv fn is_folder_url(u: ns.Obj) -> bool
+    @objc("absoluteString") priv fn absolute(u: ns.Obj) -> ns.Obj
+    @objc_class("NSURL") priv fn url_cls() -> ns.Cls
+    @objc("URLWithString:") priv fn url(c: ns.Cls, s: ns.Obj) -> Option<ns.Obj>
+    @objc("fileURLWithPath:") priv fn file_url(c: ns.Cls, s: ns.Obj) -> ns.Obj
+
+    @objc_class("NSArray") priv fn array_cls() -> ns.Cls
+    @objc("arrayWithObject:") priv fn one(c: ns.Cls, o: ns.Obj) -> ns.Obj
+    @objc("arrayWithObject:") priv fn one_class(c: ns.Cls, o: ns.Cls) -> ns.Obj
+    @objc("arrayWithObjects:count:") priv fn list(c: ns.Cls, @ptr items: [ns.Obj], n: u64) -> ns.Obj
+    @objc("count") priv fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(a: ns.Obj, i: u64) -> ns.Obj
+    @objc("containsObject:") priv fn has(a: ns.Obj, o: ns.Obj) -> bool
+    @objc_class("NSString") priv fn string_cls() -> ns.Cls
+    @objc("isKindOfClass:") priv fn is_a(o: ns.Obj, c: ns.Cls) -> bool
+
+    @objc_class("NSTimer") priv fn timer_cls() -> ns.Cls
+    @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:")
+    priv fn timer(c: ns.Cls, secs: f64, target: ns.Obj, s: ns.Sel, info: Option<ns.Obj>, repeats: bool) -> ns.Obj
+    @objc("invalidate") priv fn invalidate(t: ns.Obj)
+    @objc_class("NSApplication") priv fn app_cls() -> ns.Cls
+    @objc("sharedApplication") priv fn shared(c: ns.Cls) -> ns.Obj
+    @objc("activateIgnoringOtherApps:") priv fn activate(a: ns.Obj, on: bool)
+    @objc_class("NSWorkspace") priv fn workspace_cls() -> ns.Cls
+    @objc("sharedWorkspace") priv fn workspace(c: ns.Cls) -> ns.Obj
+    @objc("activateFileViewerSelectingURLs:") priv fn show_files(w: ns.Obj, urls: ns.Obj)
+    @objc("URLForApplicationWithBundleIdentifier:") priv fn app_url(w: ns.Obj, id: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSWorkspaceOpenConfiguration") priv fn configuration_cls() -> ns.Cls
+    @objc("configuration") priv fn configuration(c: ns.Cls) -> ns.Obj
+    @objc("openURLs:withApplicationAtURL:configuration:completionHandler:")
+    priv fn open(w: ns.Obj, urls: ns.Obj, app: ns.Obj, how: ns.Obj, done: objc.ObjcBlock<fn(Option<ns.Obj>, Option<ns.Obj>) -> ()>)
+    @objc_block("repeatable") priv fn opened(f: (Option<ns.Obj>, Option<ns.Obj>) -> ()) -> objc.ObjcBlock<fn(Option<ns.Obj>, Option<ns.Obj>) -> ()>
+
+    @objc_class("NSOpenPanel") priv fn panel_cls() -> ns.Cls
+    @objc("openPanel") priv fn panel(c: ns.Cls) -> ns.Obj
+    @objc("setCanChooseDirectories:") priv fn allow_folders(p: ns.Obj, on: bool)
+    @objc("setCanChooseFiles:") priv fn allow_files(p: ns.Obj, on: bool)
+    @objc("setResolvesAliases:") priv fn resolve_aliases(p: ns.Obj, on: bool)
+    @objc("setAllowsMultipleSelection:") priv fn allow_many(p: ns.Obj, on: bool)
+    @objc("setTitle:") priv fn set_title(p: ns.Obj, t: ns.Obj)
+    @objc("setPrompt:") priv fn set_prompt(p: ns.Obj, t: ns.Obj)
+    @objc("setMessage:") priv fn set_message(p: ns.Obj, t: ns.Obj)
+    @objc("beginWithCompletionHandler:") priv fn begin(p: ns.Obj, done: objc.ObjcBlock<fn(i64) -> ()>)
+    @objc_block("repeatable") priv fn picked(f: i64 -> ()) -> objc.ObjcBlock<fn(i64) -> ()>
+    @objc("URLs") priv fn urls(p: ns.Obj) -> ns.Obj
+
+    @objc_class("NSSharingService") priv fn sharing_cls() -> ns.Cls
+    @objc("sharingServiceNamed:") priv fn sharing(c: ns.Cls, name: ns.Obj) -> Option<ns.Obj>
+    @objc("canPerformWithItems:") priv fn can_share(s: ns.Obj, items: ns.Obj) -> bool
+    @objc("performWithItems:") priv fn start_sharing(s: ns.Obj, items: ns.Obj)
+
+    @objc_class("NSAlert") priv fn alert_cls() -> ns.Cls
+    @objc("setMessageText:") priv fn set_headline(a: ns.Obj, t: ns.Obj)
+    @objc("setInformativeText:") priv fn set_detail(a: ns.Obj, t: ns.Obj)
+    @objc("addButtonWithTitle:") priv fn add_button(a: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("setAccessoryView:") priv fn set_accessory(a: ns.Obj, v: ns.Obj)
+    @objc("runModal") priv fn run_modal(a: ns.Obj) -> i64
+    @objc_class("NSScrollView") priv fn scroll_cls() -> ns.Cls
+    @objc_class("NSTextView") priv fn text_cls() -> ns.Cls
+    @objc("initWithFrame:") priv fn init_frame(v: ns.Obj, move r: ns.Rect) -> ns.Obj
+    @objc("setHasVerticalScroller:") priv fn set_scroller(v: ns.Obj, on: bool)
+    @objc("setBorderType:") priv fn set_border(v: ns.Obj, kind: u64)
+    @objc("contentSize") priv fn content_size(v: ns.Obj) -> ns.Size
+    @objc("setEditable:") priv fn set_editable(v: ns.Obj, on: bool)
+    @objc("setRichText:") priv fn set_rich(v: ns.Obj, on: bool)
+    @objc("setFont:") priv fn set_font(v: ns.Obj, f: ns.Obj)
+    @objc("setTextContainerInset:") priv fn set_inset(v: ns.Obj, move s: ns.Size)
+    @objc("setVerticallyResizable:") priv fn set_grows(v: ns.Obj, on: bool)
+    @objc("setAutoresizingMask:") priv fn set_autoresizing(v: ns.Obj, mask: u64)
+    @objc("textContainer") priv fn container(v: ns.Obj) -> ns.Obj
+    @objc("setWidthTracksTextView:") priv fn track_width(c: ns.Obj, on: bool)
+    @objc("setString:") priv fn set_string(v: ns.Obj, t: ns.Obj)
+    @objc("setDocumentView:") priv fn set_document(v: ns.Obj, d: ns.Obj)
+    @objc_class("NSFont") priv fn font_cls() -> ns.Cls
+    @objc("systemFontOfSize:") priv fn system_font(c: ns.Cls, size: f64) -> ns.Obj
+
+    @objc("bounds") priv fn bounds(v: ns.Obj) -> ns.Rect
+    @objc("subviews") priv fn subviews(v: ns.Obj) -> ns.Obj
+    @objc("superview") priv fn superview(v: ns.Obj) -> Option<ns.Obj>
+    @objc("addSubview:") priv fn add_subview(v: ns.Obj, s: ns.Obj)
+    @objc("registerForDraggedTypes:") priv fn accept_types(v: ns.Obj, types: ns.Obj)
+    @objc("mouseDown:") priv fn mouse_down(v: ns.Obj, e: ns.Obj)
+    @objc("rightMouseDown:") priv fn right_mouse_down(v: ns.Obj, e: ns.Obj)
+    @objc("otherMouseDown:") priv fn other_mouse_down(v: ns.Obj, e: ns.Obj)
+    @objc("highlight:") priv fn highlight(b: ns.Obj, on: bool)
+    @objc("draggingPasteboard") priv fn drag_board(d: ns.Obj) -> ns.Obj
+    @objc("draggingSourceOperationMask") priv fn drag_mask(d: ns.Obj) -> u64
+    @objc("types") priv fn types(b: ns.Obj) -> Option<ns.Obj>
+    @objc("readObjectsForClasses:options:") priv fn read(b: ns.Obj, classes: ns.Obj, options: Option<ns.Obj>) -> Option<ns.Obj>
+    @objc_class("NSPasteboard") priv fn board_cls() -> ns.Cls
+    @objc("generalPasteboard") priv fn general(c: ns.Cls) -> ns.Obj
+    @objc("name") priv fn board_name(b: ns.Obj) -> ns.Obj
+    @objc("isEqualToString:") priv fn same_text(a: ns.Obj, b: ns.Obj) -> bool
+    @objc("pasteboardItems") priv fn items(b: ns.Obj) -> Option<ns.Obj>
+    @objc("stringForType:") priv fn text_for(i: ns.Obj, t: ns.Obj) -> Option<ns.Obj>
+    @objc("propertyListForType:") priv fn plist_for(b: ns.Obj, t: ns.Obj) -> Option<ns.Obj>
+
+    priv fn add_action(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_operation(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> u64>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_answer(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> bool>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    priv fn add_service(c: ns.Cls, s: ns.Sel, f: std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>, u64) -> ()>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("gl_share_work") priv fn cb_work() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_answer") priv fn cb_answer() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_inspect") priv fn cb_inspect() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_inspected") priv fn cb_inspected() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_not_opened") priv fn cb_not_opened() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_choose") priv fn cb_choose() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_review") priv fn cb_review() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_refused") priv fn cb_refused() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_share_tick") priv fn cb_tick() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_share_mouse") priv fn cb_mouse() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_share_right_mouse") priv fn cb_right_mouse() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_share_other_mouse") priv fn cb_other_mouse() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_share_drag_entered") priv fn cb_drag_entered() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> u64>
+    @c_symbol("gl_share_drag_updated") priv fn cb_drag_updated() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> u64>
+    @c_symbol("gl_share_drag_over") priv fn cb_drag_over() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, Option<ns.Obj>) -> ()>
+    @c_symbol("gl_share_drag_drop") priv fn cb_drag_drop() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj) -> bool>
+    @c_symbol("gl_share_send_service") priv fn cb_send() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>, u64) -> ()>
+    @c_symbol("gl_share_photo_service") priv fn cb_photo() -> std.ffi.CFn<fn(ns.Obj, ns.Sel, ns.Obj, Option<ns.Obj>, u64) -> ()>
+}

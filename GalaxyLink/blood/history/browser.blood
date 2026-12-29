@@ -1,0 +1,364 @@
+/// The picker: a short-lived window with a search field over the list in memory.
+namespace history
+
+/// Its views, kept alive by `window`, which is owned until the window closes.
+@derive(Copy)
+struct Views {
+    window: ns.Obj, search: ns.Obj, table: ns.Obj, empty: ns.Obj, help: ns.Obj, copy: ns.Obj, reset: ns.Obj,
+}
+
+priv const ROW_CLASS: str = "GLClipboardRow"
+
+/// The class that answers for notifications, the table, the search field and the window.
+fn define() -> ns.Obj needs { Env } {
+    if ns.begin_sub("NSTableRowView", ROW_CLASS) is .Some(c) {
+        let _ = Mac.add_style(c, ns.sel("interiorBackgroundStyle"), Mac.cb_row_style(), c"q@:")
+        let _ = lime.Kit.add_draw(c, ns.sel("drawSelectionInRect:"), Mac.cb_selection(), lime.DRAW)
+        ns.register(c)
+    }
+    let .Some(c) = ns.begin("GLHistoryTarget") else {
+        return match ns.class_named("GLHistoryTarget") { .Some(c) => ns.Rt.new(c), .None => ns.Rt.new(ns.Rt.object()) }
+    }
+    for name in ["NSWindowDelegate", "NSTableViewDataSource", "NSTableViewDelegate", "NSSearchFieldDelegate"] { let _ = ns.conform(c, name) }
+    let _ = Mac.add_note(c, ns.sel("sessionChanged:"), Mac.cb_session(), c"v@:@")
+    let _ = Mac.add_note(c, ns.sel("choose:"), Mac.cb_choose(), c"v@:@")
+    let _ = Mac.add_note(c, ns.sel("clearSearch:"), Mac.cb_reset(), c"v@:@")
+    let _ = Mac.add_note(c, ns.sel("controlTextDidChange:"), Mac.cb_typed(), c"v@:@")
+    let _ = Mac.add_note(c, ns.sel("windowDidResignKey:"), Mac.cb_resigned(), c"v@:@")
+    let _ = Mac.add_note(c, ns.sel("windowWillClose:"), Mac.cb_closing(), c"v@:@")
+    let _ = Mac.add_count(c, ns.sel("numberOfRowsInTableView:"), Mac.cb_count(), c"q@:@")
+    let _ = Mac.add_row_view(c, ns.sel("tableView:rowViewForRow:"), Mac.cb_row(), c"@@:@q")
+    let _ = Mac.add_cell(c, ns.sel("tableView:viewForTableColumn:row:"), Mac.cb_cell(), c"@@:@@q")
+    let _ = Mac.add_command(c, ns.sel("control:textView:doCommandBySelector:"), Mac.cb_command(), c"B@:@@:")
+    ns.finish(c)
+}
+
+priv fn pin(a: ns.Obj, b: ns.Obj, by: f64) needs { Mac } { Mac.activate_constraint(Mac.equal(a, b, by), true) }
+priv fn fix(a: ns.Obj, to: f64) needs { Mac } { Mac.activate_constraint(Mac.equal_to(a, to), true) }
+priv fn place(parent: ns.Obj, views: [ns.Obj]) needs { Env } {
+    for v in views {
+        Mac.autoresizing(v, false)
+        lime.Kit.add_subview(parent, v)
+    }
+}
+priv fn made(c: ns.Cls) -> ns.Obj needs { Env } {
+    ns.Rt.autorelease(lime.Kit.init_frame(ns.Rt.alloc(c), ns.rect(0.0, 0.0, 0.0, 0.0)))
+}
+
+priv const TITLED_CLOSABLE: u64 = 3
+priv const HIDDEN: i64 = 1
+priv const FLOATING: i64 = 3
+priv const THIS_SPACE_ONLY: u64 = 2 | 8
+priv const LARGE: u64 = 3
+priv const PLAIN: i64 = 4
+priv const LAST_COLUMN: u64 = 4
+priv const CENTERED: i64 = 1
+
+/// Builds the window without showing it.
+fn build(target: ns.Obj) -> Views needs { Env } {
+    let window = Mac.init_panel(ns.Rt.alloc(Mac.panel_cls()), ns.rect(0.0, 0.0, 480.0, 448.0), TITLED_CLOSABLE, 2, false)
+    Mac.set_title(window, ns.text("Smart Clipboard"))
+    Mac.title_visibility(window, HIDDEN)
+    Mac.clear_titlebar(window, true)
+    Mac.background(window, lime.color(.Raised))
+    // Screen sharing and recordings must not show what was copied.
+    Mac.sharing(window, 0)
+    Mac.restorable(window, false)
+    Mac.release_on_close(window, false)
+    Mac.level(window, FLOATING)
+    Mac.collection(window, THIS_SPACE_ONLY)
+    Mac.set_delegate(window, .Some(target))
+
+    let content = lime.surface(.Raised, 0.0)
+    Mac.set_content(window, content)
+    let heading = lime.plain_label("Smart Clipboard", 22.0, .Semibold, .Fg)
+    let lifetime = lime.plain_label("Last hour", 14.0, .Regular, .Fg3)
+    let well = lime.surface(.Surface, 12.0)
+    let search = made(Mac.search_cls())
+    Mac.placeholder(search, ns.text("Search text, images or devices"))
+    lime.Kit.ax_label(search, .Some(ns.text("Search clipboard history")))
+    Mac.max_recents(search, 0)
+    Mac.recents_name(search, .None)
+    Mac.set_delegate(search, .Some(target))
+    Mac.control_size(search, LARGE)
+    Mac.bezeled(search, false)
+    Mac.draws_background(search, false)
+    lime.Kit.set_font(search, lime.font(14.0, .Regular))
+    lime.Kit.text_color(search, lime.color(.Fg))
+    place(well, [search])
+
+    let scroll = made(Mac.scroll_cls())
+    Mac.scroller(scroll, true)
+    Mac.hide_scroller(scroll, true)
+    Mac.draws_background(scroll, false)
+    let table = made(Mac.table_cls())
+    Mac.header(table, .None)
+    Mac.background(table, lime.color(.Clear))
+    Mac.style(table, PLAIN)
+    Mac.row_height(table, 60.0)
+    Mac.spacing(table, ns.Size { w: 0.0, h: 0.0 })
+    Mac.highlight(table, 0)
+    Mac.add_column(table, ns.Rt.autorelease(Mac.init_column(ns.Rt.alloc(Mac.column_cls()), ns.text("copy"))))
+    Mac.column_resizing(table, LAST_COLUMN)
+    Mac.data_source(table, .Some(target))
+    Mac.set_delegate(table, .Some(target))
+    lime.Kit.set_target(table, .Some(target))
+    Mac.double_action(table, ns.sel("choose:"))
+    lime.Kit.ax_label(table, .Some(ns.text("Recent copies")))
+    Mac.document(scroll, table)
+
+    let empty = lime.plain_label("", 18.0, .Semibold, .Fg)
+    lime.Kit.align(empty, CENTERED)
+    let help = lime.Kit.wrapping_label(lime.Kit.field_cls(), ns.text(""))
+    lime.Kit.align(help, CENTERED)
+    lime.Kit.text_color(help, lime.color(.Fg2))
+    lime.Kit.set_font(help, lime.font(14.0, .Regular))
+    let hint = lime.plain_label("↑↓ Choose     ↩ Copy     ⌘V Paste in your app", 12.0, .Regular, .Fg2)
+    let copy = lime.button("Copy", .Primary, .Some(target), .Some(ns.sel("choose:")))
+    Mac.key_equivalent(copy, ns.text("\r"))
+    let reset = lime.button("Clear search", .Primary, .Some(target), .Some(ns.sel("clearSearch:")))
+    place(content, [heading, lifetime, well, scroll, empty, help, hint, copy, reset])
+
+    pin(Mac.leading(heading), Mac.leading(content), 24.0)
+    pin(Mac.top(heading), Mac.top(content), 8.0)
+    pin(Mac.center_y(lifetime), Mac.center_y(heading), 0.0)
+    pin(Mac.trailing(lifetime), Mac.trailing(well), 0.0)
+    pin(Mac.leading(well), Mac.leading(heading), 0.0)
+    pin(Mac.trailing(well), Mac.trailing(content), -24.0)
+    pin(Mac.top(well), Mac.top(content), 52.0)
+    fix(Mac.height(well), 40.0)
+    pin(Mac.leading(search), Mac.leading(well), 8.0)
+    pin(Mac.trailing(search), Mac.trailing(well), -8.0)
+    pin(Mac.center_y(search), Mac.center_y(well), 0.0)
+    pin(Mac.top(scroll), Mac.bottom(well), 16.0)
+    pin(Mac.leading(scroll), Mac.leading(well), 0.0)
+    pin(Mac.trailing(scroll), Mac.trailing(well), 0.0)
+    pin(Mac.bottom(scroll), Mac.top(copy), -16.0)
+    pin(Mac.center_x(empty), Mac.center_x(scroll), 0.0)
+    pin(Mac.center_y(empty), Mac.center_y(scroll), -24.0)
+    pin(Mac.center_x(help), Mac.center_x(empty), 0.0)
+    pin(Mac.top(help), Mac.bottom(empty), 8.0)
+    fix(Mac.width(help), 320.0)
+    pin(Mac.leading(hint), Mac.leading(well), 0.0)
+    pin(Mac.center_y(hint), Mac.center_y(copy), 0.0)
+    pin(Mac.trailing(copy), Mac.trailing(well), 0.0)
+    fix(Mac.width(copy), 96.0)
+    pin(Mac.bottom(copy), Mac.bottom(content), -24.0)
+    pin(Mac.trailing(reset), Mac.trailing(copy), 0.0)
+    pin(Mac.center_y(reset), Mac.center_y(copy), 0.0)
+    fix(Mac.width(reset), 120.0)
+    Views { window, search, table, empty, help, copy, reset }
+}
+
+/// Makes the browser current, without showing it.
+fn make_browser() needs { Env } {
+    let .Some(t) = peek() { h => .Some(h.target) } else { return }
+    let v = ns.pooled() { build(t) }
+    edit(()) { mut h => h.views = .Some(v) }
+}
+
+fn views() -> Option<Views> needs { Env } { peek() { h => h.views } }
+
+/// Opens the browser, or closes it if it is open.
+pub fn open_browser() needs { Env } {
+    if !polls() { return }
+    poll()
+    if views() is .Some {
+        close_browser()
+        return
+    }
+    make_browser()
+    let front: Option<ns.Obj> = match Mac.front(Mac.workspace(Mac.workspace_cls())) { .Some(a) => .Some(ns.Rt.retain(a)), .None => .None }
+    edit(()) { mut h => h.previous = front }
+    reload_browser()
+    let .Some(v) = views() else { return }
+    Mac.center_window(v.window)
+    Mac.activate(Mac.app(Mac.app_cls()), true)
+    Mac.show(v.window, .None)
+    let _ = lime.Kit.focus(v.window, .Some(v.search))
+}
+
+fn close_browser() needs { Env } { if views() is .Some(v) { Mac.close(v.window) } }
+
+@c_fn("gl_history_resigned")
+pub fn on_resigned(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
+    provide { Env } { if views() is .Some(v) { if Mac.visible(v.window) { Mac.close(v.window) } } }
+}
+
+@c_fn("gl_history_closing")
+pub fn on_closing(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
+    provide { Env } {
+        let old: Option<(Views, Option<ns.Obj>)> = edit(Option.None) { mut h =>
+            let .Some(v) = h.views else { return .None }
+            h.views = .None
+            h.results.clear()
+            .Some((v, std.mem.replace(mut h.previous, Option.None)))
+        }
+        let .Some(o) = old else { return }
+        let v = o.0
+        Mac.set_delegate(v.window, .None)
+        lime.Kit.set_text(v.search, ns.text(""))
+        Mac.reload(v.table)
+        Mac.data_source(v.table, .None)
+        Mac.set_delegate(v.table, .None)
+        Mac.set_delegate(v.search, .None)
+        if o.1 is .Some(p) { ns.Rt.release(p) }
+        // The window is still closing, so let the pool free it afterwards.
+        let _ = ns.Rt.autorelease(v.window)
+    }
+}
+
+// The list
+
+fn results() -> u64 needs { Env } { read(0) { h => h.results.len() } }
+priv fn result(row: i64) -> Option<Clip> needs { Env } {
+    if row < 0 { return .None }
+    peek() { h => h.results.get_cloned(row.to_u64()) }
+}
+
+fn reload_browser() needs { Env } { ns.pooled() { reload() } }
+
+priv fn reload() needs { Env } {
+    let .Some(v) = views() else { return }
+    let selected = match result(Mac.selected(v.table)) { .Some(c) => c.id, .None => 0 }
+    let query = trimmed(ns.str_of(lime.Kit.text(v.search)))
+    let all: Vec<Clip> = read([]) { h => h.core.store.clips.clone() }
+    let found = Store { clips: move all, dropped: [] }.search(query) { text, q => Mac.contains(ns.text(text), ns.text(q)) }
+    let row: u64 = 0
+    for i in 0..found.len() { if found[i].id == selected { row = i } }
+    let none = found.is_empty()
+    edit(()) { mut h => h.results = found.clone() }
+    Mac.reload(v.table)
+    lime.Kit.set_enabled(v.copy, !none)
+    lime.Kit.set_hidden(v.empty, !none)
+    lime.Kit.set_hidden(v.help, !none)
+    let no_match = none && !query.is_empty()
+    lime.Kit.set_text(v.empty, ns.text(if no_match { "No matching copies" } else { "No copies yet" }))
+    lime.Kit.set_text(v.help, ns.text(if no_match { "Try a different word or device name." } else { "Copy text or an image on this Mac or send one from your Galaxy." }))
+    lime.Kit.set_hidden(v.reset, !no_match)
+    lime.Kit.set_hidden(v.copy, no_match)
+    select(row.to_i64())
+}
+
+priv fn select(row: i64) needs { Env } {
+    let .Some(v) = views() else { return }
+    if row < 0 || row.to_u64() >= results() { return }
+    Mac.select(v.table, Mac.index_set(Mac.index_set_cls(), row.to_u64()), false)
+    Mac.scroll_to(v.table, row)
+}
+
+priv fn choose() needs { Env } {
+    let .Some(v) = views() else { return }
+    let ok = match result(Mac.selected(v.table)) { .Some(c) => restore(c.id), .None => false }
+    if !ok {
+        Mac.beep()
+        return
+    }
+    let previous: Option<ns.Obj> = edit(Option.None) { mut h => std.mem.replace(mut h.previous, Option.None) }
+    close_browser()
+    if previous is .Some(p) {
+        if Mac.pid(p) != Mac.own_pid() { let _ = Mac.bring(p, 0) }
+        ns.Rt.release(p)
+    }
+}
+
+@c_fn("gl_history_choose")
+pub fn on_choose(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) { provide { Env } { ns.pooled() { choose() } } }
+
+@c_fn("gl_history_reset")
+pub fn on_reset(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) {
+    provide { Env } {
+        let .Some(v) = views() else { return }
+        ns.pooled() { lime.Kit.set_text(v.search, ns.text("")) }
+        reload_browser()
+        let _ = lime.Kit.focus(v.window, .Some(v.search))
+    }
+}
+
+@c_fn("gl_history_typed")
+pub fn on_typed(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) { provide { Env } { reload_browser() } }
+
+/// Keys the search field would otherwise keep: the arrows, Return and Escape.
+@c_fn("gl_history_command")
+pub fn on_command(this: ns.Obj, cmd: ns.Sel, control: ns.Obj, editor: ns.Obj, key: ns.Sel) -> bool {
+    provide { Env } {
+        let .Some(v) = views() else { return false }
+        ns.pooled() {
+            if key == ns.sel("moveUp:") { select(Mac.selected(v.table) - 1) }
+            else if key == ns.sel("moveDown:") { select(Mac.selected(v.table) + 1) }
+            else if key == ns.sel("insertNewline:") { choose() }
+            else if key == ns.sel("cancelOperation:") { close_browser() }
+            else { return false }
+            true
+        }
+    }
+}
+
+@c_fn("gl_history_count")
+pub fn on_count(this: ns.Obj, cmd: ns.Sel, table: ns.Obj) -> i64 { provide { Env } { results().to_i64() } }
+
+@c_fn("gl_history_row")
+pub fn on_row(this: ns.Obj, cmd: ns.Sel, table: ns.Obj, row: i64) -> Option<ns.Obj> {
+    provide { Env } { match ns.class_named(ROW_CLASS) { .Some(c) => .Some(made(c)), .None => .None } }
+}
+
+@c_fn("gl_history_row_style")
+pub fn row_style(this: ns.Obj, cmd: ns.Sel) -> i64 { 0 }
+
+/// Draws the selection even while the search field has the keyboard.
+@c_fn("gl_history_selection")
+pub fn draw_selection(this: ns.Obj, cmd: ns.Sel, move dirty: ns.Rect) {
+    provide { Env } {
+        ns.pooled() {
+            let shape = lime.rounded(lime.Kit.bounds(this).inset(1.0, 1.0), 10.0)
+            lime.Kit.set_fill_color(lime.color(.Wash))
+            lime.Kit.fill(shape)
+            lime.Kit.set_stroke_color(lime.color(lime.ACCENT_LINE))
+            lime.Kit.stroke(shape)
+        }
+    }
+}
+
+@c_fn("gl_history_cell")
+pub fn on_cell(this: ns.Obj, cmd: ns.Sel, table: ns.Obj, column: Option<ns.Obj>, row: i64) -> Option<ns.Obj> {
+    provide { Env } { match result(row) { .Some(c) => .Some(cell(c)), .None => .None } }
+}
+
+priv const LOW_PRIORITY: f32 = 250.0
+
+priv fn cell(c: Clip) -> ns.Obj needs { Env } {
+    let icon = made(lime.Kit.image_view_cls())
+    lime.Kit.image_scaling(icon, 3)
+    let shown: Option<Pixels> = match c.content { .Image(p) => pixels(p.key), .Text(_) => .None }
+    if shown is .Some(p) {
+        lime.Kit.set_image(icon, .Some(ns.Rt.autorelease(Mac.image_of_cg(ns.Rt.alloc(lime.Kit.image_cls()), p.thumb, ns.Size { w: 0.0, h: 0.0 }))))
+        Mac.wants_layer(icon, true)
+        if Mac.layer(icon) is .Some(l) {
+            Mac.masks(l, true)
+            Mac.corner(l, 6.0)
+        }
+    } else {
+        lime.Kit.set_image(icon, lime.Kit.symbol(lime.Kit.image_cls(), ns.text("text.alignleft"), .Some(ns.text("Text"))))
+        lime.Kit.tint(icon, lime.color(.Fg3))
+        lime.Kit.image_scaling(icon, 0)
+        Mac.symbol_config(icon, lime.Kit.point_size(lime.Kit.symbol_config_cls(), 18.0, 0.0))
+    }
+    let title = lime.plain_label(c.title().replace("\n", " "), 16.0, .Medium, .Fg)
+    lime.Kit.line_break(title, lime.TRUNCATE_TAIL)
+    Mac.compression(title, LOW_PRIORITY, 0)
+    let at = Mac.date_at(Mac.date_cls(), c.date.to_f64() / 1000.0)
+    let time = ns.str_of(Mac.date_text(Mac.formatter_cls(), at, 0, 1))
+    let detail = lime.plain_label("${c.origin.name()} · $time", 12.0, .Regular, .Fg2)
+    let view = made(Mac.cell_cls())
+    place(view, [icon, title, detail])
+    pin(Mac.center_y(icon), Mac.center_y(view), 0.0)
+    pin(Mac.leading(icon), Mac.leading(view), 12.0)
+    fix(Mac.width(icon), 32.0)
+    fix(Mac.height(icon), 32.0)
+    pin(Mac.leading(title), Mac.trailing(icon), 12.0)
+    pin(Mac.trailing(title), Mac.trailing(view), -12.0)
+    pin(Mac.bottom(title), Mac.center_y(view), 1.0)
+    pin(Mac.leading(detail), Mac.leading(title), 0.0)
+    pin(Mac.top(detail), Mac.center_y(view), 4.0)
+    view
+}

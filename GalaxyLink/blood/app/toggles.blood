@@ -1,0 +1,93 @@
+/// The phone's quick settings, as it last reported them.
+namespace app
+
+priv const DND: u64 = 900
+priv const TORCH: u64 = 901
+/// Plus Android's ringer mode: 0 silent, 1 vibrate, 2 ring.
+priv const RINGER: u64 = 902
+/// Plus the position in `LEVELS`.
+priv const VOLUME: u64 = 910
+priv const LEVELS: [i64; 5] = [0, 25, 50, 75, 100]
+priv const MODES: [str; 3] = ["Silent", "Vibrate", "Ring"]
+
+struct Toggles {
+    known: bool = false
+    dnd: bool = false
+    /// The phone's owner lets Galaxy Link change Do Not Disturb.
+    policy: bool = false
+    ringer: i64 = 2
+    volume: i64 = 0
+    torch: bool = false
+    has_torch: bool = false
+    /// The request the phone has not answered, and what went wrong last.
+    asked: str = ""
+    said: str = ""
+}
+
+fn Toggles.hear(mut t: Toggles, line: [u8]) {
+    let j = std.json.Cursor.new(line)
+    if (j_str(j, "kind") ?? "") == "toggleResult" {
+        if t.asked.is_empty() || (j_str(j, "id") ?? "") != t.asked { return }
+        t.asked = ""
+        t.said = match j_str(j, "reason") ?? "" {
+            "done" => ""
+            "denied" => "Allow Do Not Disturb control in Galaxy Link on your phone"
+            _ => "Your phone couldn’t change that"
+        }
+        return
+    }
+    t.known = true
+    t.dnd = j_flag(j, "dnd")
+    t.policy = j_flag(j, "policy")
+    t.ringer = j_int(j, "ringer") ?? 2
+    t.volume = j_int(j, "volume") ?? 0
+    t.torch = j_flag(j, "torch")
+    t.has_torch = j_flag(j, "hasTorch")
+}
+
+/// What clicking `action` asks for, from the state the menu showed.
+fn Toggles.wants(t: Toggles, action: u64) -> Option<(str, i64)> {
+    if !t.known { return .None }
+    if action == DND { return .Some(("dnd", if t.dnd { 0 } else { 1 })) }
+    if action == TORCH { return .Some(("torch", if t.torch { 0 } else { 1 })) }
+    if action >= RINGER && action < RINGER + 3 { return .Some(("ringer", (action - RINGER).to_i64())) }
+    if action >= VOLUME && action < VOLUME + LEVELS.len() { return .Some(("volume", LEVELS[action - VOLUME])) }
+    .None
+}
+
+fn toggle_frame(id: str, what: str, value: i64, at: i64) -> str { "{\"at\":$at,\"id\":\"$id\",\"kind\":\"toggle\",\"value\":$value,\"what\":\"$what\"}" }
+
+/// The level nearest to the phone's own, which may be between two.
+priv fn nearest(volume: i64) -> i64 {
+    let best = LEVELS[0]
+    for l in LEVELS { if (l - volume).abs() < (best - volume).abs() { best = l } }
+    best
+}
+
+fn Toggles.rows(t: Toggles) -> Vec<state.Row> {
+    if !t.known { return [state.info("Connect your Galaxy to change its settings")] }
+    let modes: Vec<state.Row> = []
+    // Android ties silent mode to Do Not Disturb.
+    for i in [2u64, 1, 0] {
+        let mine = i.to_i64()
+        modes.push(state.Row { title: MODES[i], action: RINGER + i, enabled: t.policy || (mine != 0 && t.ringer != 0), checked: t.ringer == mine })
+    }
+    let levels: Vec<state.Row> = []
+    for i in 0..LEVELS.len() { levels.push(state.toggle(if i == 0 { "Mute" } else { "${LEVELS[i]}%" }, VOLUME + i, nearest(t.volume) == LEVELS[i])) }
+    let out: Vec<state.Row> = [
+        state.Row {
+            title: "Do Not Disturb", symbol: "moon", action: DND, enabled: t.policy, checked: t.dnd
+            subtitle: if t.policy { "" } else { "Allow it in Galaxy Link on your phone" }
+        },
+        state.Row { title: "Sound: ${MODES[std.num.clamp<i64>(t.ringer, 0, 2).to_u64()]}", symbol: "bell", enabled: true, kind: .Submenu, children: move modes },
+        state.Row { title: "Media Volume: ${t.volume}%", symbol: "speaker.wave.2", enabled: true, kind: .Submenu, children: move levels },
+    ]
+    if t.has_torch { out.push(state.Row { title: "Flashlight", symbol: "flashlight.on.fill", action: TORCH, enabled: true, checked: t.torch }) }
+    if !t.said.is_empty() { out.push(state.info(t.said)) }
+    out
+}
+
+/// What is unusual now, for the panel.
+fn Toggles.hint(t: Toggles) -> str {
+    if !t.known { "" } else if t.torch { "Light on" } else if t.dnd { "Do Not Disturb" } else if t.ringer < 2 { MODES[std.num.clamp<i64>(t.ringer, 0, 2).to_u64()].clone() } else { "" }
+}

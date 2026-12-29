@@ -7,8 +7,34 @@
  <key>CFBundleDisplayName</key><string>Galaxy Link</string>
  <key>CFBundleExecutable</key><string>GalaxyLink</string>
  <key>CFBundlePackageType</key><string>APPL</string>
- <key>CFBundleVersion</key><string>7</string>
- <key>CFBundleShortVersionString</key><string>1.6</string>
+ <key>CFBundleVersion</key><string>13</string>
+ <key>CFBundleShortVersionString</key><string>2.0</string>
+ <key>CFBundleIconFile</key><string>GalaxyLink.icns</string>
+ <key>NSServices</key>
+ <array>
+  <dict>
+   <key>NSMenuItem</key><dict><key>default</key><string>Send to Galaxy</string></dict>
+   <key>NSMessage</key><string>sendToGalaxy</string>
+   <key>NSPortName</key><string>Galaxy Link</string>
+   <key>NSSendFileTypes</key><array><string>public.data</string></array>
+   <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+   <key>NSRestricted</key><true/>
+   <key>NSServiceDescription</key><string>Send selected files to your paired Galaxy with Universal Drop.</string>
+  </dict>
+  <dict>
+   <key>NSMenuItem</key><dict><key>default</key><string>Take Photo with Galaxy</string></dict>
+   <key>NSMessage</key><string>takePhotoWithGalaxy</string>
+   <key>NSPortName</key><string>Galaxy Link</string>
+   <key>NSSendFileTypes</key><array><string>public.directory</string></array>
+   <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+   <key>NSRestricted</key><true/>
+   <key>NSServiceDescription</key><string>Request a new photo from your Galaxy and save it in the selected folder.</string>
+  </dict>
+ </array>
+ <key>NSAppleEventsUsageDescription</key><string>Share the current webpage when you choose Handoff, or pause and resume supported media during calls if you enable Automatic Audio Pause.</string>
+ <key>NSDesktopFolderUsageDescription</key><string>Save a Galaxy photo in the Desktop folder you selected in Finder.</string>
+ <key>NSDocumentsFolderUsageDescription</key><string>Save a Galaxy photo in the Documents folder you selected in Finder.</string>
+ <key>NSDownloadsFolderUsageDescription</key><string>Save files sent from your paired Galaxy in Downloads/Galaxy Link.</string>
  <key>LSUIElement</key><true/>
  <key>NSMicrophoneUsageDescription</key><string>Use your Mac microphone for calls when you choose hands-free audio for your paired Galaxy.</string>
  <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to your nearby Galaxy for clipboard sync, notifications, phone controls and optional hands-free calls.</string>

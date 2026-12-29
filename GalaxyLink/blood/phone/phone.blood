@@ -1,0 +1,37 @@
+/// Decisions of the Galaxy Link Android app. Everything except `lib.blood` is pure: Java passes in
+/// platform facts, clocks and fresh random IDs, and applies the answer.
+///
+/// Every answer reads as "no" when it is empty, so a trap, which returns null to Java, fails closed.
+namespace phone
+
+pub const TEXT_LIMIT: u64 = 16384
+pub const FRAME_LIMIT: u64 = 131072
+
+/// Answers a request with success, or with the reason shown on the Mac.
+pub enum Verdict { Ok, No(str) }
+
+pub fn Verdict.is_ok(v: Verdict) -> bool { v is .Ok }
+priv fn no(reason: str) -> Verdict { .No(reason.clone()) }
+
+/// Exactly 8-4-4-4-12 hexadecimal digits.
+pub fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let c = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+            return false
+        }
+    }
+    true
+}
+
+/// Java's `String.trim`: drops leading and trailing characters up to U+0020.
+priv fn trimmed(s: str) -> str { std.text.trim_bytes(s) { c => c <= 32 } }
+
+/// Standard base64 of the SHA-256 of `s`.
+pub fn digest(s: str) -> str {
+    let sum = std.crypto.sha256(s)
+    std.enc.base64_str(sum, .Standard)
+}

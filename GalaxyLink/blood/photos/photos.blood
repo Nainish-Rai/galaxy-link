@@ -1,0 +1,419 @@
+/// Photo requests, the Recent Photos window, the Galaxy webcam preview and the optional camera sink.
+/// Everything runs on the main queue except JPEG decoding.
+///
+///     photos.start()   photos.stop()
+///     photos.clear()                                      // the session ended, or the Mac sleeps
+///     photos.photos_configure(enabled, medium)            // after `share.configure`
+///     photos.webcam_configure(enabled, medium)
+///     photos.receive(line)                                // photoResult, photoThumb, webcamState, webcamFrame
+///     photos.photo_rows()  photos.webcam_rows()  photos.camera_rows()  photos.act(id)   // 600–699
+///     photos.take_photo(folder) -> bool                   // "" saves in Downloads/Galaxy Link
+///     photos.browse()  photos.show_preview()
+///     photos.feedback() -> str                            // the last photo message
+///     photos.status() -> Vec<(str, str)>
+///
+/// Callers provide `photos.Host`.
+namespace photos
+
+/// What a caller must provide.
+pub bundle Host = { lime.Ui, share.Mac, Kit, Im, Cam, App, std.sys.Clock.Live, std.sys.Random.Live }
+
+struct Shell {
+    target: ns.Obj
+    gallery: Gallery = Gallery {}
+    video: Video = Video {}
+    camera: Camera = Camera {}
+    thumb_queue: ns.Obj
+    frame_queue: ns.Obj
+    sink_queue: ns.Obj
+    /// Retained thumbnails by token.
+    pictures: Vec<(str, ns.Obj)> = []
+    browser: Option<Browser> = .None
+    preview: Option<Preview> = .None
+    /// Watches for a webcam session that went quiet.
+    watch: Option<ns.Obj> = .None
+    system_request: Option<ns.Obj> = .None
+}
+
+priv fn read<R: ?Discard>(move or: R, f: |Shell| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box<Shell, R>(ns.Rt.cell_get(ns.CELL_PHOTOS), f) ?? or
+}
+priv fn edit<R: ?Discard>(move or: R, f: |mut Shell| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box_mut<Shell, R>(ns.Rt.cell_get(ns.CELL_PHOTOS), f) ?? or
+}
+priv fn peek<R: ?Discard>(f: |Shell| -> Option<R> from { f }) -> Option<R> needs { ns.Rt } { read<Option<R>>(Option.None, f) }
+
+priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+priv fn uptime() -> u64 { std.perf.now_ns() / 1_000_000 }
+priv fn new_id() -> str needs { std.sys.Random } {
+    try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => "" }
+}
+
+/// What `share` says about file transfers right now.
+priv fn drop_now() -> Drop needs { Host } {
+    let id = peek() { p => match p.gallery.pending { .Some(a) => .Some(a.id.clone()), .None => .None } }
+    Drop { available: share.available(), receiving: match id { .Some(i) => share.receiving_photo(i), .None => false } }
+}
+
+pub fn start() needs { Host } {
+    if ns.Rt.cell_get(ns.CELL_PHOTOS) != 0 { return }
+    let .Some(c) = ns.begin("GLPhotosTarget") else { return }
+    let on = c"v@:@"
+    let _ = Kit.add_method(c, ns.sel("windowWillClose:"), Kit.cb_closed(), on)
+    let _ = Kit.add_method(c, ns.sel("away:"), Kit.cb_away(), on)
+    let _ = Kit.add_method(c, ns.sel("dark:"), Kit.cb_dark(), on)
+    let _ = Kit.add_method(c, ns.sel("watch:"), Kit.cb_watch(), on)
+    let _ = Kit.add_method(c, ns.sel("select:"), Kit.cb_select(), on)
+    let _ = Kit.add_method(c, ns.sel("refresh:"), Kit.cb_refresh(), on)
+    let _ = Kit.add_method(c, ns.sel("save:"), Kit.cb_save(), on)
+    let _ = Kit.add_method(c, ns.sel("stop:"), Kit.cb_stop(), on)
+    add_extension_methods(c)
+    let shell = Shell {
+        target: ns.finish(c), thumb_queue: Kit.serial_queue(c"local.galaxylink.photos", .None)
+        frame_queue: Kit.serial_queue(c"local.galaxylink.webcam", .None)
+        sink_queue: Kit.serial_queue(c"local.galaxylink.camera.sink", .None)
+    }
+    let target = shell.target
+    ns.Rt.cell_set(ns.CELL_PHOTOS, std.hot.box_new<Shell>(move shell))
+    ns.pooled() {
+        let center = Kit.center_of(Kit.workspace(Kit.workspace_cls()))
+        let resign = ns.text("NSWorkspaceSessionDidResignActiveNotification")
+        Kit.observe(center, target, ns.sel("away:"), ns.text("NSWorkspaceWillSleepNotification"), .None)
+        Kit.observe(center, target, ns.sel("away:"), resign, .None)
+        Kit.observe(center, target, ns.sel("dark:"), resign, .None)
+        Kit.observe(center, target, ns.sel("dark:"), ns.text("NSWorkspaceScreensDidSleepNotification"), .None)
+        camera_start()
+    }
+}
+
+pub fn stop() needs { Host } {
+    let .Some(target) = peek() { p => .Some(p.target) } else { return }
+    clear()
+    ns.pooled() { Kit.unobserve(Kit.center_of(Kit.workspace(Kit.workspace_cls())), target) }
+    camera_stop()
+}
+
+pub fn clear() needs { Host } {
+    edit(()) { mut p =>
+        p.gallery.clear()
+        p.video.clear()
+    }
+    settle()
+}
+
+pub fn photos_configure(enabled: bool, medium: str) needs { Host } {
+    let now = drop_now()
+    edit(()) { mut p => p.gallery.configure(enabled, medium, now) }
+    settle()
+}
+
+pub fn webcam_configure(enabled: bool, medium: str) needs { Host } {
+    edit(()) { mut p => p.video.configure(enabled, medium) }
+    settle()
+}
+
+pub fn receive(line: [u8]) needs { Host } {
+    let kind = text_at(std.json.Cursor.new(line), "kind")
+    let at = wall()
+    if kind == "webcamState" || kind == "webcamFrame" {
+        edit(()) { mut p => p.video.receive(line, uptime(), at) }
+    } else if kind == "photoThumb" || kind == "photoResult" {
+        let now = drop_now()
+        edit(()) { mut p => p.gallery.receive(line, at, now) }
+    }
+    settle()
+}
+
+pub fn photo_rows() -> Vec<state.Row> needs { Host } {
+    let now = drop_now()
+    read([]) { p => p.gallery.rows(p.browser.is_some(), now) }
+}
+pub fn webcam_rows() -> Vec<state.Row> needs { ns.Rt } { read([]) { p => p.video.rows() } }
+pub fn camera_rows() -> Vec<state.Row> needs { ns.Rt } { read([]) { p => p.camera.rows() } }
+pub fn feedback() -> str needs { ns.Rt } { read("") { p => p.gallery.feedback.clone() } }
+
+pub fn status() -> Vec<(str, str)> needs { ns.Rt } {
+    read([]) { p =>
+        let out = p.gallery.status()
+        for s in p.video.status() { out.push(s.clone()) }
+        out
+    }
+}
+
+pub fn act(id: u64) needs { Host } {
+    if id == TAKE_PHOTO { let _ = take_photo("") }
+    else if id == RECENT_PHOTOS { browse() }
+    else if id == WEBCAM { show_preview() }
+    else if id == STOP_WEBCAM { stop_webcam() }
+    else if id == TOGGLE_CAMERA { ns.main_modal(0, Kit.cb_toggle()) }
+    else if is_cancel(id) {
+        let now = drop_now()
+        edit(()) { mut p => p.gallery.cancel_row(id, now) }
+        settle()
+    }
+}
+
+// Photos
+
+/// Asks the phone for a new photo. `folder` is where Finder asked for it.
+pub fn take_photo(folder: str) -> bool needs { Host } { request(.Camera, "", folder) }
+
+priv fn request(want: Want, token: str, folder: str) -> bool needs { Host } {
+    let id = new_id()
+    if id.is_empty() || ns.Rt.cell_get(ns.CELL_PHOTOS) == 0 { return false }
+    let now = drop_now()
+    let at = wall()
+    let ask = edit(Option<Ask>.None) { mut p => p.gallery.begin(want, token, at, id, now) }
+    let .Some(a) = ask else {
+        settle()
+        return false
+    }
+    if want != .Recent && !share.expect_photo(id, folder, a.until, Kit.cb_done()) {
+        edit(()) { mut p => p.gallery.refused() }
+        settle()
+        return false
+    }
+    settle()
+    if send(request_line(a, at)) { return true }
+    edit(()) { mut p => p.gallery.unsent() }
+    settle()
+    false
+}
+
+/// `share` finished with, or gave up on, the photo it was told to expect.
+@c_fn("gl_photos_done")
+pub fn on_done(ctx: u64) {
+    provide { Host } {
+        let .Some(d) = share.photo_result(ctx) else { return }
+        edit(()) { mut p => p.gallery.completed(d.id, !d.path.is_empty()) }
+        settle()
+    }
+}
+
+@c_fn("gl_photos_expire")
+pub fn on_expire(ctx: u64) {
+    provide { Host } { expire() }
+}
+
+priv fn expire() needs { Host } {
+    let now = drop_now()
+    let at = wall()
+    edit(()) { mut p => p.gallery.expire(at, now) }
+    settle()
+}
+
+priv fn send(line: str) -> bool needs { App } { App.send(std.bytes.of_str(line)) }
+
+// Effects
+
+/// Carries out what the machines asked for, with nothing borrowed. A nested call only finds newer
+/// effects, because each batch is taken out first.
+priv fn settle() needs { Host } {
+    ns.pooled() {
+        while true {
+            let photo: Vec<PhotoEffect> = edit([]) { mut p => p.gallery.take() }
+            let video: Vec<VideoEffect> = edit([]) { mut p => p.video.take() }
+            if photo.is_empty() && video.is_empty() { break }
+            for e in move photo { photo_effect(move e) }
+            for e in move video { video_effect(move e) }
+        }
+        prune()
+    }
+}
+
+priv fn photo_effect(move e: PhotoEffect) needs { Host } {
+    match e {
+        .Send { line } => { let _ = send(line) }
+        .CancelDrop { id, notify } => share.cancel_photo(id, notify)
+        .Thumb { request, token, data } => if (peek() { p => .Some(p.thumb_queue) }) is .Some(q) {
+            Kit.on_queue(q, std.hot.box_new_shared<Thumb>(Thumb { request, token, data, image: .None }), Kit.cb_thumb())
+        }
+        .Changed => {
+            render_browser()
+            App.changed()
+        }
+        .After { ms } => ns.main_after(ms, 0, Kit.cb_expire())
+        .CloseBrowser => close_browser()
+    }
+}
+
+priv fn video_effect(move e: VideoEffect) needs { Host } {
+    match e {
+        .Send { line, ack } => if !send(line) && ack {
+            let at = wall()
+            edit(()) { mut p => p.video.unsent(at) }
+        }
+        .Frame { id, data } => if (peek() { p => .Some(p.frame_queue) }) is .Some(q) {
+            Kit.on_queue(q, std.hot.box_new_shared<Frame>(Frame { id, data, bytes: [], image: .None }), Kit.cb_frame())
+        }
+        .Show { first } => if first { hide_instructions() }
+        .Live => show_starting()
+        .Finished => {
+            end_watch()
+            camera_stop()
+            close_preview()
+        }
+        .Changed => App.changed()
+    }
+}
+
+/// Releases thumbnails whose tokens are gone.
+priv fn prune() needs { ns.Rt } {
+    let old: Vec<ns.Obj> = edit([]) { mut p =>
+        let out: Vec<ns.Obj> = []
+        let keep: Vec<(str, ns.Obj)> = []
+        for x in p.pictures { if p.gallery.tokens.contains(x.0) { keep.push(x.clone()) } else { out.push(x.1) } }
+        p.pictures = keep
+        out
+    }
+    for o in old { ns.Rt.release(o) }
+}
+
+// Decoding
+
+/// Cross to a decoder queue and back. `image` is a retained `CGImage`.
+priv struct Thumb { request: u64, token: str, data: str, image: Option<ns.Obj> }
+priv struct Frame { id: str, data: str, bytes: Vec<u8>, image: Option<ns.Obj> }
+
+/// Takes over the `CGImage`.
+priv fn picture(cg: ns.Obj) -> ns.Obj needs { Kit, Im, ns.Rt, lime.Kit } {
+    let i = Kit.init_image(ns.Rt.alloc(lime.Kit.image_cls()), cg, ns.Size { w: 0.0, h: 0.0 })
+    Im.cf_release(cg)
+    i
+}
+
+@c_fn("gl_photos_thumb")
+pub fn on_thumb(ctx: u64) {
+    provide { ns.Rt, Kit, Im } {
+        let .Some(t) = std.hot.try_box_into_inner<Thumb>(ctx) else { return }
+        let image = thumbnail(t.data)
+        ns.main_async(std.hot.box_new_shared<Thumb>(Thumb { request: t.request, token: t.token, data: "", image }), Kit.cb_thumbed())
+    }
+}
+
+@c_fn("gl_photos_thumbed")
+pub fn on_thumbed(ctx: u64) {
+    provide { Host } {
+        let .Some(t) = std.hot.try_box_into_inner<Thumb>(ctx) else { return }
+        let at = wall()
+        let kept = edit(false) { mut p => p.gallery.decoded(t.request, t.token, t.image.is_some(), at) }
+        if t.image is .Some(cg) {
+            if kept {
+                let i = picture(cg)
+                edit(()) { mut p => p.pictures.push((t.token.clone(), i)) }
+            } else {
+                Im.cf_release(cg)
+            }
+        }
+        settle()
+    }
+}
+
+/// The bytes and picture of one webcam frame.
+fn decode_frame(data: str) -> Option<(Vec<u8>, ns.Obj)> needs { Im, ns.Rt } {
+    let .Some(bytes) = base64(data) else { return .None }
+    match decode(bytes, WEBCAM_LIMIT) { .Some(i) => .Some((bytes, i)), .None => .None }
+}
+
+@c_fn("gl_photos_frame")
+pub fn on_frame(ctx: u64) {
+    provide { ns.Rt, Kit, Im } {
+        let .Some(f) = std.hot.try_box_into_inner<Frame>(ctx) else { return }
+        let done = match decode_frame(f.data) {
+            .Some(x) => Frame { id: f.id, data: "", bytes: x.0.clone(), image: .Some(x.1) }
+            .None => Frame { id: f.id, data: "", bytes: [], image: .None }
+        }
+        ns.main_async(std.hot.box_new_shared<Frame>(move done), Kit.cb_framed())
+    }
+}
+
+@c_fn("gl_photos_framed")
+pub fn on_framed(ctx: u64) {
+    provide { Host } {
+        let .Some(f) = std.hot.try_box_into_inner<Frame>(ctx) else { return }
+        let at = wall()
+        let good = edit(false) { mut p => p.video.decoded(f.id, f.image.is_some(), uptime(), at) }
+        // The acknowledgment goes out first. If it cannot, the session ends and nothing is shown.
+        settle()
+        let same = read(false) { p => p.video.id == f.id }
+        if f.image is .Some(cg) {
+            if good && same {
+                ns.pooled() {
+                    show_frame(cg)
+                    publish(f.bytes)
+                    update_detail()
+                }
+            } else {
+                Im.cf_release(cg)
+            }
+        }
+    }
+}
+
+// Webcam
+
+priv fn start_webcam() -> bool needs { Host } {
+    if !read(false, { p => p.video.can_start() }) { return false }
+    let id = new_id()
+    if id.is_empty() { return false }
+    let sent = send(webcam_line(id, "start", 0, wall()))
+    edit(()) { mut p => p.video.started(id, sent, uptime()) }
+    if sent { begin_watch() }
+    settle()
+    sent
+}
+
+priv fn stop_webcam() needs { Host } {
+    let at = wall()
+    edit(()) { mut p => p.video.stop(at) }
+    settle()
+}
+
+priv fn begin_watch() needs { Host } {
+    end_watch()
+    let .Some(target) = peek() { p => .Some(p.target) } else { return }
+    ns.pooled() {
+        let t = ns.Rt.retain(Kit.timer(Kit.timer_cls(), 1.0, target, ns.sel("watch:"), .None, true))
+        Kit.add_timer(Kit.main_loop(Kit.loop_cls()), t, ns.text("kCFRunLoopCommonModes"))
+        edit(()) { mut p => p.watch = .Some(t) }
+    }
+}
+
+priv fn end_watch() needs { ns.Rt, Kit } {
+    let old = edit(Option<ns.Obj>.None) { mut p => std.mem.replace(mut p.watch, .None) }
+    if old is .Some(t) {
+        Kit.invalidate(t)
+        ns.Rt.release(t)
+    }
+}
+
+@c_fn("gl_photos_watch")
+pub fn on_watch(this: ns.Obj, cmd: ns.Sel, timer: ns.Obj) {
+    provide { Host } {
+        let at = wall()
+        edit(()) { mut p => p.video.expire(uptime(), at) }
+        settle()
+    }
+}
+
+/// The Mac sleeps or another user takes over.
+@c_fn("gl_photos_away")
+pub fn on_away(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) { provide { Host } { stop_webcam() } }
+
+@c_fn("gl_photos_stop")
+pub fn on_stop(this: ns.Obj, cmd: ns.Sel, sender: ns.Obj) { provide { Host } { stop_webcam() } }
+
+@c_fn("gl_photos_dark")
+pub fn on_dark(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) { provide { Host } { ns.pooled() { close_browser() } } }
+
+@c_fn("gl_photos_closed")
+pub fn on_closed(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
+    provide { Host } {
+        let .Some(w) = Kit.object_of(note) else { return }
+        if (peek() { p => match p.browser { .Some(b) => .Some(b.panel), .None => .None } }) == .Some(w) { browser_closed() }
+        if (peek() { p => match p.preview { .Some(b) => .Some(b.window), .None => .None } }) == .Some(w) {
+            forget_preview()
+            stop_webcam()
+        }
+    }
+}

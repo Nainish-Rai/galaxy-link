@@ -1,0 +1,155 @@
+/// The review dialogs. Each opens from the run loop with nothing borrowed, and checks the state
+/// again after the person answers.
+namespace notices
+
+priv const FIRST_BUTTON: i64 = 1000
+priv const OK: i64 = 1
+priv const BEZEL: u64 = 2
+priv const WIDTH_SIZABLE: u64 = 2
+
+priv fn ask(move a: Ask) needs { ns.Rt, Un } {
+    edit(()) { mut s => s.asks.push_back(a.clone()) }
+    ns.main_modal(0, Un.cb_ask())
+}
+
+@c_fn("gl_notices_ask")
+pub fn on_ask(ctx: u64) {
+    provide { ns.Rt, Un, std.sys.Clock.Live, std.sys.Random.Live } {
+        let nothing: Option<Ask> = .None
+        let popped = edit(move nothing) { mut s => s.asks.pop_front() }
+        let .Some(a) = popped else { return }
+        ns.pooled() {
+            match a {
+                .Send { raw } => hand_over(raw)
+                .Open { id } => open_waiting(id)
+                .Enter => enter_address()
+                .Browser { index } => read_tab(index)
+                .MailApp => choose_mail_app()
+            }
+        }
+    }
+}
+
+priv fn can_send() -> bool needs { ns.Rt } { read(false) { a => a.web.can_send() } }
+
+priv fn activate() needs { Un } { Un.activate(Un.shared(Un.app_cls()), true) }
+
+/// Sends an address the person picked, typed or dropped.
+priv fn hand_over(raw: str) needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+    let .Some(address) = Address.parse(raw) else {
+        problem("Choose a valid HTTP or HTTPS webpage without embedded credentials.")
+        return
+    }
+    if !can_send() {
+        problem("Handoff is unavailable.")
+        return
+    }
+    if !send_page(address) { problem("Couldn’t send the page. Check your Galaxy Link connection.") }
+}
+
+/// Call this only for an address the person chose to send.
+priv fn send_page(address: Address) -> bool needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+    let id = new_id()
+    if id.is_empty() { return false }
+    let now = now_ms()
+    let nothing: Option<str> = .None
+    let frame = edit(move nothing) { mut a => a.web.submit(address, id, now) }
+    let .Some(line) = frame else { return false }
+    if !Un.app_send(std.bytes.of_str(line)) { return false }
+    change() { mut a => a.web.sent(id) }
+    true
+}
+
+priv fn page_address(id: str) -> Option<Address> needs { ns.Rt, Un, std.sys.Clock } {
+    let now = now_ms()
+    change() { mut a => a.web.expire(now) }
+    read(.None) { a => match a.web.incoming { .Some(p) => if p.id == id { .Some(p.address.clone()) } else { .None }, .None => .None } }
+}
+
+/// Opens an address `Address.parse` accepted in the default browser.
+fn open_page(url: str) -> bool needs { ns.Rt, Un } {
+    match Un.url(Un.url_cls(), ns.text(url)) { .Some(u) => Un.open(Un.workspace(Un.workspace_cls()), u), .None => false }
+}
+
+priv fn open_waiting(id: str) needs { ns.Rt, Un, std.sys.Clock } {
+    let .Some(address) = page_address(id) else {
+        problem("This webpage expired. Share it again from your Galaxy.")
+        return
+    }
+    if open_page(address.url) { change() { mut a => a.web.clear_page(id) } } else { problem("Couldn’t open this webpage.") }
+}
+
+priv fn enter_address() needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+    if !can_send() { return }
+    let prompt = new_alert("Continue on Galaxy", "Enter the webpage you want to send.")
+    let entry = ns.Rt.autorelease(Un.init_frame(ns.Rt.alloc(Un.field_cls()), ns.rect(0.0, 0.0, 340.0, 26.0)))
+    Un.set_placeholder(entry, ns.text("https://example.com"))
+    Un.set_accessory(prompt, entry)
+    Un.first_responder(Un.window(prompt), entry)
+    let _ = Un.add_button(prompt, ns.text("Send"))
+    let _ = Un.add_button(prompt, ns.text("Cancel"))
+    activate()
+    if Un.run_modal(prompt) != FIRST_BUTTON { return }
+    hand_over(text_or(Un.string_value(entry), "").trim())
+}
+
+/// Asks a running browser for its current tab, which macOS lets the person refuse.
+priv fn read_tab(index: u64) needs { ns.Rt, Un, std.sys.Clock, std.sys.Random } {
+    if !can_send() || index >= BROWSERS.len() || !is_running(index) { return }
+    let nothing: Option<ns.Obj> = .None
+    let answer = match Un.script(ns.Rt.alloc(Un.script_cls()), ns.text(browser_script(BROWSERS[index].0))) {
+        .Some(s) => {
+            let _ = ns.Rt.autorelease(s)
+            match Un.execute(s, .None) { .Some(d) => Un.string_value(d), .None => nothing }
+        }
+        .None => nothing
+    }
+    match answer {
+        .Some(t) => hand_over(ns.str_of(t))
+        .None => problem("Open a browser tab and allow Automation in Privacy & Security, or enter the web address manually.")
+    }
+}
+
+priv fn choose_mail_app() needs { ns.Rt, Un } {
+    let panel = Un.open_panel(Un.panel_cls())
+    Un.set_title(panel, ns.text("Choose Gmail App"))
+    Un.set_note(panel, ns.text("Choose a dedicated Gmail app or installed web app. Galaxy Link hides Galaxy Gmail alerts while that entire app is active, across all accounts."))
+    Un.set_prompt(panel, ns.text("Choose"))
+    Un.set_multiple(panel, false)
+    Un.set_directories(panel, false)
+    if Un.type_named(Un.type_cls(), ns.text("com.apple.application-bundle")) is .Some(t) { Un.set_types(panel, Un.one(Un.array_cls(), t)) }
+    activate()
+    if Un.run_modal(panel) != OK { return }
+    let .Some(url) = Un.chosen(panel) else { return }
+    let id = match Un.bundle(Un.bundle_cls(), url) {
+        .Some(b) => if handles_web_links(Un.bundle_info(b)) { "" } else { text_or(Un.bundle_id(b), "") }
+        .None => ""
+    }
+    if !use_mail_app(id) {
+        let _ = Un.run_modal(new_alert("Choose a dedicated Gmail app.", "Galaxy Link can’t distinguish Gmail from other tabs in a general browser."))
+    }
+}
+
+priv fn use_mail_app(id: str) -> bool needs { ns.Rt, Un } {
+    if id.is_empty() { return false }
+    if prefs() is .Some(p) {
+        Un.put(p, ns.text(id), ns.text(MAIL_APP))
+        Un.set_flag(p, true, ns.text(Family.Gmail.key()))
+    }
+    Un.app_changed()
+    true
+}
+
+priv fn new_alert(message: str, detail: str) -> ns.Obj needs { ns.Rt, Un } {
+    let alert = ns.Rt.autorelease(ns.Rt.new(Un.alert_cls()))
+    Un.set_message(alert, ns.text(message))
+    Un.set_detail(alert, ns.text(detail))
+    alert
+}
+
+priv fn problem(body: str) needs { ns.Rt, Un } {
+    let alert = new_alert("Web Handoff", body)
+    let _ = Un.add_button(alert, ns.text("OK"))
+    activate()
+    let _ = Un.run_modal(alert)
+}

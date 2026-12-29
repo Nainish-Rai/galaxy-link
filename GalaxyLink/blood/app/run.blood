@@ -1,0 +1,856 @@
+/// Carries out `Core`'s effects and turns every callback into a `Core` event.
+///
+/// Callbacks enter through `event`, which changes `Core` under a short borrow, then drains the
+/// effect queue with nothing borrowed. A callback raised by an effect only queues more work.
+namespace app
+
+/// Everything the runtime reaches. Only `main` and callbacks may provide it.
+bundle Mac = {
+    Kit, Pb, Img, Bin, tlslink.Nw, pairing.Net, std.sys.Random.Live, std.sys.Clock.Live, ble.Entry, calls.Hf, notices.Un, panel.Entry, history.Mac, auto.Ax, auto.Os,
+    photos.Host, std.sys.SystemFs,
+}
+
+/// Where the app keeps its things. `main` fixes these. Only the smoke test program changes them.
+struct Config {
+    dir: str
+    /// A preferences suite, or empty for the app's own domain.
+    suite: str = ""
+    /// A named pasteboard, or empty for the general one.
+    board: str = ""
+    ports: tlslink.Ports = tlslink.Ports {}
+    pair_port: u16 = wire.PAIR_PORT
+    helper: str
+    /// Where received files go, or empty for the user's Downloads.
+    downloads: str = ""
+    /// Bluetooth, notifications and Bonjour can prompt, so the smoke test leaves them out.
+    system: bool = true
+}
+
+struct App {
+    core: Core
+    cfg: Config
+    target: ns.Obj
+    prefs: ns.Obj
+    board: ns.Obj
+    decoder: ns.Obj
+    item: Option<ns.Obj> = .None
+    menu: Option<ns.Obj> = .None
+    open: bool = false
+    popover: Option<ns.Obj> = .None
+    pair: Option<PairViews> = .None
+    /// The ring control the panel shows, and the command whose feedback it shows.
+    ring: Option<state.Choice> = .None
+    asked: Option<panel.PanelAction> = .None
+    /// The menu open beside its row, and how many checks found the pointer elsewhere.
+    beside: Option<ns.Obj> = .None
+    strayed: u64 = 0
+    orders: Orders = Orders {}
+    /// Whether the orders' clock runs, and what stands beside the icon.
+    counting: bool = false
+    beside_icon: str = ""
+    codes: Codes = Codes {}
+    toggles: Toggles = Toggles {}
+    /// The newest received file's notice ID and path.
+    last_drop: Option<(str, str)> = .None
+    poll: Option<ns.Obj> = .None
+    /// Whether the clipboard history wants the timer too.
+    remembers: bool = false
+    service: Option<ns.Obj> = .None
+    task: Option<ns.Obj> = .None
+    /// Our ends of the worker's pipes, retained.
+    stdin: Option<ns.Obj> = .None
+    stdout: Option<ns.Obj> = .None
+    said: str = ""
+    asking: std.VecDeque<Question>
+    draining: bool = false
+    /// What was last drawn and saved.
+    drawn: str = ""
+    saved: str = ""
+}
+
+/// What a clipboard check needs to know.
+@derive(Copy)
+struct Glance { board: ns.Obj, version: i64, history: bool, sync: bool, image: bool }
+struct Question { choice: state.Choice, confirm: state.Confirm }
+/// Crosses to the decoder queue and back.
+struct Job { token: u64, id: str, probe: bool, bytes: Vec<u8> }
+struct Picture { token: u64, id: str, probe: bool, formats: Option<Formats> }
+struct Said { worker: u64, text: str }
+
+priv const POLL_SECS: f64 = 0.45
+priv const REFRESH_SECS: f64 = 20.0
+priv const SIGPIPE: i32 = 13
+priv const SIGUSR1: i32 = 30
+priv const SIGUSR2: i32 = 31
+priv const SECOND_BUTTON: i64 = 1001
+
+/// Computed once. `std.hot.try_with_box` would hash the whole type's layout again on every call,
+/// which used to be most of the clipboard check's cost.
+priv const APP_KEY: std.hot.BoxKey<App> = std.hot.box_key<App>()
+
+fn edit<R: ?Discard>(move or: R, f: |mut App| -> R from { f }) -> R needs { ns.Rt } {
+    match std.hot.try_box_lease<App>(ns.Rt.cell_get(ns.CELL_APP), APP_KEY) {
+        .Claimed { value: pair } => {
+            let (lease, a) = move pair
+            let r = f(mut a)
+            std.hot.box_restore(move lease, move a)
+            r
+        }
+        .Busy | .Invalid => or
+    }
+}
+fn read<R: ?Discard>(move or: R, f: |App| -> R from { f }) -> R needs { ns.Rt } { edit(or) { mut a => f(a) } }
+
+/// `read` and `edit` for optional answers.
+fn peek<R: ?Discard>(f: |App| -> Option<R> from { f }) -> Option<R> needs { ns.Rt } { read<Option<R>>(Option.None, f) }
+fn take<R: ?Discard>(f: |mut App| -> Option<R> from { f }) -> Option<R> needs { ns.Rt } { edit<Option<R>>(Option.None, f) }
+
+/// Changes `Core`, then carries out what it asked for.
+fn event(f: |mut Core| -> ()) needs { Mac } {
+    edit(()) { mut a => f(mut a.core) }
+    drain()
+}
+
+fn drain() needs { Mac } {
+    let mine = edit(false) { mut a =>
+        if a.draining { return false }
+        a.draining = true
+        true
+    }
+    if !mine { return }
+    // Redrawing can report a change of its own, so go on until nothing is left.
+    while true {
+        while (ns.pooled() { step() }) {}
+        if !(edit(false) { mut a => std.mem.replace(mut a.core.dirty, false) }) { break }
+        ns.pooled() { refresh() }
+    }
+    edit(()) { mut a => a.draining = false }
+}
+
+/// Carries out the next effect. False when none is left.
+priv fn step() -> bool needs { Mac } {
+    let .Some(e) = take() { mut a => a.core.todo.pop_front() } else { return false }
+    carry_out(move e)
+    true
+}
+
+/// Redraws and saves, but only what changed, and the menu only while it is open.
+priv fn refresh() needs { Mac } {
+    observe()
+    settle_timer()
+    let calls_now = calls.status()
+    let extra = feature_status()
+    let look: Option<(str, str)> = take() { mut a =>
+        let now = "${a.core.m.symbol()} ${a.core.m.tooltip()}"
+        if now == a.drawn { return .None }
+        a.drawn = now
+        .Some((a.core.m.symbol(), a.core.m.tooltip()))
+    }
+    if look is .Some(l) { draw_icon(l.0, l.1) }
+    let save: Option<(str, str)> = take() { mut a =>
+        let now = status_json(a.core.m, a.core.controls.status(), calls_now, extra)
+        if now == a.saved { return .None }
+        a.saved = now.clone()
+        .Some((std.path.join(a.cfg.dir, "status.json"), now))
+    }
+    if save is .Some(s) {
+        try { std.sys.Fs.write_atomic(s.0, std.bytes.of_str(s.1))? } catch {
+            // Try again at the next change.
+            std.sys.IoError { .. } => edit(()) { mut a => a.saved = "" }
+        }
+    }
+    show_orders()
+    refresh_panel()
+    if (read(false) { a => a.open }) { rebuild() }
+}
+
+priv fn draw_icon(name: str, tip: str) needs { Mac } {
+    let .Some(item) = peek() { a => a.item } else { return }
+    let .Some(button) = Kit.button(item) else { return }
+    let linked = name == "link"
+    let label = ns.text(if linked { "Galaxy Link" } else { "Galaxy Link disconnected" })
+    let mark: Option<ns.Obj> = if linked { Kit.named(Kit.image_cls(), ns.text("GalaxyLinkTemplate")) } else { .None }
+    let icon: Option<ns.Obj> = match mark {
+        .Some(i) => .Some(i)
+        .None => Kit.symbol(Kit.image_cls(), ns.text(name), .Some(label))
+    }
+    if icon is .Some(i) {
+        Kit.describe(i, label)
+        Kit.set_template(i, true)
+    }
+    Kit.set_image(button, icon)
+    Kit.set_tooltip(button, ns.text(tip))
+}
+
+fn rebuild() needs { Mac } {
+    let .Some(menu) = peek() { a => a.menu } else { return }
+    let p = parts()
+    let list = read([]) { a => rows(a.core.m, p) }
+    let .Some(target) = peek() { a => .Some(a.target) } else { return }
+    fill(menu, list, target)
+    show_shortcut(menu)
+}
+
+priv fn system() -> bool needs { Mac } { read(false) { a => a.cfg.system } }
+priv fn center() -> Option<ns.Obj> needs { Mac } {
+    if system() { .Some(Kit.center(Kit.center_cls())) } else { .None }
+}
+priv fn board() -> Option<ns.Obj> needs { Mac } { peek() { a => .Some(a.board) } }
+priv fn board_version() -> i64 needs { Mac } { match board() { .Some(b) => Pb.version(b), .None => 0 } }
+priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
+
+priv fn link_send(line: str) -> bool needs { Mac } {
+    tlslink.send(std.bytes.of_str(line))
+}
+
+priv fn carry_out(move e: Effect) needs { Mac } {
+    match e {
+        .LinkStart => {
+            let cfg = peek() { a => .Some((a.cfg.dir.clone(), a.cfg.ports)) }
+            let .Some(c) = cfg else { return }
+            // A new Mac makes its identity first. Without a phone there is nothing to listen for.
+            let known = pairing.ensure_identity(c.0)
+            if known is .Made || (known is .Ready && !pairing.has_phone(c.0)) {
+                event() { mut core => core.no_phone() }
+                return
+            }
+            let ok = tlslink.start(c.0, c.1)
+            if !ok { event() { mut core => core.link_failed() } }
+        }
+        .LinkStop => tlslink.stop()
+        .Pair { act } => pair_act(act)
+        .LinkEnable { mobile, on } => tlslink.enable(if mobile { .Mobile } else { .Wifi }, on)
+        .Send { line, then } => if link_send(line) { event() { mut core => core.accepted(then) } }
+        .SendAddress => {
+            let address = if system() { calls.pairing_address() } else { "" }
+            let _ = link_send("{\"kind\":\"probe\",\"continuity\":true,\"v2\":true,\"presence\":true,\"deliveries\":true,\"extras\":true,\"pairingAddress\":${quoted(address)}}\n")
+        }
+        .After { ms, timer, token } => ns.main_after(ms, timer_code(timer) + token * 8, Kit.cb_timer())
+        .Publish => publish()
+        .Unpublish => if (take() { mut a => std.mem.replace(mut a.service, .None) }) is .Some(s) {
+            Kit.set_delegate(s, .None)
+            Kit.stop_service(s)
+            ns.Rt.release(s)
+        }
+        .Ble { on } => if system() { if on { ble.start() } else { ble.stop() } }
+        .CallsNearby => if system() { calls.nearby_again() }
+        .CallsStop => if system() { calls.stop() }
+        .CallsAct { id } => if system() { calls.act(id) }
+        .WorkerStart { id } => if !start_worker(id) { event() { mut core => core.worker_ended(id) } }
+        .WorkerStop => stop_worker()
+        .Notify { id, title, body, call } => {
+            let content = content_of(title, body)
+            defer ns.Rt.release(content)
+            add(id, content, if call { 2 } else { 0 })
+        }
+        .Mirror { notice } => mirror(notice)
+        .Withdraw { id } => {
+            notices.remove(id)
+            withdraw(id)
+        }
+        .Unnotify { id } => withdraw(id)
+        .ClearAlerts => {
+            notices.dismiss_clear()
+            notices.replies_enable(false)
+            if center() is .Some(c) {
+                Kit.drop_all_pending(c)
+                Kit.drop_all_delivered(c)
+            }
+        }
+        .Remember { version } => history.received(version)
+        .EndSharing => end_sharing()
+        .Share { how } => apply_sharing(how)
+        .Offer { what } => apply_offer(what)
+        .Frame { to, line } => deliver(to, line)
+        .FeatureAct { id } => feature_act(id)
+        .Announce { id, title, body } => post(id, title, body, "")
+        .ForgetProximity => auto.proximity_reset()
+        .Sleep => sleep_features()
+        .StopFeatures => stop_features()
+        .CountAlerts => count_alerts()
+        .CheckAuthorization => check_authorization()
+        .PutText { text } => if board() is .Some(b) {
+            if put_text(b, text) is .Some(v) { event() { mut core => core.text_applied(v) } }
+        }
+        .MarkBoard => {
+            let v = board_version()
+            event() { mut core => core.board = v }
+        }
+        .Decode { token, id, probe, bytes } => {
+            let job = std.hot.box_new_shared<Job>(Job { token, id, probe, bytes })
+            if (peek() { a => .Some(a.decoder) }) is .Some(q) { Kit.on_queue(q, job, Kit.cb_decode()) }
+        }
+        // `settle_timer` runs after every change.
+        .Poll { .. } => edit(()) { mut a => a.core.dirty = true }
+        .Pref { key, on } => if (peek() { a => .Some(a.prefs) }) is .Some(p) { Kit.set_pref(p, on, ns.text(key)) }
+        .Ask { choice, confirm } => {
+            // The alert runs its own event loop, so it must not hold up this queue.
+            edit(()) { mut a => a.asking.push_back(Question { choice: choice.clone(), confirm: confirm.clone() }) }
+            ns.main_modal(0, Kit.cb_ask())
+        }
+        .Perform { choice } => perform(choice)
+        .OpenSettings => if Kit.url(Kit.url_cls(), ns.text("x-apple.systempreferences:com.apple.Notifications-Settings.extension")) is .Some(u) {
+            let _ = Kit.open(Kit.workspace(Kit.workspace_cls()), u)
+        }
+        .Quit => ns.main_async(0, Kit.cb_terminate())
+    }
+}
+
+// Timers
+
+priv const TIMERS: [Timer; 7] = [.Restart, .Mobile, .Fallback, .Publish, .Probe, .Delivered, .Controls]
+priv fn timer_code(t: Timer) -> u64 {
+    for i in 0..TIMERS.len() { if TIMERS[i] == t { return i } }
+    0
+}
+
+@c_fn("gl_app_timer")
+pub fn on_timer(ctx: u64) {
+    provide { Mac } {
+        if ctx % 8 < TIMERS.len() { event() { mut c => c.fire(TIMERS[ctx % 8], ctx / 8) } }
+    }
+}
+
+/// The clipboard has no change notification.
+/// It runs while either sync or the history needs it.
+priv fn settle_timer() needs { Mac } {
+    let remembers = history.polls()
+    let change: Option<bool> = take() { mut a =>
+        a.remembers = remembers && !a.core.quitting
+        let want = a.core.polling || a.remembers
+        if want == a.poll.is_some() { .None } else { .Some(want) }
+    }
+    if change is .Some(want) { set_polling(want) }
+}
+
+priv fn set_polling(on: bool) needs { Mac } {
+    if (take() { mut a => std.mem.replace(mut a.poll, .None) }) is .Some(t) {
+        Kit.invalidate(t)
+        ns.Rt.release(t)
+    }
+    if !on { return }
+    let t = repeating(POLL_SECS, "poll:")
+    edit(()) { mut a => a.poll = t }
+}
+
+/// No timer has a tolerance. One that does moves the whole run loop to a costlier kind of kernel
+/// timer, which took a third of the CPU time of every clipboard check.
+priv fn repeating(secs: f64, action: str) -> Option<ns.Obj> needs { Mac } {
+    let .Some(target) = peek() { a => .Some(a.target) } else { return .None }
+    .Some(ns.Rt.retain(Kit.timer(Kit.timer_cls(), secs, target, ns.sel(action), .None, true)))
+}
+
+@c_fn("gl_app_poll")
+pub fn on_poll(this: ns.Obj, cmd: ns.Sel, timer: ns.Obj) {
+    provide { Mac } {
+        // This runs twice a second all day, so it looks at the state once and usually stops there.
+        let look: Option<Glance> = peek() { a =>
+            .Some(Glance { board: a.board, version: a.core.board, history: a.remembers, sync: a.core.m.polls(), image: a.core.images.busy() })
+        }
+        let .Some(l) = look else { return }
+        let b = l.board
+        if l.history { history.poll() }
+        if !l.sync && !l.image { return }
+        let version = Pb.version(b)
+        if version == l.version && !l.image { return }
+        let changed = edit(false) { mut a => a.core.poll(now_ms(), version) }
+        if !changed { return }
+        ns.pooled() {
+            // Another app clears first and writes second. Until there is something, keep looking.
+            let types = types_of(b)
+            if types.is_empty() { return }
+            edit(()) { mut a => a.core.handled(version) }
+            if outgoing(b, version) is .Some(text) { event() { mut c => c.copied(text) } }
+        }
+    }
+}
+
+@c_fn("gl_app_refresh")
+pub fn on_refresh(this: ns.Obj, cmd: ns.Sel, timer: ns.Obj) {
+    provide { Mac } {
+        event() { mut c =>
+            c.push(.CheckAuthorization)
+            c.push(.CountAlerts)
+        }
+    }
+}
+
+// Pictures
+
+/// On the decoder queue. A canceled copy still decodes, but `finish` then refuses it.
+@c_fn("gl_app_decode")
+pub fn on_decode(job: u64) {
+    provide { Mac } {
+        let .Some(j) = std.hot.try_box_into_inner<Job>(job) else { return }
+        let formats = if image_magic(j.bytes) { ns.pooled() { decode(ns.data(j.bytes)) } } else { Option<Formats>.None }
+        ns.main_async(std.hot.box_new_shared<Picture>(Picture { token: j.token, id: j.id, probe: j.probe, formats }), Kit.cb_decoded())
+    }
+}
+
+@c_fn("gl_app_decoded")
+pub fn on_decoded(picture: u64) {
+    provide { Mac } {
+        let .Some(p) = std.hot.try_box_into_inner<Picture>(picture) else { return }
+        ns.pooled() {
+            let version = board_version()
+            let wanted = edit(false) { mut a => a.core.images.finish(p.token, version) }
+            let .Some(f) = p.formats else { return }
+            defer ns.Rt.release(f.png)
+            defer ns.Rt.release(f.tiff)
+            if !wanted { return }
+            if p.probe {
+                if image_reads_back(f) { event() { mut c => c.image_applied(p.id, .None) } }
+            } else if board() is .Some(b) {
+                if put_image(b, f, version) is .Some(v) { event() { mut c => c.image_applied(p.id, .Some(v)) } }
+            }
+        }
+    }
+}
+
+// Notifications
+
+/// Owned content for a notification.
+priv fn content_of(title: str, body: str) -> ns.Obj needs { Mac } {
+    let content = ns.Rt.new(Kit.content_cls())
+    Kit.set_title(content, ns.text(title))
+    Kit.set_body(content, ns.text(body))
+    content
+}
+
+/// Shows a phone alert with what the phone lets this Mac do to it.
+priv fn mirror(n: Notice) needs { Mac } {
+    if !n.line.is_empty() && notices.suppress(std.bytes.of_str(n.line)) {
+        notices.remove(n.id)
+        withdraw(n.id)
+        count_alerts()
+        return
+    }
+    let content = content_of(n.title, n.body)
+    defer ns.Rt.release(content)
+    notices.decorate(content, n.id, some_text(n.reply), some_text(n.dismiss))
+    add(n.id, content, 0)
+}
+
+priv fn some_text(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+/// Posts a notice of our own. Its delivery is not counted.
+fn post(id: str, title: str, body: str, category: str) needs { Mac } {
+    let content = content_of(title, body)
+    defer ns.Rt.release(content)
+    if !category.is_empty() { Kit.set_category(content, ns.text(category)) }
+    add(id, content, 4)
+}
+
+fn withdraw(id: str) needs { Mac } {
+    let .Some(c) = center() else { return }
+    let ids = Pb.one(Pb.array_cls(), ns.text(id))
+    Kit.drop_pending(c, ids)
+    Kit.drop_delivered(c, ids)
+}
+
+/// `kind` 0 is a phone alert, 2 the call banner and 4 a notice whose result nobody needs.
+priv fn add(id: str, content: ns.Obj, kind: u64) needs { Mac } {
+    let .Some(c) = center() else {
+        log_notice(id, content)
+        return
+    }
+    let request = Kit.request(Kit.request_cls(), ns.text(id), content, .None)
+    let done = Kit.added() { error =>
+        if kind == 4 { return }
+        ns.main_async(kind + if error.is_none() { 1 } else { 0 }, Kit.cb_notified())
+    }
+    defer objc.block_release(move done)
+    Kit.add_request(c, request, done)
+}
+
+@c_fn("gl_app_notified")
+pub fn on_notified(ctx: u64) { provide { Mac } { event() { mut c => c.notified(ctx % 2 == 1, ctx >= 2) } } }
+
+/// The smoke test has no notification center, so it reads what would have been posted.
+priv fn log_notice(id: str, content: ns.Obj) needs { Mac } {
+    let path = read("") { a => std.path.join(a.cfg.dir, "notices.txt") }
+    let old = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    let line = "$id|${ns.str_of(Pb.note_title(content))}|${ns.str_of(Pb.note_body(content))}|${ns.str_of(Kit.category_of(content))}\n"
+    let _ = try { std.sys.write_text(path, "$old$line")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn check_authorization() needs { Mac } {
+    let .Some(c) = center() else { return }
+    let done = Kit.given() { settings =>
+        ns.main_async(Kit.auth_status(settings).to_u64(), Kit.cb_authorized())
+    }
+    defer objc.block_release(move done)
+    Kit.get_settings(c, done)
+}
+
+@c_fn("gl_app_authorized")
+pub fn on_authorized(status: u64) { provide { Mac } { event() { mut c => c.authorized(status.to_i64()) } } }
+
+priv fn count_alerts() needs { Mac } {
+    let .Some(c) = center() else { return }
+    let done = Kit.given() { list =>
+        ns.main_async(Pb.count(list), Kit.cb_delivered())
+    }
+    defer objc.block_release(move done)
+    Kit.get_delivered(c, done)
+}
+
+@c_fn("gl_app_delivered")
+pub fn on_delivered(count: u64) { provide { Mac } { event() { mut c => c.delivered(count) } } }
+
+priv fn ask_permission() needs { Mac } {
+    let .Some(c) = center() else { return }
+    let done = Kit.asked() { _granted, _error =>
+        ns.main_async(0, Kit.cb_asked())
+    }
+    defer objc.block_release(move done)
+    // Alert and sound.
+    Kit.ask(c, 6, done)
+}
+
+@c_fn("gl_app_asked")
+pub fn on_asked(ctx: u64) { provide { Mac } { event() { mut c => c.push(.CheckAuthorization) } } }
+
+@c_fn("gl_app_will_present")
+pub fn on_present(this: ns.Obj, cmd: ns.Sel, center: ns.Obj, note: ns.Obj, handler: ns.Obj) {
+    provide { Mac } {
+        Kit.present(handler)
+    }
+}
+
+// Bonjour
+
+priv fn publish() needs { Mac } {
+    if !system() || (read(true) { a => a.service.is_some() }) { return }
+    let path = read("") { a => std.path.join(a.cfg.dir, "mac.der") }
+    let cert: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return }
+    let name = "GalaxyLink-${std.enc.hex_str(std.crypto.sha256(cert)[0..6])}"
+    let s = Kit.init_service(ns.Rt.alloc(Kit.service_cls()), ns.text("local."), ns.text("_galaxylink._tcp."), ns.text(name), 49387)
+    let .Some(target) = take() { mut a =>
+        a.service = .Some(s)
+        .Some(a.target)
+    } else { return }
+    Kit.set_delegate(s, .Some(target))
+    Kit.publish(s)
+}
+
+priv fn is_service(s: ns.Obj) -> bool needs { Mac } { read(false) { a => a.service == .Some(s) } }
+
+@c_fn("gl_app_published")
+pub fn on_published(this: ns.Obj, cmd: ns.Sel, service: ns.Obj) {
+    provide { Mac } {
+        if is_service(service) { event() { mut c => c.published(true) } }
+    }
+}
+
+@c_fn("gl_app_unpublished")
+pub fn on_unpublished(this: ns.Obj, cmd: ns.Sel, service: ns.Obj, why: Option<ns.Obj>) {
+    provide { Mac } {
+        if is_service(service) { event() { mut c => c.published(false) } }
+    }
+}
+
+// The mobile data worker. Its only output is a small fixed vocabulary, and losing the parent
+// closes its stdin.
+
+priv fn start_worker(id: u64) -> bool needs { Mac } {
+    let .Some(paths) = peek() { a => .Some((a.cfg.helper.clone(), a.cfg.dir.clone())) } else { return false }
+    let task = ns.Rt.new(Kit.task_cls())
+    let input = Kit.pipe(Kit.pipe_cls())
+    let output = Kit.pipe(Kit.pipe_cls())
+    Kit.set_executable(task, Kit.file_url(Kit.url_cls(), ns.text(paths.0)))
+    Kit.set_arguments(task, Pb.one(Pb.array_cls(), ns.text(paths.1)))
+    Kit.set_stdin(task, input)
+    Kit.set_stdout(task, output)
+    Kit.set_stderr(task, Kit.null_device(Kit.handle_cls()))
+    let stdin = ns.Rt.retain(Kit.writer(input))
+    let stdout = ns.Rt.retain(Kit.reader(output))
+    let ended = Kit.given() { _ => ns.main_async(id, Kit.cb_worker_end()) }
+    defer objc.block_release(move ended)
+    let heard = Kit.given() { handle => ns.pooled() { hear(id, handle) } }
+    defer objc.block_release(move heard)
+    Kit.on_exit(task, ended)
+    Kit.on_readable(stdout, heard)
+    edit(()) { mut a =>
+        a.task = .Some(task)
+        a.stdin = .Some(stdin)
+        a.stdout = .Some(stdout)
+        a.said = ""
+    }
+    Kit.launch(task, .None)
+}
+
+/// Runs on a Foundation queue. At end of file the handler must go, or it fires forever.
+priv fn hear(id: u64, handle: ns.Obj) needs { Mac } {
+    let bytes = Bin.copy(Kit.available(handle))
+    if bytes.is_empty() {
+        Kit.stop_reading(handle, .None)
+        return
+    }
+    let text = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "\n" }
+    ns.main_async(std.hot.box_new_shared<Said>(Said { worker: id, text }), Kit.cb_worker_text())
+}
+
+@c_fn("gl_app_worker_text")
+pub fn on_worker_text(ctx: u64) {
+    provide { Mac } {
+        let .Some(s) = std.hot.try_box_into_inner<Said>(ctx) else { return }
+        let words: Vec<str> = edit([]) { mut a =>
+            if a.core.worker != s.worker { return [] }
+            words_of(mut a.said, s.text)
+        }
+        for w in words { event() { mut c => c.worker_said(s.worker, w) } }
+    }
+}
+
+@c_fn("gl_app_worker_end")
+pub fn on_worker_end(id: u64) { provide { Mac } { event() { mut c => c.worker_ended(id) } } }
+
+priv fn stop_worker() needs { Mac } {
+    let task = take() { mut a => std.mem.replace(mut a.task, .None) }
+    let stdin = take() { mut a => std.mem.replace(mut a.stdin, .None) }
+    let stdout = take() { mut a => std.mem.replace(mut a.stdout, .None) }
+    if stdout is .Some(h) {
+        Kit.stop_reading(h, .None)
+        ns.Rt.release(h)
+    }
+    if stdin is .Some(h) {
+        let _ = Kit.close(h, .None)
+        ns.Rt.release(h)
+    }
+    if task is .Some(t) {
+        Kit.forget_exit(t, .None)
+        if Kit.is_running(t) { Kit.kill(t) }
+        ns.Rt.release(t)
+    }
+}
+
+// Phone controls
+
+priv fn perform(choice: state.Choice) needs { Mac } {
+    let ids = try { (std.Uuid.v4()?.text(), std.Uuid.v4()?.text()) } catch { std.os.Errno { .. } => return }
+    let wall = std.sys.Clock.wall().ns / 1_000_000
+    let ready = peek() { a => a.core.controls.perform(choice, wall, ids.0, ids.1) }
+    let .Some(out) = ready else { return }
+    let ok = read(false) { a => a.core.m.connected && !a.core.quitting } && link_send(out.frame)
+    event() { mut c =>
+        let done = c.controls.sent(out.clone(), ok)
+        c.controls_did(move done)
+    }
+}
+
+@c_fn("gl_app_ask")
+pub fn on_ask(ctx: u64) {
+    provide { Mac } {
+        let .Some(q) = take() { mut a => a.asking.pop_front() } else { return }
+        ns.pooled() {
+            let alert = ns.Rt.new(Kit.alert_cls())
+            defer ns.Rt.release(alert)
+            Kit.set_message(alert, ns.text(q.confirm.message))
+            let _ = Kit.add_button(alert, ns.text("Cancel"))
+            Kit.set_destructive(Kit.add_button(alert, ns.text(q.confirm.button)), true)
+            if Kit.run_modal(alert) != SECOND_BUTTON { return }
+            event() { mut c => c.push(.Perform { choice: q.choice.clone() }) }
+        }
+    }
+}
+
+@c_fn("gl_app_terminate")
+pub fn on_terminate(ctx: u64) { provide { Mac } { Kit.terminate(Kit.shared(Kit.app_cls()), .None) } }
+
+// The menu
+
+priv fn is_main(menu: ns.Obj) -> bool needs { Mac } { read(false) { a => a.menu == .Some(menu) } }
+
+@c_fn("gl_app_menu_open")
+pub fn on_menu_open(this: ns.Obj, cmd: ns.Sel, menu: ns.Obj) {
+    provide { Mac } {
+        if !is_main(menu) { return }
+        edit(()) { mut a => a.open = true }
+        rebuild()
+        event() { mut c =>
+            c.push(.CheckAuthorization)
+            c.push(.CountAlerts)
+        }
+    }
+}
+
+@c_fn("gl_app_menu_closed")
+pub fn on_menu_closed(this: ns.Obj, cmd: ns.Sel, menu: ns.Obj) {
+    provide { Mac } {
+        if is_main(menu) { edit(()) { mut a => a.open = false } }
+    }
+}
+
+/// The phone picker and the Web Handoff menu are filled on demand.
+@c_fn("gl_app_menu_update")
+pub fn on_menu_update(this: ns.Obj, cmd: ns.Sel, menu: ns.Obj) {
+    provide { Mac } {
+        if !is_main(menu) { ns.pooled() { fill_lazily(menu, this) } }
+    }
+}
+
+@c_fn("gl_app_row")
+pub fn on_row(this: ns.Obj, cmd: ns.Sel, item: ns.Obj) {
+    provide { Mac } {
+        let id = Kit.tag(item)
+        if id > 0 { event() { mut c => c.click(id.to_u64()) } }
+    }
+}
+
+@c_fn("gl_app_segment")
+pub fn on_segment(this: ns.Obj, cmd: ns.Sel, bar: ns.Obj) {
+    provide { Mac } {
+        let at = Kit.selected_segment(bar)
+        if at < 0 { return }
+        let id = Kit.tag_at(bar, at)
+        if id > 0 { event() { mut c => c.click(id.to_u64()) } }
+    }
+}
+
+// Reports from the other packages
+
+@export("gl_app_link")
+pub fn on_link(kind: u32, line: [u8]) {
+    provide { Mac } {
+        if kind == 0 {
+            event() { mut c => c.link_ready() }
+        } else if kind == 1 {
+            event() { mut c => c.link_changed(line) }
+        } else if kind == 2 {
+            let version = board_version()
+            event() { mut c => c.link_frame(line, now_ms(), version) }
+        } else {
+            event() { mut c => c.link_failed() }
+        }
+    }
+}
+
+@export("gl_app_ble")
+pub fn on_ble(text: [u8]) {
+    provide { Mac } {
+        let s = try { std.text.from_utf8_slice(text)? } catch { std.Malformed { .. } => return }
+        event() { mut c => c.radio(s) }
+    }
+}
+
+@export("gl_app_calls")
+pub fn on_calls() {
+    provide { Mac } {
+        let s = calls.status()
+        event() { mut c => c.calls_changed(s.connected && s.call != "idle") }
+    }
+}
+
+// Lifecycle
+
+/// Same time-limited tests as the menu, for local diagnostics.
+@c_fn("gl_app_signal")
+pub fn on_signal(number: u64) {
+    provide { Mac } {
+        if number == SIGUSR1.to_u64() { event() { mut c => c.test_fallback() } } else { event() { mut c => c.test_link() } }
+    }
+}
+
+priv fn watch_signal(number: i32) needs { Mac } {
+    let _ = Kit.signal(number, 1)
+    // The source lives as long as the app.
+    let .Some(s) = Kit.source(Kit.signal_type(), number.to_u64(), 0, ns.Rt.main_queue()) else { return }
+    Kit.source_context(s, number.to_u64())
+    Kit.source_handler(s, Kit.cb_signal())
+    Kit.resume(s)
+}
+
+@c_fn("gl_app_did_launch")
+pub fn on_launch(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
+    provide { Mac } {
+        let _ = Kit.signal(SIGPIPE, 1)
+        let item = ns.Rt.retain(Kit.status_item(Kit.system_bar(Kit.bar_cls()), -2.0))
+        let menu = ns.Rt.new(Kit.menu_cls())
+        Kit.set_autoenables(menu, false)
+        Kit.set_delegate(menu, .Some(this))
+        edit(()) { mut a =>
+            a.item = .Some(item)
+            a.menu = .Some(menu)
+        }
+        start_features()
+        bind_panel(item, this)
+        Kit.set_services(Kit.shared(Kit.app_cls()), share.services())
+        let workspace = Kit.workspace_center(Kit.workspace(Kit.workspace_cls()))
+        Kit.observe(workspace, this, ns.sel("slept:"), ns.text("NSWorkspaceWillSleepNotification"), .None)
+        Kit.observe(workspace, this, ns.sel("woke:"), ns.text("NSWorkspaceDidWakeNotification"), .None)
+        if system() { calls.start() }
+        if center() is .Some(c) {
+            Kit.set_delegate(c, .Some(this))
+            Kit.set_categories(c, categories())
+        }
+        ask_permission()
+        watch_signal(SIGUSR1)
+        watch_signal(SIGUSR2)
+        let _ = repeating(REFRESH_SECS, "refresh:")
+        event() { mut c => c.launched() }
+        on_refresh(this, cmd, note)
+    }
+}
+
+@c_fn("gl_app_will_quit")
+pub fn on_quit(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) { provide { Mac } { event() { mut c => c.will_quit() } } }
+
+priv fn make_target() -> Option<ns.Obj> needs { Mac } {
+    let .Some(c) = ns.begin("GLApp") else { return .None }
+    for p in ["NSApplicationDelegate", "NSMenuDelegate", "NSWindowDelegate", "NSNetServiceDelegate", "UNUserNotificationCenterDelegate"] { let _ = ns.conform(c, p) }
+    let ok = Kit.add_method(c, ns.sel("applicationDidFinishLaunching:"), Kit.cb_launch(), c"v@:@")
+        && Kit.add_method(c, ns.sel("applicationWillTerminate:"), Kit.cb_quit(), c"v@:@")
+        && Kit.add_method(c, ns.sel("menuWillOpen:"), Kit.cb_menu_open(), c"v@:@")
+        && Kit.add_method(c, ns.sel("menuDidClose:"), Kit.cb_menu_closed(), c"v@:@")
+        && Kit.add_method(c, ns.sel("menuNeedsUpdate:"), Kit.cb_menu_update(), c"v@:@")
+        && Kit.add_method(c, ns.sel("row:"), Kit.cb_row(), c"v@:@")
+        && Kit.add_method(c, ns.sel("clicked:"), Kit.cb_clicked(), c"v@:@")
+        && Kit.add_method(c, ns.sel("slept:"), Kit.cb_sleep(), c"v@:@")
+        && Kit.add_method(c, ns.sel("woke:"), Kit.cb_wake(), c"v@:@")
+        && Kit.add_method3(c, ns.sel("userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:"), Kit.cb_response(), c"v@:@@@?")
+        && Kit.add_method(c, ns.sel("segment:"), Kit.cb_segment(), c"v@:@")
+        && Kit.add_method(c, ns.sel("windowWillClose:"), Kit.cb_window_closing(), c"v@:@")
+        && Kit.add_method(c, ns.sel("poll:"), Kit.cb_poll(), c"v@:@")
+        && Kit.add_method(c, ns.sel("refresh:"), Kit.cb_refresh(), c"v@:@")
+        && Kit.add_method(c, ns.sel("netServiceDidPublish:"), Kit.cb_published(), c"v@:@")
+        && Kit.add_method2(c, ns.sel("netService:didNotPublish:"), Kit.cb_unpublished(), c"v@:@@")
+        && Kit.add_method3(c, ns.sel("userNotificationCenter:willPresentNotification:withCompletionHandler:"), Kit.cb_present(), c"v@:@@@?")
+    if ok { .Some(ns.finish(c)) } else { .None }
+}
+
+priv fn pref(p: ns.Obj, key: str) -> bool needs { Mac } {
+    let k = ns.text(key)
+    Kit.pref(p, k).is_none() || Kit.pref_flag(p, k)
+}
+
+/// Builds the state. Nothing runs until the application finishes launching.
+fn install(move cfg: Config) -> bool needs { Mac } {
+    let .Some(target) = make_target() else { return false }
+    let standard = ns.Rt.retain(Kit.standard(Kit.defaults_cls()))
+    let prefs = if cfg.suite.is_empty() { standard } else { Kit.init_suite(ns.Rt.alloc(Kit.defaults_cls()), ns.text(cfg.suite)) ?? standard }
+    let board = ns.Rt.retain(if cfg.board.is_empty() { Pb.general(Pb.cls()) } else { Pb.named(Pb.cls(), ns.text(cfg.board)) })
+    let m = Model {
+        sync_text: pref(prefs, "SyncText"), sync_alerts: pref(prefs, "SyncAlerts")
+        bluetooth_on: pref(prefs, "UseBluetooth"), mobile_on: pref(prefs, "MobileFallback")
+    }
+    let a = App {
+        core: Core.new(m), cfg: move cfg, target, prefs, board
+        decoder: Kit.serial_queue(c"local.galaxylink.images", .None), asking: std.VecDeque.new()
+    }
+    ns.Rt.cell_set(ns.CELL_APP, std.hot.box_new<App>(move a))
+    true
+}
+
+/// Quits like the menu does, for the smoke test.
+fn quit_after(ms: u64) needs { Mac } { ns.main_after(ms, 0, Kit.cb_terminate()) }
+
+fn launch(move cfg: Config) -> u8 needs { Mac } {
+    let app = Kit.shared(Kit.app_cls())
+    let _ = Kit.set_policy(app, 1)
+    if !install(move cfg) { return 1 }
+    let .Some(target) = peek() { a => .Some(a.target) } else { return 1 }
+    Kit.set_delegate(app, .Some(target))
+    Kit.run(app)
+    0
+}

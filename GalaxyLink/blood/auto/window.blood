@@ -1,0 +1,198 @@
+/// When playback may be paused for a call, and which paused playback is still ours to resume.
+/// The clock is an argument, in seconds of uptime.
+namespace auto
+
+@derive(Copy, Eq, Show)
+enum Transition { Nothing, Pause, Resume, Abandon }
+
+/// Each source that reported a call must confirm idle. Losing a route or the hands-free connection
+/// is not evidence that the call ended.
+@derive(Copy)
+struct CallWindow {
+    /// Whether the phone, then hands-free, last reported something other than idle.
+    priv blockers: [bool; 2] = [false, false]
+    priv started: Option<f64> = .None
+    priv quiet: Option<f64> = .None
+    priv missing: Option<f64> = .None
+}
+
+fn CallWindow.in_call(w: CallWindow) -> bool { w.started.is_some() }
+
+priv fn CallWindow.blocked(w: CallWindow) -> bool { w.blockers[0] || w.blockers[1] }
+
+/// Apple event replies can arrive after an idle or disconnected update.
+fn CallWindow.can_pause(w: CallWindow) -> bool { w.in_call() && w.blocked() && w.missing.is_none() }
+
+priv fn idle(feed: Option<str>) -> bool { if feed is .Some(v) { v == "idle" } else { false } }
+priv fn ringing(feed: Option<str>) -> bool { if feed is .Some(v) { v == "ringing" } else { false } }
+
+fn CallWindow.can_resume(w: CallWindow, phone: Option<str>, hands_free: Option<str>) -> bool {
+    !w.in_call() && (phone.is_some() || hands_free.is_some())
+        && (phone.is_none() || idle(phone)) && (hands_free.is_none() || idle(hands_free))
+}
+
+fn CallWindow.sample(mut w: CallWindow, phone: Option<str>, hands_free: Option<str>, now: f64) -> Transition {
+    let beginning = !w.in_call()
+    if beginning {
+        // Never take ownership of a call that was already active or was dialed.
+        if !ringing(phone) && !ringing(hands_free) { return .Nothing }
+        w.started = .Some(now)
+    }
+    if phone.is_some() { w.blockers[0] = !idle(phone) }
+    if hands_free.is_some() { w.blockers[1] = !idle(hands_free) }
+    let lost = (w.blockers[0] && phone.is_none()) || (w.blockers[1] && hands_free.is_none())
+    w.missing = if lost { .Some(w.missing ?? now) } else { .None }
+    if now - (w.started ?? now) > 14_400.0 || now - (w.missing ?? now) >= 60.0 {
+        w = CallWindow {}
+        return .Abandon
+    }
+    if w.blocked() || !(idle(phone) || idle(hands_free)) {
+        w.quiet = .None
+        return if beginning { .Pause } else { .Nothing }
+    }
+    // Bridge the gap between an incoming alert and the active-call state.
+    let quiet = w.quiet ?? now
+    w.quiet = .Some(quiet)
+    if now - quiet < 2.0 { return .Nothing }
+    w = CallWindow {}
+    .Resume
+}
+
+/// What a player was playing when it was paused. It belongs to one running process and one call.
+@derive(Copy, Eq, Show)
+struct Receipt { fingerprint: [u8; 32], position: f64 }
+
+@derive(Copy, Eq, Show)
+enum Playback { Playing, Paused, Other }
+
+/// How a player was paused, and so how it may be resumed.
+@derive(Eq, Show)
+enum Hold { Native(Receipt), Browser(str) }
+
+@derive(Copy, Eq, Show)
+enum Kind { Music, Tv, Spotify, Safari, Chrome, Brave, Edge }
+
+const NATIVE: [Kind; 3] = [.Music, .Tv, .Spotify]
+const WEB: [Kind; 4] = [.Safari, .Chrome, .Brave, .Edge]
+
+fn Kind.bundle(k: Kind) -> str {
+    match k {
+        .Music => "com.apple.Music"
+        .Tv => "com.apple.TV"
+        .Spotify => "com.spotify.client"
+        .Safari => "com.apple.Safari"
+        .Chrome => "com.google.Chrome"
+        .Brave => "com.brave.Browser"
+        .Edge => "com.microsoft.edgemac"
+    }
+}
+
+fn Kind.is_browser(k: Kind) -> bool { k is .Safari | .Chrome | .Brave | .Edge }
+
+/// One already running process. `app` is a retained `NSRunningApplication`.
+@derive(Copy)
+struct Player { app: ns.Obj, pid: i32, kind: Kind }
+
+struct Held { player: Player, hold: Hold }
+
+/// The only ways this package touches a player. Tests replace it, so no event leaves the process.
+service Remote {
+    fn gone(p: Player) -> bool
+    /// Asking shows the Automation prompt, so do it only for a click in the menu.
+    fn permitted(p: Player, ask: bool) -> bool
+    fn playback(p: Player) -> Playback
+    fn receipt(p: Player) -> Option<Receipt>
+    fn pause(p: Player) -> bool
+    fn play(p: Player)
+    /// Runs a script in the front tab, answering whether it reported `paused`.
+    fn web(p: Player, script: str) -> bool
+    /// A fresh name for one browser hold.
+    fn nonce() -> str
+    /// Whether the call that started this work still allows it. Asks the main thread.
+    fn current() -> bool
+}
+
+priv fn near(a: f64, b: f64, limit: f64) -> bool { a - b < limit && b - a < limit }
+
+/// Pauses a player that is certainly playing, and proves that this command paused it.
+fn pause_native(p: Player) -> Option<Receipt> needs { Remote } {
+    if Remote.playback(p) != .Playing { return .None }
+    let .Some(before) = Remote.receipt(p) else { return .None }
+    if Remote.playback(p) != .Playing || !Remote.current() || !Remote.pause(p) { return .None }
+    if Remote.playback(p) != .Paused { return .None }
+    let .Some(after) = Remote.receipt(p) else { return .None }
+    let moved = after.position - before.position
+    if after.fingerprint != before.fingerprint || moved > 2.0 || moved < -2.0 { return .None }
+    .Some(after)
+}
+
+/// Whether nobody touched the player since: the same track, still paused, at the same place.
+fn may_resume(p: Player, r: Receipt) -> bool needs { Remote } {
+    if Remote.playback(p) != .Paused { return false }
+    let .Some(now) = Remote.receipt(p) else { return false }
+    now.fingerprint == r.fingerprint && near(now.position, r.position, 0.15) && Remote.playback(p) == .Paused
+}
+
+fn pause_one(p: Player) -> Option<Hold> needs { Remote } {
+    if !p.kind.is_browser() {
+        return match pause_native(p) { .Some(r) => .Some(.Native(r)), .None => .None }
+    }
+    let nonce = Remote.nonce()
+    if Remote.current() && Remote.web(p, pause_script(nonce)) { .Some(.Browser(nonce)) } else { .None }
+}
+
+/// Pauses what is playing. The flag says that some open player has not allowed Automation.
+fn pause_all(players: [Player]) -> (Vec<Held>, bool) needs { Remote } {
+    let held: Vec<Held> = []
+    let denied = false
+    for p in players {
+        if !Remote.current() { continue }
+        if !Remote.permitted(p, false) {
+            denied = true
+            continue
+        }
+        if pause_one(p) is .Some(hold) { held.push(Held { player: p, hold: hold.clone() }) }
+    }
+    (held, denied)
+}
+
+fn resume_all(held: Vec<Held>) needs { Remote } {
+    for h in held {
+        if !Remote.current() || Remote.gone(h.player) || !Remote.permitted(h.player, false) { continue }
+        match h.hold {
+            .Browser(nonce) => if Remote.current() { let _ = Remote.web(h.player, resume_script(nonce)) }
+            .Native(r) => if may_resume(h.player, r) && Remote.current() { Remote.play(h.player) }
+        }
+    }
+}
+
+/// Browser ownership lives in the page itself. Navigation, changing the source, seeking or playing
+/// by hand cancels it. No page data comes back.
+fn pause_script(nonce: str) -> str {
+    r#"(() => {
+  const tag = 'galaxy-link-NONCE';
+  let held = false;
+  for (const media of document.querySelectorAll('audio,video')) {
+    if (media.srcObject || media.paused || media.ended || media.muted ||
+        media.volume === 0 || media.readyState < 2) continue;
+    media.pause();
+    if (!media.paused) continue;
+    const at = media.currentTime;
+    const abort = new AbortController();
+    const timer = setTimeout(cancel, 14400000);
+    function cancel() { clearTimeout(timer); abort.abort(); }
+    for (const name of ['play','ended','emptied','loadstart','seeking','error','abort']) {
+      media.addEventListener(name, cancel, {signal:abort.signal});
+    }
+    document.addEventListener(tag, () => {
+      cancel();
+      if (media.isConnected && media.paused && !media.ended && !media.srcObject &&
+          Math.abs(media.currentTime - at) < 0.15) media.play().catch(() => {});
+    }, {signal:abort.signal});
+    held = true;
+  }
+  return held ? 'paused' : 'idle';
+})()"#.replace("NONCE", nonce)
+}
+
+fn resume_script(nonce: str) -> str { "document.dispatchEvent(new Event('galaxy-link-$nonce'))" }

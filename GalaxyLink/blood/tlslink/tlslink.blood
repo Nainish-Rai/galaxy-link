@@ -1,0 +1,307 @@
+/// The private Wi-Fi, Bluetooth and direct transport. One authenticated phone, one session per
+/// medium, and only the preferred session carries content. Everything runs on the main queue.
+namespace tlslink
+
+@derive(Copy)
+@repr(transparent) pub struct Conn { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) pub struct Listener { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) pub struct TlsOptions { priv raw: u64 }
+
+pub extern service Nw {
+    priv fn identity(cert: [u8], key: [u8]) -> Option<Identity> = "gl_nw_identity"
+    priv fn point(cert: [u8], mut out: [u8]) -> bool = "gl_nw_point"
+    priv fn release_identity(i: Identity) = "gl_nw_release_identity"
+    priv fn listen(i: Identity, port: u16, loopback: bool, id: u64) -> Option<Listener> = "gl_nw_listen"
+    priv fn unlisten(l: Listener) = "gl_nw_unlisten"
+    priv fn start(c: Conn, id: u64) = "gl_nw_start"
+    priv fn refuse(c: Conn) = "gl_nw_refuse"
+    priv fn close(c: Conn, graceful: bool) = "gl_nw_close"
+    priv fn read(c: Conn, id: u64) = "gl_nw_read"
+    priv fn send(c: Conn, id: u64, data: [u8]) = "gl_nw_send"
+    priv fn session(c: Conn) -> u32 = "gl_nw_session"
+    priv fn remote(c: Conn) -> u32 = "gl_nw_remote"
+    priv fn local(c: Conn) -> u32 = "gl_nw_local"
+    priv fn nets(mut out: [u32]) -> u64 = "gl_nw_nets"
+    priv fn require_verify(o: TlsOptions) = "gl_nw_require_verify"
+    priv fn min_version(o: TlsOptions, v: u16) = "sec_protocol_options_set_min_tls_protocol_version"
+    priv fn max_version(o: TlsOptions, v: u16) = "sec_protocol_options_set_max_tls_protocol_version"
+    priv fn set_identity(o: TlsOptions, i: Identity) = "sec_protocol_options_set_local_identity"
+    priv fn require_peer(o: TlsOptions, on: bool) = "sec_protocol_options_set_peer_authentication_required"
+    priv fn tickets(o: TlsOptions, on: bool) = "sec_protocol_options_set_tls_tickets_enabled"
+    priv fn resumption(o: TlsOptions, on: bool) = "sec_protocol_options_set_tls_resumption_enabled"
+    priv fn offer(o: TlsOptions, protocol: std.ffi.CStr) = "sec_protocol_options_add_tls_application_protocol"
+    priv fn negotiated(c: Conn, protocol: std.ffi.CStr) -> bool = "gl_nw_negotiated"
+    priv fn renegotiation(o: TlsOptions, on: bool) = "sec_protocol_options_set_tls_renegotiation_enabled"
+    @c_symbol("gl_link_deadline") priv fn deadline_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_link_stall") priv fn stall_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_link_listen") priv fn listen_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_link_ping") priv fn ping_cb() -> std.ffi.CFn<fn(u64) -> ()>
+    priv fn report(kind: u32, line: [u8]) = "gl_app_link"
+}
+
+priv const TLS13: u16 = 0x0304
+/// Offered in the TLS handshake. Phones older than 2.0 do not know it and keep the 6 s heartbeat.
+priv const IDLE_PROTOCOL: std.ffi.CStr = c"galaxylink-idle/1"
+/// An idle session is pinged on every third tick.
+priv const IDLE_TICKS: u64 = 3
+/// Handshakes and sessions allowed at once on each listener.
+priv const SLOTS: u64 = 8
+/// Attempts to bind a port, 250 ms apart.
+priv const TRIES: u64 = 8
+/// Frames from the app that may wait for the network before `send` refuses more.
+priv const WAITING: u64 = 24
+priv const MS: u64 = 1_000_000
+
+/// Reports to the app.
+priv const READY: u32 = 0
+priv const ROUTE: u32 = 1
+priv const FRAME: u32 = 2
+priv const FAILED: u32 = 3
+
+/// Where to listen: Wi-Fi on every IPv4 address, the two proxies on loopback only.
+@derive(Copy)
+pub struct Ports { pub wifi: u16 = 49387, pub bluetooth: u16 = 49388, pub mobile: u16 = 49389 }
+
+priv struct Peer {
+    id: u64
+    conn: Conn
+    medium: wire.Medium
+    /// Authenticated and announced. Until then nothing is read.
+    open: bool
+    /// The phone agreed to the slower heartbeat.
+    idle: bool
+    /// When silence, or an unfinished handshake, ends the connection.
+    deadline: u64
+    lines: wire.Lines
+    /// Sends the network has not taken yet, and when the oldest one reached the front.
+    unsent: u64
+    front: u64
+    watched: bool
+}
+
+@derive(Copy)
+priv struct Gate {
+    id: u64
+    port: u16
+    listener: Option<Listener>
+    up: bool
+    /// Failed attempts to bind. A listener that is just closing can hold its port for a moment.
+    tries: u64
+}
+
+/// A heartbeat counts ticks from when its first session opened. `timer` names the timer that is
+/// waiting for tick `next`, or is 0. Timers it does not name are out of date.
+@derive(Copy)
+priv struct Beat { timer: u64 = 0, since: u64 = 0, next: u64 = 0 }
+
+priv struct Link {
+    identity: Identity
+    pin: Vec<u8>
+    /// Indexed by `wire.Medium` priority.
+    gates: Vec<Gate>
+    disabled: [bool; 3]
+    routes: wire.Routes
+    peers: Vec<Peer>
+    next: u64
+    announced: bool
+    /// Heartbeats for the two local routes together, and for mobile.
+    beats: [Beat; 2]
+}
+
+priv fn medium(i: u64) -> wire.Medium { if i == 0 { .Wifi } else if i == 1 { .Bluetooth } else { .Mobile } }
+priv fn handshake_ms(m: wire.Medium) -> u64 { if m is .Wifi { 5_000 } else { 15_000 } }
+/// How long a session may go without answering a ping.
+priv fn silence_ms(m: wire.Medium, idle: bool) -> u64 {
+    match m {
+        .Mobile => 60_000
+        _ if idle => IDLE_TICKS * tick_ms(0) + 12_000
+        .Bluetooth => 21_000
+        .Wifi => 16_000
+    }
+}
+priv fn tick_ms(group: u64) -> u64 { if group == 0 { 6_000 } else { 20_000 } }
+/// Both local routes are pinged on the same tick, so an idle phone can sleep in between.
+priv fn ping_due(idle: bool, tick: u64) -> bool { !idle || tick % IDLE_TICKS == 0 }
+
+/// The first tick after `ticks` whole ones on which some session needs a ping.
+priv fn next_tick(ticks: u64, legacy: bool) -> u64 {
+    if legacy { ticks + 1 } else { (ticks / IDLE_TICKS + 1) * IDLE_TICKS }
+}
+
+// The state is taken out for each step and put back before anything reaches the app, because the
+// app may call straight back into this package.
+priv fn take() -> Option<Link> needs { ns.Rt } { std.hot.try_box_take<Link>(ns.Rt.cell_get(ns.CELL_LINK)) }
+priv fn put(move l: Link) needs { ns.Rt } { std.hot.box_put<Link>(ns.Rt.cell_get(ns.CELL_LINK), move l) }
+
+/// Reads the pairing files in `dir` and starts listening. `gl_app_link(0)` follows once the
+/// Wi-Fi and Bluetooth listeners are up. False when the pairing files are unusable.
+pub fn start(dir: str, ports: Ports) -> bool needs { ns.Rt, Nw, std.sys.Fs } {
+    if ns.Rt.cell_get(ns.CELL_LINK) != 0 { return false }
+    let pin = std.sys.Fs.read("$dir/phone.der") catch { std.sys.IoError { .. } => return false }
+    // The pin must be a certificate for the kind of key both sides use.
+    let point: [u8; 65] = [0u8; 65]
+    if !Nw.point(pin, mut point) { return false }
+    let .Some(identity) = load_identity(dir) else { return false }
+    let base = std.perf.now_ns()
+    let l = Link {
+        identity, pin: move pin, gates: [], disabled: [false, false, true], routes: wire.Routes.new(),
+        peers: [], next: base + 8, announced: false, beats: [Beat {}, Beat {}]
+    }
+    let wanted: [u16; 3] = [ports.wifi, ports.bluetooth, ports.mobile]
+    let bound = true
+    for i in 0..3u64 {
+        let id = base + i
+        let listener = Nw.listen(identity, wanted[i], i > 0, id)
+        if listener.is_none() { bound = false }
+        l.gates.push(Gate { id, port: wanted[i], listener, up: false, tries: 0 })
+    }
+    ns.Rt.cell_set(ns.CELL_LINK, std.hot.box_new<Link>(move l))
+    if !bound { stop() }
+    bound
+}
+
+/// Closes every listener and session. Nothing is reported afterwards.
+pub fn stop() needs { ns.Rt, Nw } {
+    let h = ns.Rt.cell_get(ns.CELL_LINK)
+    let .Some(l) = std.hot.try_box_into_inner<Link>(h) else { return }
+    ns.Rt.cell_set(ns.CELL_LINK, 0)
+    for g in l.gates { if g.listener is .Some(x) { Nw.unlisten(x) } }
+    for p in l.peers { Nw.close(p.conn, p.open) }
+    std.mem.volatile_zero(mut l.pin)
+    Nw.release_identity(l.identity)
+}
+
+/// Sends one app message on the active route. False when it is not a valid app message, nothing
+/// is connected, or too much is already waiting.
+pub fn send(frame: [u8]) -> bool needs { ns.Rt, Nw } {
+    let line = if frame.len() > 0 && frame[frame.len() - 1] == '\n' { frame[0..frame.len() - 1] } else { frame }
+    let .Some(f) = wire.frame(line, false) else { return false }
+    // Route switches are `enable`, never content.
+    if f.kind == "wifi" || f.kind == "mobile" { return false }
+    let .Some(l) = take() else { return false }
+    let sent = match find(l, l.routes.active()) {
+        .Some(i) if l.peers[i].unsent < WAITING && carries(l.peers[i].medium, f) => {
+            push(mut l, i, f.data.view_of())
+            true
+        }
+        _ => false
+    }
+    put(move l)
+    sent
+}
+
+/// Allows or closes a route. Bluetooth is controlled by its own service and is always allowed.
+pub fn enable(m: wire.Medium, on: bool) needs { ns.Rt, Nw } {
+    if m is .Bluetooth { return }
+    let .Some(l) = take() else { return }
+    let before = l.routes
+    l.disabled[m.index()] = !on
+    if !on { drop_medium(mut l, m) }
+    finish(move l, before)
+}
+
+/// Whether a route may carry this frame. The route can change after a frame was made, so this is
+/// where a late camera picture is kept off Bluetooth and mobile data, and a large file chunk off
+/// Bluetooth.
+priv fn carries(m: wire.Medium, f: wire.Frame) -> bool {
+    if wire.webcam_message(f.kind) { return m is .Wifi }
+    !(m is .Bluetooth) || f.chunk <= wire.MAX_BLE_CHUNK
+}
+
+/// Makes sure a timer is waiting for the next tick anyone in `group` needs. A session with the
+/// old cadence may shorten a wait that began when only idle ones were open.
+priv fn keep_time(mut l: Link, group: u64) needs { ns.Rt, Nw } {
+    let any = false
+    let legacy = group == 1
+    for p in l.peers {
+        if p.open && (p.medium is .Mobile) == (group == 1) {
+            any = true
+            if !p.idle { legacy = true }
+        }
+    }
+    let b = l.beats[group]
+    if !any {
+        l.beats[group] = Beat {}
+        return
+    }
+    let now = std.perf.now_ns()
+    if b.since == 0 { b.since = now }
+    let step = tick_ms(group) * MS
+    let next = next_tick((now - b.since) / step, legacy)
+    if b.timer != 0 && b.next <= next { return }
+    b.timer = l.next
+    b.next = next
+    l.next += 1
+    l.beats[group] = b
+    ns.main_after((b.since + next * step - now) / MS + 1, b.timer, Nw.ping_cb())
+}
+
+priv fn find(l: Link, id: u64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..l.peers.len() { if l.peers[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn push(mut l: Link, i: u64, data: [u8]) needs { ns.Rt, Nw } {
+    let id = l.peers[i].id
+    if l.peers[i].unsent == 0 { l.peers[i].front = std.perf.now_ns() }
+    l.peers[i].unsent += 1
+    Nw.send(l.peers[i].conn, id, data)
+    if !l.peers[i].watched {
+        l.peers[i].watched = true
+        ns.main_after(4_000, id, Nw.stall_cb())
+    }
+}
+
+/// Forgets a connection and closes it. Its late callbacks no longer match any peer.
+priv fn drop_peer(mut l: Link, id: u64, graceful: bool) needs { Nw } {
+    let .Some(i) = find(l, id) else { return }
+    let p = l.peers.swap_remove(i) catch { std.NotFound { .. } => return }
+    let _ = l.routes.close(p.medium, id)
+    Nw.close(p.conn, graceful && p.open)
+}
+
+priv fn drop_medium(mut l: Link, m: wire.Medium) needs { Nw } {
+    let id = l.routes.get(m)
+    if id != 0 { drop_peer(mut l, id, true) }
+}
+
+/// Tells each peer its role before telling the app, so a probe the app sends in reply always
+/// follows the role. Ends the step: the state is back in its box when the app hears about it.
+priv fn finish(move l: Link, before: wire.Routes) needs { ns.Rt, Nw } {
+    if l.routes == before {
+        put(move l)
+        return
+    }
+    for i in 0..3u64 {
+        let id = l.routes.get(medium(i))
+        if find(l, id) is .Some(at) {
+            let role = l.routes.role(id)
+            push(mut l, at, role)
+        }
+    }
+    let change = l.routes.change(before)
+    put(move l)
+    if change is .Some(line) { Nw.report(ROUTE, line) }
+}
+
+priv fn permitted(m: wire.Medium, local: u32, remote: u32) -> bool needs { Nw } {
+    if m is .Wifi {
+        // Read the interfaces each time to survive network changes.
+        wire.same_lan(local, remote, interfaces())
+    } else { remote >> 24 == 127 }
+}
+
+priv fn interfaces() -> Vec<wire.Net> needs { Nw } {
+    let words: [u32; 128] = [0u32; 128]
+    let n = Nw.nets(mut words)
+    let out: Vec<wire.Net> = []
+    loop (i: u64 = 0) {
+        if i + 2 > n { break }
+        out.push(wire.Net { addr: words[i], prefix: words[i + 1].popcount() })
+        continue(i + 2)
+    }
+    out
+}

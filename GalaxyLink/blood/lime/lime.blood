@@ -1,0 +1,215 @@
+/// Galaxy Link's look: Apple system colors, Hanken Grotesk, and two drawn controls.
+///
+/// Main thread only. Everything here returns an autoreleased or permanent object: add a view to a
+/// parent, or `ns.Rt.retain` it, before the current autorelease pool ends. Callers provide
+/// `lime.Ui`.
+///
+/// ```
+/// let card = lime.surface(.Surface, 16.0)
+/// let go = lime.button("Send files", .Primary, target, ns.sel("press:"))
+/// lime.Kit.set_frame(go, ns.rect(40.0, 184.0, 272.0, 40.0))
+/// lime.Kit.add_subview(card, go)
+/// ```
+///
+/// Colors follow the appearance of whatever draws them, so an open panel changes with the system.
+/// To draw something new, subclass with `surface_sub` or `button_sub` and add your own methods.
+namespace lime
+
+/// What a caller must provide.
+pub bundle Ui = { ns.Rt, Kit, objc.BlockSys, objc.DarwinBlockRuntime }
+
+/// Color roles. `Fg`, `Disabled`, `Wash`, `Line` and `Danger` are AppKit's own.
+@derive(Copy, Eq, Show)
+pub enum Role {
+    Page, Surface, Surface2, Surface3, Raised, Fg, Fg2, Fg3, Disabled,
+    Accent, AccentHover, AccentActive, Wash, Line, Success, Danger, Clear,
+}
+pub const ACCENT_LINE: Role = .Accent
+pub const INK: Role = .Fg
+pub const ON_ACCENT: Role = .Page
+
+@derive(Copy, Eq, Show)
+pub enum Weight { Regular, Medium, Semibold }
+
+@derive(Copy, Eq, Show)
+pub enum Style { Primary, Secondary, Ghost, Ink }
+
+struct State {
+    colors: Vec<Option<ns.Obj>>
+    fonts: Vec<Font>
+    /// The registered family's descriptor. The outer `None` means it was not looked up yet.
+    family: Option<Option<ns.Obj>> = .None
+}
+struct Font { size: f64, weight: Weight, font: ns.Obj }
+
+priv const ROLES: u64 = 17
+
+/// Classes and caches, made on first use.
+priv fn cell() -> u64 needs { ns.Rt, Kit } {
+    let h = ns.Rt.cell_get(ns.CELL_LIME)
+    if h != 0 { return h }
+    let made = std.hot.box_new<State>(State { colors: Vec.filled<Option<ns.Obj>>(ROLES, Option.None), fonts: [] })
+    ns.Rt.cell_set(ns.CELL_LIME, made)
+    define_views()
+    made
+}
+
+/// Light and dark sRGB. The grays are Apple's, with an increased-contrast blue for small labels.
+/// They stay independent of the user's own accent color.
+priv fn hex(r: Role) -> Option<(u32, u32)> {
+    match r {
+        .Page => .Some((0xffffff, 0x000000))
+        .Surface => .Some((0xf2f2f7, 0x1c1c1e))
+        .Surface2 => .Some((0xe5e5ea, 0x2c2c2e))
+        .Surface3 => .Some((0xd1d1d6, 0x3a3a3c))
+        .Raised => .Some((0xffffff, 0x242426))
+        .Fg2 => .Some((0x48484a, 0xd1d1d6))
+        .Fg3 => .Some((0x636366, 0xaeaeb2))
+        .Accent => .Some((0x1e6ef4, 0x5cb8ff))
+        .AccentHover => .Some((0x0072de, 0x6dd9ff))
+        .AccentActive => .Some((0x564ade, 0x0091ff))
+        .Success => .Some((0x008932, 0x4ad968))
+        _ => .None
+    }
+}
+
+priv fn index(r: Role) -> u64 {
+    match r {
+        .Page => 0, .Surface => 1, .Surface2 => 2, .Surface3 => 3, .Raised => 4, .Fg => 5, .Fg2 => 6, .Fg3 => 7,
+        .Disabled => 8, .Accent => 9, .AccentHover => 10, .AccentActive => 11, .Wash => 12, .Line => 13,
+        .Success => 14, .Danger => 15, .Clear => 16,
+    }
+}
+priv const BY_INDEX: [Role; 17] = [
+    .Page, .Surface, .Surface2, .Surface3, .Raised, .Fg, .Fg2, .Fg3, .Disabled, .Accent, .AccentHover,
+    .AccentActive, .Wash, .Line, .Success, .Danger, .Clear,
+]
+
+priv fn part(n: u32) -> f64 { (n & 255).to_f64() / 255.0 }
+priv fn srgb(v: u32) -> ns.Obj needs { Kit } {
+    Kit.srgb(Kit.color_cls(), part(v >> 16), part(v >> 8), part(v), 1.0)
+}
+
+/// A color for `role`. It lives as long as the process.
+pub fn color(role: Role) -> ns.Obj needs { Ui } {
+    let h = cell()
+    let had = std.hot.try_with_box<State, Option<ns.Obj>>(h) { s => s.colors[index(role)] } ?? Option.None
+    if had is .Some(c) { return c }
+    let made = ns.Rt.retain(make_color(role))
+    let _ = std.hot.try_with_box_mut<State, bool>(h) { mut s =>
+        s.colors[index(role)] = .Some(made)
+        true
+    }
+    made
+}
+
+priv fn make_color(role: Role) -> ns.Obj needs { Ui } {
+    let c = Kit.color_cls()
+    match role {
+        .Fg => Kit.label_color(c)
+        .Disabled => Kit.disabled_color(c)
+        .Wash => Kit.wash_color(c)
+        .Line => Kit.line_color(c)
+        .Danger => Kit.red_color(c)
+        .Clear => Kit.clear_color(c)
+        _ => {
+            let pair = hex(role) ?? (0, 0)
+            let light = ns.Rt.retain(srgb(pair.0))
+            let dark = ns.Rt.retain(srgb(pair.1))
+            let pick = Kit.provider() { appearance => if is_dark(appearance) { dark } else { light } }
+            // AppKit copies the block, and the color keeps that copy for the life of the process.
+            defer objc.block_release(move pick)
+            Kit.dynamic(c, .None, pick)
+        }
+    }
+}
+
+priv fn is_dark(appearance: ns.Obj) -> bool needs { ns.Rt, Kit } {
+    let names = pair(ns.text("NSAppearanceNameAqua"), ns.text("NSAppearanceNameDarkAqua"))
+    match Kit.best_match(appearance, names) { .Some(n) => ns.str_of(n) == "NSAppearanceNameDarkAqua", .None => false }
+}
+
+/// Hanken Grotesk from the bundle, or the system font if it is missing.
+pub fn font(size: f64, weight: Weight) -> ns.Obj needs { Ui } {
+    let h = cell()
+    let had = std.hot.try_with_box<State, Option<ns.Obj>>(h) { s =>
+        for f in s.fonts { if f.size == size && f.weight == weight { return .Some(f.font) } }
+        .None
+    } ?? Option.None
+    if had is .Some(f) { return f }
+    let made = ns.Rt.retain(make_font(size, weight))
+    let _ = std.hot.try_with_box_mut<State, bool>(h) { mut s =>
+        s.fonts.push(Font { size, weight, font: made })
+        true
+    }
+    made
+}
+
+/// The `wght` axis tag.
+priv const WEIGHT_AXIS: i64 = 0x77676874
+
+priv fn make_font(size: f64, weight: Weight) -> ns.Obj needs { Ui } {
+    if family() is .Some(d) {
+        let value: i64 = match weight { .Regular => 400, .Medium => 500, .Semibold => 600 }
+        let axis = Kit.dict_one(Kit.dict_cls(), Kit.number(Kit.number_cls(), value), Kit.number(Kit.number_cls(), WEIGHT_AXIS))
+        let wide = Kit.with_attributes(d, Kit.dict_one(Kit.dict_cls(), axis, ns.text("NSCTFontVariationAttribute")))
+        if Kit.font_from(Kit.font_cls(), wide, size) is .Some(f) { return f }
+    }
+    // NSFontWeightRegular, Medium and Semibold.
+    Kit.system_font(Kit.font_cls(), size, match weight { .Regular => 0.0, .Medium => 0.23, .Semibold => 0.3 })
+}
+
+priv fn family() -> Option<ns.Obj> needs { Ui } {
+    let h = cell()
+    let known = std.hot.try_with_box<State, Option<Option<ns.Obj>>>(h) { s => s.family } ?? Option.None
+    if known is .Some(f) { return f }
+    let found: Option<ns.Obj> = match load_family() { .Some(d) => .Some(ns.Rt.retain(d)), .None => .None }
+    let _ = std.hot.try_with_box_mut<State, bool>(h) { mut s =>
+        s.family = .Some(found)
+        true
+    }
+    found
+}
+
+priv fn load_family() -> Option<ns.Obj> needs { Ui } {
+    let main = Kit.main_bundle(Kit.bundle_cls())
+    let url: Option<ns.Obj> = match Kit.resource(main, ns.text("HankenGrotesk"), ns.text("ttf")) {
+        .Some(u) => .Some(u)
+        // Command-line view tests run without a bundle, from the project directory.
+        .None => if Kit.bundle_id(main) is .None { .Some(Kit.file_url(Kit.url_cls(), ns.text("brand/HankenGrotesk.ttf"))) } else { .None }
+    }
+    let .Some(u) = url else { return .None }
+    // Blood's own tests run one level deeper.
+    if !Kit.register_fonts(u, 1, .None) && Kit.bundle_id(main) is .None {
+        let _ = Kit.register_fonts(Kit.file_url(Kit.url_cls(), ns.text("../brand/HankenGrotesk.ttf")), 1, .None)
+    }
+    match Kit.font_named(Kit.font_cls(), ns.text("HankenGrotesk-Regular"), 14.0) {
+        .Some(f) => .Some(Kit.descriptor(f))
+        .None => .None
+    }
+}
+
+/// An SF Symbol at a point size, without a description.
+pub fn symbol(name: str, size: f64) -> Option<ns.Obj> needs { Ui } {
+    let .Some(i) = Kit.symbol(Kit.image_cls(), ns.text(name), .None) else { return .None }
+    Kit.configured(i, Kit.point_size(Kit.symbol_config_cls(), size, 0.0))
+}
+
+/// A one-line label that truncates.
+pub fn label(value: str, size: f64, weight: Weight, role: Role) -> ns.Obj needs { Ui } {
+    let l = plain_label(value, size, weight, role)
+    Kit.line_break(l, TRUNCATE_TAIL)
+    Kit.max_lines(l, 1)
+    l
+}
+
+/// `NSTextField(labelWithString:)` with only its font and color set.
+pub fn plain_label(value: str, size: f64, weight: Weight, role: Role) -> ns.Obj needs { Ui } {
+    let l = Kit.label(Kit.field_cls(), ns.text(value))
+    Kit.set_font(l, font(size, weight))
+    Kit.text_color(l, color(role))
+    l
+}
+
+pub const TRUNCATE_TAIL: u64 = 4
+pub const WORD_WRAP: u64 = 0

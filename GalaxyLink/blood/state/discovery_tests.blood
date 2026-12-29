@@ -1,0 +1,93 @@
+/// Expected values were printed by `direct/signal.go` with the key `i * 7 + 1`.
+namespace state
+
+priv fn key() -> Vec<u8> {
+    let k: Vec<u8> = []
+    for i in 0..32u64 { k.push((i * 7 + 1).to_u8()) }
+    k
+}
+priv fn blank() -> Discovery { Discovery { mac: true, mac_id: "", phone_id: "", sign: [0u8; 32] } }
+priv fn mac() -> Discovery { Discovery.new(key(), true) ?? blank() }
+priv fn phone() -> Discovery { Discovery.new(key(), false) ?? blank() }
+/// What the server delivers: the sender's envelope with `src` added.
+priv fn delivered(d: Discovery, sent: str) -> str { sent.replace(",\"payload\"", ",\"src\":\"${d.id()}\",\"payload\"") }
+
+test "identities and keys match Go" {
+    assert mac().id() == "f1185f3d5562edbbf272a78f5c914309" && phone().peer_id() == mac().id()
+    assert phone().id() == "04340ac165a4a2faac6ce7ee1085b5f5" && mac().peer_id() == phone().id()
+    assert std.enc.hex_32(mac().sign) == "c8624aff6d89922da2579c2a376f3de6e23cca220e5132dc0d36f80711748efb"
+    assert Discovery.new([1u8, 2], true) is .None
+}
+
+test "proofs match Go" {
+    let sdp = "v=0\r\ns=<&> \"é\"\r\n"
+    for (at, want) in [
+        (0i64, "41e5835a46c53a84a20a0a1b58fb25c6feed921689396676b8fb982393e09784"),
+        (951782400, "90ee884f9e1e1c34e21413ddfbde599b355f566cdde9a4ade994373f3d837246"),
+        (1798403996, "3f94ce36d5672894a3a5385405f0c75fb770e44b5c68114450183c0ec2aadeb5"),
+        (4102444799, "6bead992a53a1f65e44eed1b0109c65437fd792e6323ae6fde8d0f66a4dfbcc2"),
+    ] {
+        let .Some(p) = sign_packet(mac(), .Offer, "dc_SAMPLE", at, sdp) else { assert false; return }
+        assert std.enc.hex_32(p) == want
+    }
+    assert sign_packet(mac(), .Offer, "dc_SAMPLE", -1, sdp) is .None
+    assert sign_packet(mac(), .Offer, "dc_SAMPLE", std.i64.MAX, sdp) is .None
+}
+
+test "an envelope written by Go is accepted, and ours has the same shape" {
+    let go = "{\"type\":\"OFFER\",\"src\":\"04340ac165a4a2faac6ce7ee1085b5f5\",\"dst\":\"f1185f3d5562edbbf272a78f5c914309\",\"payload\":{\"connectionId\":\"dc_SAMPLE\",\"sdp\":{\"type\":\"offer\",\"sdp\":\"v=0\\r\\ns=\\u003c\\u0026\\u003e \\\"é\\\"\\r\\n\"},\"at\":1798403996,\"proof\":\"3f94ce36d5672894a3a5385405f0c75fb770e44b5c68114450183c0ec2aadeb5\",\"type\":\"data\",\"label\":\"galaxylink\",\"serialization\":\"raw\",\"reliable\":true}}"
+    let sdp = "v=0\r\ns=<&> \"é\"\r\n"
+    assert mac().decode(go, .Offer, "", 1798403996) == .Accept { id: "dc_SAMPLE", sdp: sdp.clone() }
+    let ours = phone().encode(.Offer, "dc_SAMPLE", sdp, 1798403996)
+    let unescaped = go.replace("\\u003c", "<").replace("\\u0026", "&").replace("\\u003e", ">").replace("\"src\":\"04340ac165a4a2faac6ce7ee1085b5f5\",", "")
+    assert ours == unescaped
+}
+
+test "bound discovery" {
+    let t: i64 = 1798403996
+    let sent = delivered(phone(), phone().encode(.Answer, "dc_sample", "answer", t))
+    assert mac().decode(sent, .Answer, "dc_sample", t) is .Accept { .. }
+    // Wrong request, direction, sender, age, content or key.
+    assert mac().decode(sent, .Answer, "dc_wrong", t) is .Ignore
+    assert mac().decode(sent, .Offer, "dc_sample", t) is .Ignore
+    assert phone().decode(sent, .Answer, "dc_sample", t) is .Ignore
+    assert mac().decode(sent, .Answer, "dc_sample", t + 49) is .Accept { .. }
+    assert mac().decode(sent, .Answer, "dc_sample", t + 50) is .Ignore
+    assert mac().decode(sent, .Answer, "dc_sample", t - 29) is .Accept { .. }
+    assert mac().decode(sent, .Answer, "dc_sample", t - 30) is .Ignore
+    assert mac().decode(sent.replace(":\"answer\"}", ":\"answerchanged\"}"), .Answer, "dc_sample", t) is .Ignore
+    assert mac().decode(sent.replace("\"proof\":\"", "\"proof\":\"0"), .Answer, "dc_sample", t) is .Ignore
+    assert mac().decode(sent.replace("\"proof\"", "\"other\""), .Answer, "dc_sample", t) is .Ignore
+    let .Some(stranger) = Discovery.new([7u8; 32], true) else { assert false; return }
+    assert stranger.decode(sent, .Answer, "dc_sample", t) is .Ignore
+    let short = delivered(phone(), phone().encode(.Answer, "dc_", "answer", t))
+    assert mac().decode(short, .Answer, "", t) is .Ignore
+}
+
+test "server messages" {
+    for text in ["{\"type\":\"EXPIRE\"}", "{\"type\":\"ERROR\",\"payload\":{\"msg\":\"x\"}}", "nonsense", "", "[]"] {
+        assert mac().decode(text, .Offer, "", 0) is .Closed
+    }
+    assert mac().decode("{\"type\":\"LEAVE\",\"src\":\"x\"}", .Offer, "", 0) is .Ignore
+}
+
+test "candidate filter matches Go" {
+    let raw = "v=0\r\na=candidate:1 1 udp 1 192.168.9.1 1234 typ host\r\na=candidate:2 1 udp  2 203.0.113.2 4321 typ srflx raddr 192.168.1.2 rport 12345\r\na=candidate:3 1 udp 3 203.0.113.1 1234 typ relay\r\na=candidate:4 1\r\na=end-of-candidates\r\n"
+    assert public_sdp(raw) == "v=0\r\na=candidate:2 1 udp 2 203.0.113.2 4321 typ srflx raddr 0.0.0.0 rport 0\r\na=end-of-candidates\r\n"
+}
+
+test "public address rules match Go" {
+    for ip in ["203.0.113.2", "172.15.0.1", "172.32.0.1", "100.64.0.1", "240.0.0.1", "2001:db8::1", "::ffff:8.8.8.8", "2001:4860:4860::8888", "::8.8.8.8"] {
+        assert public_ip(ip)
+    }
+    for ip in ["10.1.2.3", "172.16.0.1", "192.168.0.1", "127.0.0.1", "169.254.1.1", "224.0.0.1", "255.255.255.255", "0.0.0.0", "fd00::1", "fe80::1", "ff02::1", "::1", "::", "::ffff:192.168.1.1", "::ffff:0:0", "fe80::1%en0", "abc.local", "01.2.3.4", "1.2.3", ""] {
+        assert !public_ip(ip)
+    }
+}
+
+test "a candidate hidden behind a bare line break is dropped" {
+    let clean = "v=0\r\na=mid:0"
+    assert public_sdp(clean) == clean
+    assert public_sdp("v=0\r\na=x\na=candidate:1 1 udp 1 10.0.0.1 9 typ host\r\na=mid:0") == clean
+    assert public_sdp("v=0\r\na=x\ra=candidate:1 1 udp 1 evil.example 9 typ host\r\na=mid:0") == clean
+}

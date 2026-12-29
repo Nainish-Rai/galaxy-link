@@ -1,0 +1,38 @@
+namespace ns
+
+extern service ViewOps {
+    @objc_class("NSView") fn view() -> Cls
+    @objc("initWithFrame:") fn init(v: Obj, move r: Rect) -> Obj
+    @objc("isFlipped") fn flipped(v: Obj) -> bool
+    @objc("frame") fn frame(v: Obj) -> Rect
+    @objc_super("frame") fn super_frame(v: Obj, current: Cls) -> Rect
+    @c_symbol("gl_ns_test_flipped") fn cb_flipped() -> std.ffi.CFn<fn(Obj, Sel) -> bool>
+    @c_symbol("gl_ns_test_frame") fn cb_frame() -> std.ffi.CFn<fn(Obj, Sel) -> Rect>
+    fn add_flag(c: Cls, s: Sel, f: std.ffi.CFn<fn(Obj, Sel) -> bool>, t: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_rect(c: Cls, s: Sel, f: std.ffi.CFn<fn(Obj, Sel) -> Rect>, t: std.ffi.CStr) -> bool = "class_addMethod"
+}
+
+@c_fn("gl_ns_test_flipped")
+pub fn test_flipped(this: Obj, cmd: Sel) -> bool { true }
+
+@c_fn("gl_ns_test_frame")
+pub fn test_frame(this: Obj, cmd: Sel) -> Rect { 
+    provide { Rt, ViewOps } {
+        // `current` is the class this method belongs to, not the receiver's class.
+        let .Some(c) = class_named("GLNsTestView") else { return rect(0.0, 0.0, 0.0, 0.0) }
+        ViewOps.super_frame(this, c).inset(1.0, 2.0)
+    }
+ }
+
+test "a view subclass overrides methods, passes rectangles by value and calls super" {
+    provide { Rt, ViewOps } {
+        let .Some(c) = begin_sub("NSView", "GLNsTestView") else { assert false; return }
+        assert ViewOps.add_flag(c, sel("isFlipped"), ViewOps.cb_flipped(), c"B@:")
+        assert ViewOps.add_rect(c, sel("frame"), ViewOps.cb_frame(), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+        register(c)
+        let v = ViewOps.init(Rt.alloc(c), rect(5.0, 6.0, 100.0, 50.0))
+        assert ViewOps.flipped(v)
+        assert ViewOps.frame(v) == rect(6.0, 8.0, 98.0, 46.0)
+        Rt.release(v)
+    }
+}

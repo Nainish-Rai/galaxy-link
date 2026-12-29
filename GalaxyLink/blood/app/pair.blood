@@ -1,0 +1,201 @@
+/// The window that pairs a phone. `pairing` owns every decision. This shows its `View` and passes
+/// on the owner's clicks.
+namespace app
+
+priv const WIDE: f64 = 400.0
+priv const TALL: f64 = 540.0
+priv const EDGE: f64 = 32.0
+/// The code on screen, in points. Twice as many pixels are drawn.
+priv const CODE_SIZE: f64 = 260.0
+
+@derive(Copy)
+struct PairViews {
+    window: ns.Obj, title: ns.Obj, card: ns.Obj, code: ns.Obj, digits: ns.Obj, body: ns.Obj, foot: ns.Obj, yes: ns.Obj, no: ns.Obj
+}
+
+priv fn PairViews.each(w: PairViews, f: |ns.Obj| -> ()) {
+    for v in [w.title, w.card, w.code, w.digits, w.body, w.foot, w.yes, w.no] { f(v) }
+}
+
+/// What the window says for a view. `yes` and `no` are button titles, empty when hidden.
+@derive(Eq, Show)
+struct PairWords { title: str, body: str, foot: str = "", digits: str = "", yes: str = "", no: str = "", act: u64 = 0, icon: str = "" }
+
+/// A long name would push the end of the title out of the window.
+priv fn title_name(name: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for x in name.chars() {
+        if n == 20 { return "${out.trim()}…" }
+        out.push_char(x)
+        n += 1
+    }
+    out
+}
+
+fn pair_words(v: pairing.View) -> PairWords {
+    match v {
+        .Code { .. } | .Starting => PairWords {
+            title: "Pair your phone"
+            body: "Open Galaxy Link on your phone, tap Pair with your Mac and point the camera at this code."
+            foot: "Keep both on the same Wi-Fi. The code works once, for two minutes."
+        }
+        .Ask { name, digits } => PairWords {
+            title: "Pair with ${title_name(name)}?", digits: digits.clone()
+            body: "Check that your phone shows the same number. If it doesn’t, someone else may have scanned your code."
+            yes: "Pair", no: "Don’t Pair", act: PAIR_YES
+        }
+        .Done { name } => PairWords {
+            title: "${title_name(name)} is paired", body: "They connect by themselves from now on. Finish setting up on your phone."
+            yes: "Done", act: PAIR_CLOSE, icon: "checkmark.circle"
+        }
+        .Expired => PairWords {
+            title: "This code no longer works", body: "Make a new one and scan it again."
+            yes: "New Code", act: PAIR_PHONE, icon: "qrcode"
+        }
+        .Offline => PairWords {
+            title: "Connect this Mac to Wi-Fi", body: "Pairing needs both devices on the same home or office network."
+            yes: "Try Again", act: PAIR_PHONE, icon: "wifi.slash"
+        }
+        .Failed | .Off => PairWords {
+            title: "Pairing couldn’t start", body: "Quit Galaxy Link, open it again and try once more."
+            yes: "Try Again", act: PAIR_PHONE, icon: "exclamationmark.triangle"
+        }
+    }
+}
+
+priv fn add_view(parent: ns.Obj, v: ns.Obj, x: f64, y: f64, w: f64, h: f64) needs { Mac } {
+    // AppKit counts from the bottom here.
+    lime.Kit.set_frame(v, ns.rect(x, TALL - y - h, w, h))
+    lime.Kit.add_subview(parent, v)
+}
+
+fn make_pair_window(target: ns.Obj) -> PairViews needs { Mac } {
+    let window = Kit.init_window(ns.Rt.alloc(Kit.window_cls()), ns.rect(0.0, 0.0, WIDE, TALL), 3, 2, false)
+    Kit.release_when_closed(window, false)
+    Kit.set_title(window, ns.text("Pair Phone"))
+    // The code is a secret for two minutes. Keep it out of screen sharing and recordings.
+    Kit.set_sharing(window, 0)
+    Kit.set_delegate(window, .Some(target))
+    let root = lime.surface(.Raised, 0.0)
+    Kit.set_content_view(window, root)
+    let inner = WIDE - 2.0 * EDGE
+    let title = lime.plain_label("", 22.0, .Semibold, .Fg)
+    let card = lime.surface(.Surface, 20.0)
+    let code = ns.Rt.autorelease(lime.Kit.init_frame(ns.Rt.alloc(lime.Kit.image_view_cls()), ns.rect(0.0, 0.0, 1.0, 1.0)))
+    let digits = lime.plain_label("", 56.0, .Semibold, .Fg)
+    let body = lime.Kit.wrapping_label(lime.Kit.field_cls(), ns.text(""))
+    lime.Kit.set_font(body, lime.font(15.0, .Regular))
+    lime.Kit.text_color(body, lime.color(.Fg))
+    let foot = lime.Kit.wrapping_label(lime.Kit.field_cls(), ns.text(""))
+    lime.Kit.set_font(foot, lime.font(13.0, .Regular))
+    lime.Kit.text_color(foot, lime.color(.Fg2))
+    for l in [title, digits, body, foot] { lime.Kit.align(l, 1) }
+    let yes = lime.button("Pair", .Primary, .Some(target), .Some(ns.sel("row:")))
+    let no = lime.button("Don’t Pair", .Secondary, .Some(target), .Some(ns.sel("row:")))
+    Kit.set_tag(no, PAIR_NO.to_i64())
+    add_view(root, title, 12.0, 40.0, WIDE - 24.0, 32.0)
+    let side = (WIDE - CODE_SIZE) / 2.0
+    add_view(root, card, side - 12.0, 88.0, CODE_SIZE + 24.0, CODE_SIZE + 24.0)
+    add_view(root, code, side, 100.0, CODE_SIZE, CODE_SIZE)
+    add_view(root, digits, side, 196.0, CODE_SIZE, 72.0)
+    add_view(root, body, EDGE, 392.0, inner, 60.0)
+    add_view(root, foot, EDGE, 462.0, inner, 40.0)
+    PairViews { window, title, card, code, digits, body, foot, yes, no }
+}
+
+/// Draws `v`. The window keeps its size, so nothing jumps while the owner compares numbers.
+fn show_pairing(w: PairViews, v: pairing.View) needs { Mac } {
+    let p = pair_words(v)
+    lime.Kit.set_text(w.title, ns.text(p.title))
+    lime.Kit.set_text(w.body, ns.text(p.body))
+    lime.Kit.set_text(w.foot, ns.text(p.foot))
+    lime.Kit.set_text(w.digits, ns.text(p.digits))
+    let drawn: Option<ns.Obj> = match v {
+        .Code { text } => Kit.qr(std.bytes.of_str(text), (CODE_SIZE * 2.0).to_u64())
+        _ => .None
+    }
+    lime.Kit.set_image(w.code, match drawn {
+        .Some(i) => .Some(ns.Rt.autorelease(Kit.image_of(ns.Rt.alloc(Kit.image_cls()), i, ns.Size { w: CODE_SIZE, h: CODE_SIZE })))
+        .None => lime.symbol(p.icon, 72.0)
+    })
+    if drawn is .Some(i) { Kit.cf_free(i) }
+    lime.Kit.tint(w.code, lime.color(.Fg3))
+    lime.Kit.image_scaling(w.code, if drawn.is_some() { 0 } else { 2 })
+    lime.Kit.ax_label(w.code, .Some(ns.text(if drawn.is_some() { "QR code for pairing" } else { "" })))
+    lime.Kit.set_hidden(w.code, drawn.is_none() && p.icon.is_empty())
+    lime.Kit.set_hidden(w.digits, p.digits.is_empty())
+    let two = !p.no.is_empty()
+    let inner = WIDE - 2.0 * EDGE
+    let half = (inner - 12.0) / 2.0
+    lime.Kit.set_frame(w.yes, ns.rect(if two { EDGE + half + 12.0 } else { EDGE }, 32.0, if two { half } else { inner }, 44.0))
+    lime.Kit.set_frame(w.no, ns.rect(EDGE, 32.0, half, 44.0))
+    for b in [w.yes, w.no] {
+        let mine = b == w.yes
+        let parent = Kit.superview(b)
+        let wanted = if mine { !p.yes.is_empty() } else { two }
+        if wanted && parent.is_none() { lime.Kit.add_subview(Kit.content_view(w.window), b) }
+        if parent.is_some() { lime.Kit.set_hidden(b, !wanted) }
+    }
+    lime.Kit.set_title(w.yes, ns.text(p.yes))
+    Kit.set_tag(w.yes, p.act.to_i64())
+    // Return never agrees to a phone. That takes a look at the numbers and a click.
+    Kit.set_key(w.yes, ns.text(if two { "" } else { "\r" }))
+    lime.Kit.redraw(w.yes, true)
+}
+
+fn pair_views() -> Option<PairViews> needs { Mac } { peek() { a => a.pair } }
+
+/// Shows a fresh code, in the window that is open or a new one.
+fn open_pairing() needs { Mac } {
+    let cfg = peek() { a => .Some((a.target, a.cfg.dir.clone(), a.cfg.pair_port)) }
+    let .Some(c) = cfg else { return }
+    if pair_views().is_none() {
+        // The buttons have no superview until they are first shown, so own every view before the
+        // pool that made them ends.
+        let w = ns.pooled() {
+            let made = make_pair_window(c.0)
+            made.each() { v => let _ = ns.Rt.retain(v) }
+            made
+        }
+        edit(()) { mut a => a.pair = .Some(w) }
+        Kit.center_window(w.window)
+    }
+    let v = pairing.begin_on(c.1, c.2, wire.PAIR_LIFE_MS)
+    let .Some(w) = pair_views() else { return }
+    ns.pooled() { show_pairing(w, v) }
+    Kit.activate(Kit.shared(Kit.app_cls()), true)
+    Kit.show_window(w.window, .None)
+}
+
+/// A click in the window or its menu row.
+fn pair_act(id: u64) needs { Mac } {
+    if id == PAIR_PHONE { open_pairing() }
+    else if id == PAIR_YES { let _ = pairing.answer(true) }
+    else if id == PAIR_NO { let _ = pairing.answer(false) }
+    else if id == PAIR_CLOSE { if pair_views() is .Some(w) { Kit.close_window(w.window) } }
+}
+
+@export("gl_app_pairing")
+pub fn on_pairing(kind: u32) {
+    provide { Mac } {
+        if kind == 1 {
+            event() { mut c => c.phone_paired() }
+            return
+        }
+        if pair_views() is .Some(w) { ns.pooled() { show_pairing(w, pairing.view()) } }
+    }
+}
+
+/// Closing the window withdraws its code.
+@c_fn("gl_app_window_closing")
+pub fn on_window_closing(this: ns.Obj, cmd: ns.Sel, note: ns.Obj) {
+    provide { Mac } {
+        let .Some(w) = take() { mut a => std.mem.replace(mut a.pair, .None) } else { return }
+        pairing.end()
+        Kit.set_delegate(w.window, .None)
+        w.each() { v => ns.Rt.release(v) }
+        // The window is still closing, so let the pool free it afterwards.
+        let _ = ns.Rt.autorelease(w.window)
+    }
+}

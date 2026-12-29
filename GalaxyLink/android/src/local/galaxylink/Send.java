@@ -15,10 +15,11 @@ public final class Send extends Activity {
             Bridge.start(this);
             Link.retry();
         }
-        message=new TextView(this);
-        message.setText(R.string.shortcut_copy);
-        message.setPadding(64,44,64,44);
-        setContentView(message);
+        Lime ui = new Lime(this);
+        android.widget.LinearLayout panel = ui.panel(null);
+        message = ui.append(panel,ui.text(getString(R.string.shortcut_copy),16,ui.fg,500),0);
+        message.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.show(getWindow(),panel);
         message.postDelayed(this::finish,1800);
     }
     public void onWindowFocusChanged(boolean focus) {

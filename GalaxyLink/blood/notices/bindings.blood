@@ -1,0 +1,107 @@
+/// Notification Center objects, preferences and dialogs, as far as this package needs them.
+namespace notices
+
+/// Provide this next to `ns.Rt`, `std.sys.Clock` and `std.sys.Random`. Its operations are private.
+pub extern service Un {
+    priv fn app_send(line: [u8]) -> bool = "gl_app_send"
+    priv fn app_changed() = "gl_app_changed"
+    priv fn app_notify(id: [u8], title: [u8], body: [u8], category: [u8]) = "gl_app_notify"
+    priv fn app_unnotify(id: [u8]) = "gl_app_unnotify"
+    priv fn app_event(kind: u32, text: [u8]) = "gl_app_event"
+    @c_symbol("gl_notices_timer") priv fn cb_timer() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("gl_notices_ask") priv fn cb_ask() -> std.ffi.CFn<fn(u64) -> ()>
+
+    @objc("isKindOfClass:") priv fn is_kind(o: ns.Obj, c: ns.Cls) -> bool
+    @objc("count") priv fn count(a: ns.Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(a: ns.Obj, i: u64) -> ns.Obj
+    @objc("objectForKey:") priv fn get(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSString") priv fn string_cls() -> ns.Cls
+    @objc_class("NSNumber") priv fn number_cls() -> ns.Cls
+    @objc("doubleValue") priv fn double(n: ns.Obj) -> f64
+    @objc_class("NSArray") priv fn array_cls() -> ns.Cls
+    @objc("array") priv fn no_items(c: ns.Cls) -> ns.Obj
+    @objc("arrayWithObject:") priv fn one(c: ns.Cls, o: ns.Obj) -> ns.Obj
+    @objc("arrayByAddingObject:") priv fn and(a: ns.Obj, o: ns.Obj) -> ns.Obj
+    @objc_class("NSDictionary") priv fn dictionary_cls() -> ns.Cls
+    @objc_class("NSMutableDictionary") priv fn mutable_cls() -> ns.Cls
+    @objc("dictionaryWithDictionary:") priv fn copy_of(c: ns.Cls, d: ns.Obj) -> ns.Obj
+    @objc("setObject:forKey:") priv fn put(d: ns.Obj, v: ns.Obj, k: ns.Obj)
+    @objc_class("NSMutableSet") priv fn set_cls() -> ns.Cls
+    @objc("set") priv fn no_members(c: ns.Cls) -> ns.Obj
+    @objc("addObject:") priv fn add(s: ns.Obj, o: ns.Obj)
+
+    @objc("body") priv fn body(c: ns.Obj) -> ns.Obj
+    @objc("categoryIdentifier") priv fn category(c: ns.Obj) -> ns.Obj
+    @objc("setCategoryIdentifier:") priv fn set_category(c: ns.Obj, id: ns.Obj)
+    @objc("userInfo") priv fn info(c: ns.Obj) -> ns.Obj
+    @objc("setUserInfo:") priv fn set_info(c: ns.Obj, d: ns.Obj)
+    @objc("actionIdentifier") priv fn action(r: ns.Obj) -> ns.Obj
+    @objc("notification") priv fn notification(r: ns.Obj) -> ns.Obj
+    @objc("request") priv fn request(n: ns.Obj) -> ns.Obj
+    @objc("content") priv fn content(r: ns.Obj) -> ns.Obj
+    @objc("identifier") priv fn identifier(r: ns.Obj) -> ns.Obj
+    @objc_class("UNTextInputNotificationResponse") priv fn typed_cls() -> ns.Cls
+    @objc("userText") priv fn typed(r: ns.Obj) -> ns.Obj
+    @objc_class("UNNotificationAction") priv fn action_cls() -> ns.Cls
+    @objc_class("UNTextInputNotificationAction") priv fn input_cls() -> ns.Cls
+    @objc_class("UNNotificationCategory") priv fn category_cls() -> ns.Cls
+    @objc("actionWithIdentifier:title:options:")
+    priv fn make_action(c: ns.Cls, id: ns.Obj, title: ns.Obj, options: u64) -> ns.Obj
+    @objc("actionWithIdentifier:title:options:textInputButtonTitle:textInputPlaceholder:")
+    priv fn make_input(c: ns.Cls, id: ns.Obj, title: ns.Obj, options: u64, button: ns.Obj, placeholder: ns.Obj) -> ns.Obj
+    @objc("categoryWithIdentifier:actions:intentIdentifiers:options:")
+    priv fn make_category(c: ns.Cls, id: ns.Obj, actions: ns.Obj, intents: ns.Obj, options: u64) -> ns.Obj
+
+    @objc_class("NSUserDefaults") priv fn defaults_cls() -> ns.Cls
+    @objc("standardUserDefaults") priv fn standard(c: ns.Cls) -> ns.Obj
+    @objc("stringForKey:") priv fn get_text(d: ns.Obj, k: ns.Obj) -> Option<ns.Obj>
+    @objc("boolForKey:") priv fn get_flag(d: ns.Obj, k: ns.Obj) -> bool
+    @objc("setBool:forKey:") priv fn set_flag(d: ns.Obj, v: bool, k: ns.Obj)
+    @objc("removeObjectForKey:") priv fn remove(d: ns.Obj, k: ns.Obj)
+
+    @objc_class("NSWorkspace") priv fn workspace_cls() -> ns.Cls
+    @objc("sharedWorkspace") priv fn workspace(c: ns.Cls) -> ns.Obj
+    @objc("frontmostApplication") priv fn frontmost(w: ns.Obj) -> Option<ns.Obj>
+    @objc("bundleIdentifier") priv fn bundle_id(o: ns.Obj) -> Option<ns.Obj>
+    @objc("openURL:") priv fn open(w: ns.Obj, u: ns.Obj) -> bool
+    @objc_class("NSRunningApplication") priv fn running_cls() -> ns.Cls
+    @objc("runningApplicationsWithBundleIdentifier:") priv fn running(c: ns.Cls, id: ns.Obj) -> ns.Obj
+    @objc_class("NSURL") priv fn url_cls() -> ns.Cls
+    @objc("URLWithString:") priv fn url(c: ns.Cls, s: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSBundle") priv fn bundle_cls() -> ns.Cls
+    @objc("bundleWithURL:") priv fn bundle(c: ns.Cls, u: ns.Obj) -> Option<ns.Obj>
+    @objc("infoDictionary") priv fn bundle_info(b: ns.Obj) -> Option<ns.Obj>
+    @objc_class("NSAppleScript") priv fn script_cls() -> ns.Cls
+    @objc("initWithSource:") priv fn script(s: ns.Obj, source: ns.Obj) -> Option<ns.Obj>
+    @objc("executeAndReturnError:") priv fn execute(s: ns.Obj, error: Option<ns.Obj>) -> Option<ns.Obj>
+    @objc("stringValue") priv fn string_value(o: ns.Obj) -> Option<ns.Obj>
+
+    @objc_class("NSApplication") priv fn app_cls() -> ns.Cls
+    @objc("sharedApplication") priv fn shared(c: ns.Cls) -> ns.Obj
+    @objc("activateIgnoringOtherApps:") priv fn activate(a: ns.Obj, on: bool)
+    @objc_class("NSAlert") priv fn alert_cls() -> ns.Cls
+    @objc("setMessageText:") priv fn set_message(a: ns.Obj, t: ns.Obj)
+    @objc("setInformativeText:") priv fn set_detail(a: ns.Obj, t: ns.Obj)
+    @objc("addButtonWithTitle:") priv fn add_button(a: ns.Obj, t: ns.Obj) -> ns.Obj
+    @objc("setAccessoryView:") priv fn set_accessory(a: ns.Obj, v: ns.Obj)
+    @objc("window") priv fn window(a: ns.Obj) -> ns.Obj
+    @objc("setInitialFirstResponder:") priv fn first_responder(w: ns.Obj, v: ns.Obj)
+    @objc("runModal") priv fn run_modal(a: ns.Obj) -> i64
+    @objc("initWithFrame:") priv fn init_frame(v: ns.Obj, move r: ns.Rect) -> ns.Obj
+    @objc_class("NSTextField") priv fn field_cls() -> ns.Cls
+    @objc("setPlaceholderString:") priv fn set_placeholder(f: ns.Obj, t: ns.Obj)
+    @objc_class("NSScrollView") priv fn scroll_cls() -> ns.Cls
+    @objc_class("NSTextView") priv fn text_cls() -> ns.Cls
+    @objc_class("NSFont") priv fn font_cls() -> ns.Cls
+    @objc_class("NSOpenPanel") priv fn panel_cls() -> ns.Cls
+    @objc("openPanel") priv fn open_panel(c: ns.Cls) -> ns.Obj
+    @objc("setTitle:") priv fn set_title(p: ns.Obj, t: ns.Obj)
+    @objc("setMessage:") priv fn set_note(p: ns.Obj, t: ns.Obj)
+    @objc("setPrompt:") priv fn set_prompt(p: ns.Obj, t: ns.Obj)
+    @objc("setAllowsMultipleSelection:") priv fn set_multiple(p: ns.Obj, on: bool)
+    @objc("setCanChooseDirectories:") priv fn set_directories(p: ns.Obj, on: bool)
+    @objc_class("UTType") priv fn type_cls() -> ns.Cls
+    @objc("typeWithIdentifier:") priv fn type_named(c: ns.Cls, id: ns.Obj) -> Option<ns.Obj>
+    @objc("setAllowedContentTypes:") priv fn set_types(p: ns.Obj, a: ns.Obj)
+    @objc("URL") priv fn chosen(p: ns.Obj) -> Option<ns.Obj>
+}

@@ -4,14 +4,16 @@
 <string name="shortcut_photo_long">Send photo to Mac</string>
 <string name="shortcut_status">Mac status</string>
 <string name="send_mac">Send to Mac</string>
+<string name="drop_mac">Drop to Mac</string>
+<string name="continue_mac">Continue on Mac</string>
 <string name="description">Detects Copy buttons and Copied messages. Briefly opens a visible window to share copied text and images with your paired Mac. Does not request screen contents or control gestures. Some apps do not report copy actions.</string>
 <style name="LinkTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
 <item name="android:fontFamily">sans</item>
-<item name="android:windowBackground">#F2F4F8</item>
-<item name="android:colorAccent">#1858CB</item>
-<item name="android:statusBarColor">#F2F4F8</item>
+<item name="android:windowBackground">#FFFFFF</item>
+<item name="android:colorAccent">#0072DE</item>
+<item name="android:statusBarColor">#FFFFFF</item>
 <item name="android:windowLightStatusBar">true</item>
-<item name="android:navigationBarColor">#F2F4F8</item>
+<item name="android:navigationBarColor">#FFFFFF</item>
 <item name="android:windowLightNavigationBar">true</item>
 </style>
 </resources>

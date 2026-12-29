@@ -84,6 +84,7 @@ final class MediaTests {
         manager.denied = true;
         command("mediaPlay", target(), false);
         check(!flag("enabled") && !flag("active") && radio.cb == null, "revoked session access");
+        check(Bridge.retries==1, "retry a failed media provider");
         manager.denied = false;
         PhoneMedia.publish(service);
         Bridge.off.add("sync");
@@ -108,6 +109,11 @@ class Alerts extends Context {}
 class ComponentName { ComponentName(Context c, Class<?> clazz){} }
 class JSONObject extends LinkedHashMap<String,Object> {}
 class Bridge {
+    static int retries;
+    static void retrySnapshot(Context c,String kind){
+        if(!"media".equals(kind)) throw new AssertionError();
+        retries++;
+    }
     static Set<String> off = new HashSet<>();
     static boolean enabled(Context c, String key){ return !off.contains(key); }
     static JSONObject message(String kind, Object... fields){

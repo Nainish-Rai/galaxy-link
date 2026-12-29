@@ -1,0 +1,63 @@
+/// Find My Phone: which requests are valid, when ringing is allowed, and the finite signals.
+namespace phone
+
+pub const RATE: u64 = 22050
+pub const PERIODS: u64 = 15
+
+/// A delayed start cannot extend a ring, and a stale stop cannot silence a newer one.
+/// `current` and `previous` are empty when there is none.
+pub fn find_request(action: str, target: str, enabled: bool, in_call: bool, current: str, previous: str) -> Verdict {
+    if action == "ring" && in_call { return no("Phone is in a call") }
+    if !is_uuid(target) { return no("Invalid find request") }
+    if action == "stopRing" {
+        return if std.text.eq_ignore_ascii_case(target, current) { .Ok } else { no("That ring has ended") }
+    }
+    if action != "ring" { return no("Unknown find request") }
+    if !enabled { return no("Find My Phone is off") }
+    if current.len() > 0 { return no("Phone is already ringing") }
+    if std.text.eq_ignore_ascii_case(target, previous) { return no("That ring has ended") }
+    .Ok
+}
+
+/// `mode` is `AudioManager.getMode`, `filter` the current interruption filter.
+pub fn ring_allowed(mode: i64, filter: i64) -> Verdict {
+    if mode != 0 { return no("Phone audio is in use") }
+    // INTERRUPTION_FILTER_ALL and INTERRUPTION_FILTER_ALARMS
+    if filter != 1 && filter != 4 { return no("Do Not Disturb is on") }
+    .Ok
+}
+
+/// Two seconds of 16-bit mono PCM. The caller loops it `PERIODS` times.
+pub fn chime() -> std.bytes.Bytes {
+    let samples: Vec<i16> = Vec.filled<i16>(RATE * 2, 0)
+    let pitches: [f64; 3] = [784.0, 988.0, 1175.0]
+    for n in 0..3u64 {
+        let start = n * RATE / 3
+        for i in 0..RATE / 4 {
+            let t = i.to_f64() / RATE.to_f64()
+            let envelope = std.num.min(1.0, t * 100.0) * std.num.min(1.0, (0.25 - t) * 12.0)
+            samples[start + i] = (17000.0 * envelope * std.f64.sin(6.283185307179586 * pitches[n] * t)).to_i16()
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(RATE * 4)
+    for s in samples { out.push_u16_le(s.to_u16()) }
+    out
+}
+
+/// Off and on durations in milliseconds, 600 ms per two-second period.
+pub fn pulses() -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..PERIODS {
+        out.push(if i == 0 { 0 } else { 1400 })
+        out.push(600)
+    }
+    out
+}
+
+pub fn finder_frame(enabled: bool, target: str) -> std.bytes.Bytes {
+    let f = Frame.new("finder")
+    f.flag("enabled", enabled)
+    f.flag("ringing", target.len() > 0)
+    f.text("target", target)
+    f.done()
+}

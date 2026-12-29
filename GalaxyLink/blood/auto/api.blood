@@ -1,0 +1,32 @@
+/// The public calls, on the real desk. See `auto.blood` for an overview.
+namespace auto
+
+/// Uses the app's own preferences.
+pub fn start() needs { Mac } { provide { RealDesk } { do_start() } }
+/// `start` with explicit preferences. Without `system` it watches neither Wi-Fi nor sleep.
+pub fn start_with(prefs: ns.Obj, system: bool) needs { Mac } { provide { RealDesk } { do_start_with(prefs, system) } }
+pub fn stop() needs { Mac } { provide { RealDesk } { do_stop() } }
+/// The authenticated session ended.
+pub fn clear() needs { Mac } { provide { RealDesk } { do_clear() } }
+pub fn act(id: u64) needs { Mac } { provide { RealDesk } { do_act(id) } }
+pub fn status() -> Vec<(str, str)> needs { Mac } { provide { RealDesk } { do_status() } }
+/// The current call states: `idle`, `ringing`, `active` or `unknown`, and `.None` when a source cannot tell.
+pub fn pause_observe(phone: Option<str>, hands_free: Option<str>) needs { Mac } { provide { RealDesk } { do_pause_observe(phone, hands_free) } }
+pub fn pause_rows() -> Vec<state.Row> needs { Mac } { provide { RealDesk } { do_pause_rows() } }
+pub fn proximity_observe(nearby: bool, radio_ready: bool, hands_free_connected: bool) needs { Mac } { provide { RealDesk } { do_proximity_observe(nearby, radio_ready, hands_free_connected) } }
+/// Starts over: locking needs a new period of proximity.
+pub fn proximity_reset() needs { Mac } { provide { RealDesk } { do_proximity_reset() } }
+pub fn proximity_rows() -> Vec<state.Row> needs { Mac } { provide { RealDesk } { do_proximity_rows() } }
+/// Whether the phone can report its signal and ask for a lock on this connection.
+pub fn presence_configure(on: bool) needs { Mac } { provide { RealDesk } { do_presence_configure(on) } }
+pub fn lock_rows() -> Vec<state.Row> needs { Mac } { [state.item("Lock Mac Now", LOCK_NOW)] }
+/// Whether the phone accepts hotspot requests on this connection.
+pub fn hotspot_configure(enabled: bool) needs { Mac } { provide { RealDesk } { do_hotspot_configure(enabled) } }
+/// Follows the alert switches. Turning alerts off takes back an offer on screen.
+pub fn hotspot_allow_alerts(on: bool) needs { Mac } { provide { RealDesk } { do_hotspot_allow_alerts(on) } }
+/// Asks the phone. It only opens a screen there, and its owner turns the hotspot on.
+pub fn hotspot_request() needs { Mac } { provide { RealDesk } { do_hotspot_request() } }
+/// A `hotspotResult`, `presence` or `lockMac` frame.
+pub fn receive(line: [u8]) needs { Mac } { provide { RealDesk } { do_receive(line) } }
+/// Takes a `UNNotificationResponse`, answering whether it was the current offer.
+pub fn hotspot_respond(response: ns.Obj) -> bool needs { Mac } { provide { RealDesk } { do_hotspot_respond(response) } }

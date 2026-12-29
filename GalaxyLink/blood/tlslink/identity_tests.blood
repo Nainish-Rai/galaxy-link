@@ -1,0 +1,76 @@
+namespace tlslink
+
+/// Stands in for the app, which owns this symbol. Unit tests start no listener.
+@export("gl_app_link")
+pub fn unused_report(kind: u32, line: [u8]) {}
+
+// Throwaway scalars, never a real key: 0x01 to 0x20.
+priv fn sample_sec1() -> Vec<u8> {
+    let b: Vec<u8> = [0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20]
+    for i in 1..=32u64 { b.push(i.to_u8()) }
+    b
+}
+
+priv fn sample_pkcs8() -> Vec<u8> {
+    let b: Vec<u8> = [0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
+    for x in [0x06u8, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27] { b.push(x) }
+    for x in sample_sec1() { b.push(x) }
+    b
+}
+
+test "the scalar is found in both key formats" {
+    assert sec1_scalar(sample_sec1(), 0) == .Some(7)
+    assert pkcs8_scalar(sample_pkcs8()) == .Some(35)
+}
+
+test "every truncated key is refused" {
+    let a = sample_sec1()
+    for n in 0..a.len() { assert sec1_scalar(a.view_of()[0..n], 0) is .None }
+    let b = sample_pkcs8()
+    for n in 0..b.len() { assert pkcs8_scalar(b.view_of()[0..n]) is .None }
+}
+
+test "other curves and lying lengths are refused" {
+    let b = sample_pkcs8()
+    b[25] = 0x22
+    assert pkcs8_scalar(b) is .None
+    let c: Vec<u8> = [0x30, 0x84, 0xff, 0xff, 0xff, 0xff]
+    assert der(c, 0) is .None
+    let d: Vec<u8> = [0x30, 0x80]
+    assert der(d, 0) is .None
+}
+
+test "PEM blocks need both markers and clean base64" {
+    let good = "junk\n-----BEGIN X-----\nAQID\r\nBA==\n-----END X-----\n"
+    let .Some(b) = pem_block(good, "X") else { assert false; return }
+    let want: Vec<u8> = [1, 2, 3, 4]
+    assert b == want
+    assert pem_block(good, "Y") is .None
+    assert pem_block("-----BEGIN X-----\nAQID", "X") is .None
+    assert pem_block("-----BEGIN X-----\nA*ID\n-----END X-----", "X") is .None
+}
+
+test "heartbeat schedule" {
+    for tick in 1..=600u64 {
+        assert ping_due(false, tick)
+        assert ping_due(true, tick) == (tick % 3 == 0)
+        assert next_tick(tick, true) == tick + 1
+        let idle = next_tick(tick, false)
+        assert idle > tick && idle <= tick + 3 && idle % 3 == 0
+    }
+    assert silence_ms(.Wifi, false) == 16_000 && silence_ms(.Bluetooth, false) == 21_000
+    assert silence_ms(.Wifi, true) == 30_000 && silence_ms(.Bluetooth, true) == 30_000
+    assert silence_ms(.Mobile, false) == 60_000 && silence_ms(.Mobile, true) == 60_000
+}
+
+test "routes carry only what they may" {
+    let id = "114a69c9-4181-42be-981c-f359c1cbe73b"
+    let .Some(state) = wire.frame("{\"id\":\"$id\",\"kind\":\"webcamState\",\"state\":\"live\"}", true) else { assert false; return }
+    assert carries(.Wifi, state) && !carries(.Bluetooth, state) && !carries(.Mobile, state)
+    for (size, ble) in [(4096u64, true), (4097u64, false)] {
+        let raw: Vec<u8> = Vec.filled(size, 9u8)
+        let line = "{\"data\":\"${wire.encode_binary(raw)}\",\"id\":\"$id\",\"kind\":\"dropChunk\",\"offset\":0}"
+        let .Some(f) = wire.frame(line, false) else { assert false; return }
+        assert carries(.Bluetooth, f) == ble && carries(.Wifi, f) && carries(.Mobile, f)
+    }
+}

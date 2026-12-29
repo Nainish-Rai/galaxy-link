@@ -1,0 +1,35 @@
+/// `calls`: the optional Bluetooth hands-free connection to the paired phone.
+Package {
+    name: "calls"
+    caps: []
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "state" }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "gl_app_calls", "gl_calls_*", "class_addMethod", "_Block_copy",
+            "IOBluetoothHandsFreeIndicatorCall", "IOBluetoothHandsFreeIndicatorCallSetup",
+            "IOBluetoothHandsFreeIndicatorCallHeld",
+            // Classes
+            "IOBluetoothDevice", "IOBluetoothHandsFreeDevice", "IOBluetoothHostController",
+            "AVCaptureDevice", "NSAlert", "NSNumber", "NSURL", "NSUserDefaults", "NSWorkspace",
+            // Hands-free device
+            "initWithDevice:delegate:", "setDelegate:", "supportedFeatures", "setSupportedFeatures:",
+            "device", "connect", "disconnect", "isConnected", "isSCOConnected", "indicator:",
+            "acceptCall", "acceptCallOnPhone", "endCall", "transferAudioToComputer", "transferAudioToPhone",
+            // Paired devices
+            "pairedDevices", "count", "objectAtIndex:", "addressString", "isPaired", "deviceClassMajor",
+            "isHandsFreeAudioGateway", "name", "defaultController", "addressAsString",
+            // Preferences, prompts and links
+            "standardUserDefaults", "initWithSuiteName:", "alloc", "new", "stringForKey:", "boolForKey:",
+            "setObject:forKey:", "setBool:forKey:", "removeObjectForKey:", "removePersistentDomainForName:",
+            "requestAccessForMediaType:completionHandler:", "setMessageText:", "addButtonWithTitle:",
+            "setHasDestructiveAction:", "runModal", "URLWithString:", "sharedWorkspace", "openURL:",
+            "intValue", "numberWithInt:", "respondsToSelector:", "instancesRespondToSelector:",
+            "handsFree:connected:",
+        ]
+        macos: Link { frameworks: ["AppKit", "AVFoundation", "IOBluetooth"] }
+    }
+}

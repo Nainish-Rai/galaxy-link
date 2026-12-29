@@ -196,6 +196,7 @@ final class PhoneCalls {
         } catch (RuntimeException unavailable) {
             current = null;
             enabled = false;
+            Bridge.retrySnapshot(c, "call");
         }
         if (Link.connected()) send(enabled);
     }

@@ -1,0 +1,156 @@
+/// When losing the phone's Bluetooth signal may lock this Mac.
+namespace auto
+
+pub const WARNING_SECONDS: f64 = 20.0
+/// How long the phone must be near before leaving counts.
+priv const ARM_SECONDS: f64 = 10.0
+/// How long the phone may be out of range before the warning. A signal that is gone could be a
+/// passing drop, while a weak one has already been weak for several readings.
+priv const LOST_SECONDS: f64 = 20.0
+priv const FAR_SECONDS: f64 = 10.0
+
+/// The distances to choose from, in meters.
+const DISTANCES: [i64; 6] = [2, 3, 5, 8, 10, 15]
+const DEFAULT_METERS: i64 = 5
+/// Signal loss in dB at the default distance.
+const DEFAULT_LIMIT: i64 = 72
+pub const POLL_SECONDS: f64 = 3.0
+priv const FRESH_SECONDS: f64 = 16.0
+/// A phone at the edge of its range goes quiet before the link ends, so silence is no return.
+priv const SILENT_SECONDS: f64 = 60.0
+/// Calls audio reaches farther than the lock distance. It vouches for the phone only this long.
+pub const HANDS_FREE_SECONDS: f64 = 90.0
+/// A longer gap between ticks is not a slow timer but a Mac that slept.
+priv const SLEPT_SECONDS: f64 = 120.0
+priv const KEPT: u64 = 5
+priv const ENOUGH: u64 = 3
+/// How much stronger than the limit the signal must be to count as back.
+priv const RETURN_MARGIN: i64 = 4
+
+/// Typical indoor signal loss in dB at one of `DISTANCES`: 57 dB at 1 m and 22 dB more for every ten
+/// times the distance. Rooms, walls and pockets move it, which is what calibrating corrects.
+fn typical_loss(meters: i64) -> i64 {
+    match meters { 2 => 63, 3 => 67, 8 => 76, 10 => 79, 15 => 82, _ => DEFAULT_LIMIT }
+}
+fn limit_for(meters: i64, offset: i64) -> i64 { std.num.clamp<i64>(typical_loss(meters) + offset, 40, 100) }
+
+/// The phone's recent Bluetooth signal, as loss in dB: a larger number is farther away. Bluetooth
+/// cannot measure distance, and one reading can be off by 10 dB, so only the median counts.
+struct Range {
+    priv readings: Vec<(f64, i64)> = []
+    /// Beyond the limit. Holds until enough readings say otherwise, or a connected phone stays quiet.
+    far: bool = false
+    priv heard_at: f64 = 0.0
+    /// The question the phone has not answered yet.
+    asked: str = ""
+    asked_at: f64 = -1000.0
+}
+
+fn Range.hear(mut r: Range, now: f64, loss: i64, limit: i64) {
+    r.asked = ""
+    r.heard_at = now
+    r.readings.push((now, loss))
+    while r.readings.len() > KEPT { try { let _ = r.readings.remove(0)? } catch { NotFound { .. } => return } }
+    r.judge(now, limit)
+}
+
+/// Forgets old readings and decides again.
+fn Range.judge(mut r: Range, now: f64, limit: i64) {
+    r.readings.retain { x => now - x.0 <= FRESH_SECONDS && now >= x.0 }
+    if now - r.heard_at > SILENT_SECONDS || now < r.heard_at { r.far = false }
+    let .Some(loss) = r.median() else { return }
+    if loss > limit { r.far = true } else if loss <= limit - RETURN_MARGIN { r.far = false }
+}
+
+/// Nothing until there are enough readings.
+fn Range.median(r: Range) -> Option<i64> {
+    if r.readings.len() < ENOUGH { return .None }
+    let all: Vec<i64> = []
+    for x in r.readings { all.push(x.1) }
+    all.sort()
+    .Some(all[all.len() / 2])
+}
+
+/// The link ended. A signal that was already near the limit means the phone walked off.
+fn Range.lost(mut r: Range, limit: i64) {
+    let .Some(loss) = r.median() else { return }
+    if loss > limit - RETURN_MARGIN { r.far = true }
+}
+
+fn Range.full(r: Range) -> bool { r.readings.len() >= KEPT }
+fn Range.due(r: Range, now: f64, every: f64) -> bool { now - r.asked_at >= every || now < r.asked_at }
+
+@derive(Copy, Eq, Show)
+enum Phase {
+    Waiting,
+    Present { since: f64 },
+    Armed,
+    Absent { since: f64 },
+    Warning { deadline: f64 },
+}
+
+/// Only authenticated Bluetooth can arm. Hands-free is an additional reason to wait. Input before the
+/// warning only delays it. A canceled, failed or completed attempt requires the phone to come back.
+@derive(Copy)
+struct Proximity { phase: Phase = .Waiting, priv last: Option<f64> = .None }
+
+@derive(Copy)
+struct Sample {
+    eligible: bool = true
+    nearby: bool = false
+    hands_free: bool = false
+    /// Still connected, but beyond the limit.
+    far: bool = false
+    /// Someone used the keyboard or pointer just now.
+    active: bool = false
+    /// The warning is really on screen.
+    warned: bool = true
+}
+
+fn Proximity.counting(p: Proximity) -> bool { p.phase is .Absent | .Warning }
+
+/// Moves on by one tick, answering whether to lock now.
+fn Proximity.sample(mut p: Proximity, now: f64, s: Sample) -> bool {
+    // macOS slows the timers of an idle app. Time nobody watched does not count, so a warning is
+    // always seen in full and no lock is ever overdue.
+    let gap = if p.last is .Some(last) { now - last } else { 0.0 }
+    p.last = .Some(now)
+    if !s.eligible || gap < 0.0 || gap > SLEPT_SECONDS { p.phase = .Waiting }
+    else if gap > 5.0 {
+        p.phase = match p.phase {
+            .Present { since } => .Present { since: since + gap }
+            .Absent { since } => .Absent { since: since + gap }
+            .Warning { deadline } => .Warning { deadline: deadline + gap }
+            other => other
+        }
+    }
+    if !s.eligible { return false }
+    let near = s.nearby && !s.far
+    let back = near || (s.hands_free && !s.far)
+    match p.phase {
+        .Waiting => if near { p.phase = .Present { since: now } }
+        .Present { since } => {
+            if !near { p.phase = .Waiting } else if now - since >= ARM_SECONDS { p.phase = .Armed }
+        }
+        .Armed => if !back { p.phase = .Absent { since: now } }
+        .Absent { since } => {
+            if back { p.phase = .Armed }
+            else if s.active { p.phase = .Absent { since: now } }
+            else if now - since >= (if s.far { FAR_SECONDS } else { LOST_SECONDS }) { p.phase = .Warning { deadline: now + WARNING_SECONDS } }
+        }
+        .Warning { deadline } => {
+            if back { p.phase = .Armed }
+            else if s.active || !s.warned { p.phase = .Waiting }
+            else if now >= deadline {
+                p.phase = .Waiting
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn countdown(deadline: f64, now: f64) -> str {
+    let left = std.num.max((deadline - now).ceil().to_i64(), 1)
+    "Locking Mac in $left second${if left == 1 { "" } else { "s" }}"
+}

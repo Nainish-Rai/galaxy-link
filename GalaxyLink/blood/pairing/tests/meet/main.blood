@@ -1,0 +1,61 @@
+/// `meet DIR PORT LIFE_MS`. Reads begin, yes, no and end. Writes each view as one line.
+namespace meet
+
+extern service Pipe {
+    fn run() = "gl_harness_run"
+    fn write(b: [u8]) = "gl_harness_write"
+    fn flush() = "gl_harness_flush"
+}
+bundle Live = { ns.Rt, tlslink.Nw, pairing.Net, Pipe }
+
+priv fn number(s: str) -> u64 { std.num.parse_u64(s) catch { _ => 0 } }
+
+priv fn say(line: str) needs { Pipe } {
+    Pipe.write(std.bytes.of_str("$line\n"))
+    Pipe.flush()
+}
+priv fn show(v: pairing.View) needs { Pipe } {
+    say(match v {
+        .Off => "off"
+        .Starting => "starting"
+        .Code { text } => "code $text"
+        .Ask { name, digits } => "ask $digits|$name"
+        .Done { name } => "done $name"
+        .Expired => "expired"
+        .Offline => "offline"
+        .Failed => "failed"
+    })
+}
+
+@export("gl_app_link")
+pub fn on_link(kind: u32, line: [u8]) {}
+
+@export("gl_app_pairing")
+pub fn on_pairing(kind: u32) {
+    provide { Live } { if kind == 1 { say("paired") } else { show(pairing.view()) } }
+}
+
+@c_fn("gl_harness_line")
+pub fn on_line(line: [u8]) {
+    provide { std.sys.Host, Live } {
+        let text = (std.text.from_utf8_slice(line) catch { _ => return }).trim()
+        let a = std.os.args()
+        if text == "begin" { show(pairing.begin_on(a[0], number(a[1]).to_u16(), number(a[2]))) }
+        else if text == "yes" { let _ = pairing.answer(true) }
+        else if text == "no" { let _ = pairing.answer(false) }
+        else if text == "end" { pairing.end(); show(pairing.view()) }
+    }
+}
+
+@c_fn("gl_harness_end")
+pub fn on_end() { provide { Live } { pairing.end() } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Live } {
+        let a = std.os.args()
+        if a.len() != 3 { return 1 }
+        say(match pairing.ensure_identity(a[0]) { .Ready => "ready", .Made => "made", .Broken => "broken" })
+        Pipe.run()
+        0
+    }
+}

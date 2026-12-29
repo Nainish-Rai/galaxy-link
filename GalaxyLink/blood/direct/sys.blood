@@ -1,0 +1,99 @@
+/// The C surface: libdatachannel through `glue.c`, and the few system calls the event loop needs.
+namespace direct
+
+@repr(C) @derive(Copy)
+struct PollFd { fd: i32, events: i16, revents: i16 = 0 }
+@repr(C) struct Size { n: i32 }
+@repr(C) struct Pipe { read: i32, write: i32 }
+
+const POLLIN: i16 = 1
+const POLLOUT: i16 = 4
+
+extern service Os {
+    fn poll(mut fds: [PollFd], ms: i32) -> i32 = "poll"
+    fn read(fd: i32, mut b: [u8]) -> i64 = "read"
+    fn write(fd: i32, b: [u8]) -> i64 = "write"
+    fn send(fd: i32, b: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn recv(fd: i32, mut b: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn pipe(mut p: Pipe) -> i32 = "pipe"
+    fn close(fd: i32) -> i32 = "close"
+    fn socket(family: i32, kind: i32, proto: i32) -> i32 = "socket"
+    fn connect(fd: i32, @ptr addr: [u8], len: u32) -> i32 = "connect"
+    fn setsockopt(fd: i32, level: i32, name: i32, @ptr value: [i32], len: u32) -> i32 = "setsockopt"
+    fn random(mut b: [u8]) = "arc4random_buf"
+    fn exit(code: i32) = "_exit"
+}
+
+extern service Rtc {
+    fn init() = "gl_init"
+    fn cleanup() = "rtcCleanup"
+    fn supply_ip(ip: std.ffi.CStr) -> i32 = "gl_supply_ip"
+    fn pin_signal(ip: std.ffi.CStr) -> i32 = "gl_pin_signal"
+    fn supplied_only() = "gl_supplied_only"
+    /// The Android network handle that ICE sockets must stay on. 0 refuses every socket there.
+    fn use_network(handle: u64) = "gl_use_network"
+    fn ecdh(cert: std.ffi.CStr, key: std.ffi.CStr, peer: [u8], mut out: [u8]) -> i32 = "gl_ecdh"
+    fn ws_create(url: std.ffi.CStr) -> i32 = "gl_ws_create"
+    fn pc_create(stun: std.ffi.CStr) -> i32 = "gl_pc_create"
+    fn ws_delete(id: i32) -> i32 = "rtcDeleteWebSocket"
+    fn pc_delete(id: i32) -> i32 = "rtcDeletePeerConnection"
+    fn dc_create(pc: i32, label: std.ffi.CStr) -> i32 = "rtcCreateDataChannel"
+    fn dc_delete(id: i32) -> i32 = "rtcDeleteDataChannel"
+    fn set_local(pc: i32, kind: std.ffi.CStr) -> i32 = "rtcSetLocalDescription"
+    fn set_remote(pc: i32, sdp: std.ffi.CStr, kind: std.ffi.CStr) -> i32 = "rtcSetRemoteDescription"
+    fn local(pc: i32, @ptr mut out: [u8], len: i32) -> i32 = "rtcGetLocalDescription"
+    fn pair(pc: i32, @ptr mut a: [u8], alen: i32, @ptr mut b: [u8], blen: i32) -> i32 = "rtcGetSelectedCandidatePair"
+    fn send(id: i32, @ptr b: [u8], len: i32) -> i32 = "rtcSendMessage"
+    fn receive(id: i32, @ptr mut b: [u8], mut size: Size) -> i32 = "rtcReceiveMessage"
+    fn is_open(id: i32) -> bool = "rtcIsOpen"
+    fn buffered(id: i32) -> i32 = "rtcGetBufferedAmount"
+    fn low_mark(id: i32, n: i32) -> i32 = "rtcSetBufferedAmountLowThreshold"
+    fn user(id: i32, fd: u64) = "rtcSetUserPointer"
+    fn on_open(id: i32, f: std.ffi.CFn<fn(i32, u64) -> ()>) -> i32 = "rtcSetOpenCallback"
+    fn on_closed(id: i32, f: std.ffi.CFn<fn(i32, u64) -> ()>) -> i32 = "rtcSetClosedCallback"
+    fn on_available(id: i32, f: std.ffi.CFn<fn(i32, u64) -> ()>) -> i32 = "rtcSetAvailableCallback"
+    fn on_low(id: i32, f: std.ffi.CFn<fn(i32, u64) -> ()>) -> i32 = "rtcSetBufferedAmountLowCallback"
+    fn on_state(id: i32, f: std.ffi.CFn<fn(i32, i32, u64) -> ()>) -> i32 = "rtcSetStateChangeCallback"
+    fn on_gathering(id: i32, f: std.ffi.CFn<fn(i32, i32, u64) -> ()>) -> i32 = "rtcSetGatheringStateChangeCallback"
+    fn on_channel(id: i32, f: std.ffi.CFn<fn(i32, i32, u64) -> ()>) -> i32 = "rtcSetDataChannelCallback"
+    @c_symbol("gl_cb_open") fn cb_open() -> std.ffi.CFn<fn(i32, u64) -> ()>
+    @c_symbol("gl_cb_closed") fn cb_closed() -> std.ffi.CFn<fn(i32, u64) -> ()>
+    @c_symbol("gl_cb_available") fn cb_available() -> std.ffi.CFn<fn(i32, u64) -> ()>
+    @c_symbol("gl_cb_low") fn cb_low() -> std.ffi.CFn<fn(i32, u64) -> ()>
+    @c_symbol("gl_cb_state") fn cb_state() -> std.ffi.CFn<fn(i32, i32, u64) -> ()>
+    @c_symbol("gl_cb_gathering") fn cb_gathering() -> std.ffi.CFn<fn(i32, i32, u64) -> ()>
+    @c_symbol("gl_cb_channel") fn cb_channel() -> std.ffi.CFn<fn(i32, i32, u64) -> ()>
+}
+
+// Library threads only post `[kind, id]` to a pipe, whose descriptor is the user pointer. The main
+// thread owns every decision. IDs are never reused, so events from a finished attempt are ignored.
+const EV_OPEN: u8 = 1
+const EV_CLOSED: u8 = 2
+const EV_AVAILABLE: u8 = 3
+const EV_LOW: u8 = 4
+const EV_GATHERED: u8 = 5
+const EV_CHANNEL: u8 = 6
+
+@derive(Copy)
+struct Event { kind: u8, id: i32 }
+
+priv fn post(fd: u64, kind: u8, id: i32) needs { Os } {
+    let v = id.to_u32()
+    let _ = Os.write(fd.to_i32(), [kind, v.to_u8(), (v >> 8).to_u8(), (v >> 16).to_u8(), (v >> 24).to_u8()])
+}
+
+@c_fn("gl_cb_open")
+pub fn cb_open(id: i32, fd: u64) needs { Os } { post(fd, EV_OPEN, id) }
+@c_fn("gl_cb_closed")
+pub fn cb_closed(id: i32, fd: u64) needs { Os } { post(fd, EV_CLOSED, id) }
+@c_fn("gl_cb_available")
+pub fn cb_available(id: i32, fd: u64) needs { Os } { post(fd, EV_AVAILABLE, id) }
+@c_fn("gl_cb_low")
+pub fn cb_low(id: i32, fd: u64) needs { Os } { post(fd, EV_LOW, id) }
+// Disconnected, failed and closed.
+@c_fn("gl_cb_state")
+pub fn cb_state(id: i32, value: i32, fd: u64) needs { Os } { if value >= 3 { post(fd, EV_CLOSED, id) } }
+@c_fn("gl_cb_gathering")
+pub fn cb_gathering(id: i32, value: i32, fd: u64) needs { Os } { if value == 2 { post(fd, EV_GATHERED, id) } }
+@c_fn("gl_cb_channel")
+pub fn cb_channel(pc: i32, dc: i32, fd: u64) needs { Os } { post(fd, EV_CHANNEL, dc) }

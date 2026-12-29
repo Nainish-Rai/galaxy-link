@@ -1,0 +1,24 @@
+/// `panel`: the menu bar popover.
+Package {
+    name: "panel"
+    caps: []
+    test_caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "ns", allow_ffi: true }
+        Dep { name: "lime", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "gl_panel_*", "gl_app_event", "_Block_copy",
+            "NSViewController", "mouseEntered:", "class_addMethod", "hitTest:", "layout", "setPreferredContentSize:", "setView:",
+            "NSAppearance", "NSApplication", "NSWindow", "accessibilityLabel", "accessibilityRole", "appearanceNamed:", // tests
+            "bitmapImageRepForCachingDisplayInRect:", "cacheDisplayInRect:toBitmapImageRep:", "count", "dictionary", // tests
+            "displayIfNeeded", "initWithContentRect:styleMask:backing:defer:", "initWithContentsOfFile:", // tests
+            "isKindOfClass:", "layoutSubtreeIfNeeded", "objectAtIndex:", "performClick:", "preferredContentSize", // tests
+            "representationUsingType:properties:", "setAppearance:", "setContentSize:", "setContentView:", "setName:", // tests
+            "setReleasedWhenClosed:", "sharedApplication", "subviews", "view", "writeToFile:atomically:", // tests
+        ]
+        macos: Link { frameworks: ["AppKit"] }
+    }
+}

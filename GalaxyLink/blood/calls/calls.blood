@@ -1,0 +1,238 @@
+/// Bluetooth hands-free: the optional call audio connection to one selected phone. Only the HFP
+/// indicators are read, never the call list, a phone number or a caller ID. The call state machine
+/// is `state.HandsFreeCall`; this package owns the device, the timers and the prompts.
+namespace calls
+
+priv const SELECTION: str = "handsFreePhoneHash"
+priv const AUTO_CONNECT: str = "handsFreeReconnect"
+priv const CLI_PRESENTATION: u32 = 4
+priv const PHONE_CLASS: u32 = 2
+priv const SECOND_BUTTON: i64 = 1001
+priv const CONNECT_TIMEOUT_MS: u64 = 15_000
+priv const ACTION_TIMEOUT_MS: u64 = 8_000
+
+priv struct Agent {
+    prefs: ns.Obj
+    delegate: ns.Obj
+    device: Option<ns.Obj> = .None
+    /// Names the current device in timers. It moves on whenever the device changes.
+    generation: u64 = 1
+    connected: bool = false
+    call: state.HandsFreeCall
+    /// Bumped to cancel the pending action timer.
+    timer: u64 = 0
+    message: str = ""
+    /// Retained devices offered by the open picker. `picker` names that list in action IDs.
+    phones: Vec<ns.Obj> = []
+    picker: u64 = 0
+}
+
+/// Flags for `status.json`. They hold no address, name or number.
+@derive(Eq, Show)
+pub struct Status { pub connected: bool, pub connecting: bool, pub call: str, pub audio_link: bool }
+
+priv fn read<R: ?Discard>(move or: R, f: |Agent| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box<Agent, R>(ns.Rt.cell_get(ns.CELL_CALLS), f) ?? or
+}
+priv fn edit<R: ?Discard>(move or: R, f: |mut Agent| -> R from { f }) -> R needs { ns.Rt } {
+    std.hot.try_with_box_mut<Agent, R>(ns.Rt.cell_get(ns.CELL_CALLS), f) ?? or
+}
+
+priv fn device() -> Option<ns.Obj> needs { ns.Rt } { read(.None) { a => a.device } }
+priv fn prefs() -> Option<ns.Obj> needs { ns.Rt } { read(.None) { a => .Some(a.prefs) } }
+priv fn is_connected() -> bool needs { ns.Rt } { read(false) { a => a.connected } }
+priv fn say(text: str) needs { ns.Rt } { edit(()) { mut a => a.message = text.clone() } }
+
+pub fn start() needs { ns.Rt, Hf } { ns.pooled() { begin(Hf.standard(Hf.defaults_cls())) } }
+
+/// `start` with explicit preferences, so tests never see the real ones.
+priv fn begin(store: ns.Obj) needs { ns.Rt, Hf } {
+    if prefs() is .Some { return }
+    let .Some(delegate) = make_delegate() else { return }
+    let a = Agent { prefs: ns.Rt.retain(store), delegate, call: state.HandsFreeCall.new() }
+    ns.Rt.cell_set(ns.CELL_CALLS, std.hot.box_new<Agent>(move a))
+    if Hf.get_flag(store, ns.text(AUTO_CONNECT)) { ns.main_async(0, Hf.cb_reconnect()) }
+}
+
+pub fn stop() needs { ns.Rt, Hf } { ns.pooled() { drop_device() } }
+
+/// Tries the saved phone again when the paired Galaxy comes back into Bluetooth range.
+pub fn nearby_again() needs { ns.Rt, Hf } {
+    ns.pooled() {
+        if prefs() is .Some(p) {
+            if Hf.get_flag(p, ns.text(AUTO_CONNECT)) && device() is .None { reconnect() }
+        }
+    }
+}
+
+pub fn connected() -> bool needs { ns.Rt } { is_connected() }
+
+pub fn call_state() -> str needs { ns.Rt } {
+    read("idle") { a => if a.connected { a.call.state() } else { "idle" } }
+}
+
+pub fn status() -> Status needs { ns.Rt } {
+    read(Status { connected: false, connecting: false, call: "idle", audio_link: false }) { a =>
+        Status {
+            connected: a.connected
+            connecting: a.device.is_some() && !a.connected
+            call: if a.connected { a.call.state() } else { "idle" }
+            audio_link: a.call.indicators().sco
+        }
+    }
+}
+
+/// This Mac's Bluetooth address. Send it only over the authenticated link. Never store it.
+pub fn pairing_address() -> str needs { ns.Rt, Hf } {
+    ns.pooled() {
+        match Hf.host(Hf.host_cls()) {
+            .Some(h) => format_address(text_or(Hf.host_address(h), ""))
+            .None => ""
+        }
+    }
+}
+
+priv fn format_address(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        out.push_byte(if b == '-' { ':' } else if b >= 'a' && b <= 'z' { b - 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+/// The saved form of a phone's address, the same digest v1.6 stores.
+priv fn address_key(address: str) -> str {
+    std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(address)), .Standard)
+}
+
+priv fn phone_key(phone: ns.Obj) -> Option<str> needs { ns.Rt, Hf } {
+    let address = text_or(Hf.address(phone), "")
+    if address.is_empty() { .None } else { .Some(address_key(address)) }
+}
+
+/// Paired phones, once each. Borrowed from the current pool.
+priv fn paired_phones() -> Vec<ns.Obj> needs { ns.Rt, Hf } {
+    let out: Vec<ns.Obj> = []
+    let seen: Set<str> = Set.new<str>()
+    let .Some(all) = Hf.paired(Hf.device_cls()) else { return out }
+    for i in 0..Hf.count(all) {
+        let phone = Hf.at(all, i)
+        let .Some(key) = phone_key(phone) else { continue }
+        if !Hf.is_paired(phone) { continue }
+        if Hf.major(phone) != PHONE_CLASS && !Hf.is_gateway(phone) { continue }
+        if seen.insert(move key) { out.push(phone) }
+    }
+    out
+}
+
+priv fn selected() -> Option<str> needs { ns.Rt, Hf } {
+    let .Some(p) = prefs() else { return .None }
+    match Hf.get_text(p, ns.text(SELECTION)) { .Some(s) => .Some(ns.str_of(s)), .None => .None }
+}
+
+priv fn reconnect() needs { ns.Rt, Hf } {
+    if device() is .Some { return }
+    let .Some(want) = selected() else { return }
+    for phone in paired_phones() {
+        if phone_key(phone) is .Some(key) {
+            if key == want {
+                connect(phone)
+                return
+            }
+        }
+    }
+    say("Saved phone unavailable. Check Bluetooth.")
+    Hf.notify_app()
+}
+
+priv fn connect(phone: ns.Obj) needs { ns.Rt, Hf } {
+    let opened: Option<(ns.Obj, str)> = open(phone)
+    let .Some(pair) = opened else {
+        if device() is .None { say("Hands-Free unavailable. Check Bluetooth pairing.") }
+        Hf.notify_app()
+        return
+    }
+    let (hf, key) = move pair
+    if prefs() is .Some(p) {
+        Hf.set_text(p, ns.text(key), ns.text(SELECTION))
+        Hf.set_flag(p, true, ns.text(AUTO_CONNECT))
+    }
+    Hf.set_features(hf, Hf.features(hf) & ~CLI_PRESENTATION)
+    let generation = edit(0) { mut a =>
+        a.device = .Some(hf)
+        a.generation += 1
+        a.message = ""
+        a.generation
+    }
+    Hf.connect(hf)
+    ns.main_after(CONNECT_TIMEOUT_MS, generation, Hf.cb_connect_timeout())
+    Hf.notify_app()
+}
+
+/// A new, owned hands-free device for `phone`, unless one is open or macOS lacks audio transfer.
+priv fn open(phone: ns.Obj) -> Option<(ns.Obj, str)> needs { ns.Rt, Hf } {
+    if device() is .Some || !Hf.is_paired(phone) { return .None }
+    let .Some(key) = phone_key(phone) else { return .None }
+    let cls = Hf.hands_free()
+    if !Hf.instances_respond(cls, ns.sel("transferAudioToComputer")) { return .None }
+    if !Hf.instances_respond(cls, ns.sel("transferAudioToPhone")) { return .None }
+    let mine: Option<ns.Obj> = read(.None) { a => .Some(a.delegate) }
+    let .Some(delegate) = mine else { return .None }
+    match Hf.init_device(Hf.alloc(cls), phone, delegate) { .Some(hf) => .Some((hf, move key)), .None => .None }
+}
+
+/// Lets go of the device and returns call audio to the phone if the Mac held it.
+priv fn drop_device() needs { ns.Rt, Hf } {
+    let nothing: Option<ns.Obj> = .None
+    let old = edit((nothing, false)) { mut a =>
+        let was = (a.device, a.call.mac_requested())
+        a.device = .None
+        a.generation += 1
+        a.timer += 1
+        a.connected = false
+        a.call.reset()
+        was
+    }
+    let (held, on_mac) = old
+    let .Some(hf) = held else { return }
+    Hf.set_delegate(hf, .None)
+    if Hf.is_connected(hf) && (on_mac || Hf.sco(hf)) { Hf.audio_to_phone(hf) }
+    Hf.disconnect(hf)
+    ns.Rt.release(hf)
+}
+
+priv fn reset(reason: str) needs { ns.Rt, Hf } {
+    drop_device()
+    say(reason)
+    Hf.notify_app()
+}
+
+priv fn refresh() needs { ns.Rt, Hf } {
+    if !is_connected() { return }
+    let .Some(hf) = device() else { return }
+    if !Hf.is_connected(hf) {
+        reset("Hands-Free disconnected")
+        return
+    }
+    // The values of IOBluetoothHandsFreeIndicatorCall, CallSetup and CallHeld.
+    observe(state.Indicators {
+        active: Hf.indicator(hf, ns.text("call"))
+        setup: Hf.indicator(hf, ns.text("callsetup"))
+        held: Hf.indicator(hf, ns.text("callheld"))
+        sco: Hf.sco(hf)
+    }, hf)
+}
+
+priv fn observe(next: state.Indicators, hf: ns.Obj) needs { ns.Rt, Hf } {
+    let same = read(true) { a => a.call.indicators() == next }
+    if same { return }
+    let to_phone = edit(false) { mut a =>
+        let back = a.call.observe(next)
+        if a.call.pending().is_none() { a.timer += 1 }
+        a.message = ""
+        back
+    }
+    if to_phone { Hf.audio_to_phone(hf) }
+    Hf.notify_app()
+}

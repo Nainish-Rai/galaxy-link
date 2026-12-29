@@ -1,0 +1,117 @@
+/// Pairing between an honest phone and Mac, and everything a stranger could change.
+namespace wire
+
+priv fn filled(x: u8) -> [u8; 32] { [x; 32] }
+priv const LAN: u32 = 0xC0A80108
+priv fn sample() -> Offer { Offer.new(filled(1), [7u8; 16], PAIR_PORT, [LAN, 0x0A000005]) }
+priv fn key(x: u8) -> Vec<u8> {
+    let k: Vec<u8> = []
+    for b in SPKI { k.push(b) }
+    for _ in 0..64u64 { k.push(x) }
+    k
+}
+priv fn someone(name: str) -> Claim { Claim { phone: filled(2), discovery: key(3), name: name.clone() } }
+priv fn accepted(o: Offer, line: str, phone: u8) -> bool { o.check(std.bytes.of_str(line), filled(phone)).is_some() }
+
+test "a scanned code gives the same offer back" {
+    let text = sample().text()
+    assert text.len() == 12 + 2 * 59 && text.starts_with("GALAXYLINK1:0101")
+    // Everything fits the QR alphanumeric set, which keeps the code coarse and easy to scan.
+    for c in text.chars() { assert (c >= 0x30 && c <= 0x3A) || (c >= 0x41 && c <= 0x5A) }
+    let .Some(o) = Offer.parse(text) else { assert false; return }
+    assert o.mac == filled(1) && o.port == PAIR_PORT && o.hosts == [LAN, 0x0A000005u32] && o.text() == text
+}
+
+test "other codes, damaged codes and public addresses are refused" {
+    let text = sample().text()
+    for bad in [
+        "", "GALAXYLINK1:", "https://example.com", "GALAXYLINK2:${text[12..text.len()]}", text[0..text.len() - 2].clone(),
+        "${text}00", "${text[0..text.len() - 1]}G", "GALAXYLINK1:${"00".repeat(51)}",
+    ] { assert Offer.parse(bad) is .None }
+    // Offers only list home addresses, and a code that lists another is not ours.
+    assert Offer.new(filled(1), [7u8; 16], PAIR_PORT, [0x08080808u32, 0x7F000001, LAN]).hosts == [LAN]
+    let forged = Offer { mac: filled(1), port: PAIR_PORT, hosts: [0x08080808u32], secret: [7u8; 16] }
+    assert Offer.parse(forged.text()) is .None
+    let low = Offer { mac: filled(1), port: 443, hosts: [LAN], secret: [7u8; 16] }
+    assert Offer.parse(low.text()) is .None
+    for x in [(0x0A000001u32, true), (0xAC100001, true), (0xAC1F0001, true), (0xAC200001, false), (0xC0A90001, false), (0xA9FE0001, false)] {
+        assert private_net(x.0) == x.1
+    }
+}
+
+test "both sides agree on the claim, the digits and the answer" {
+    let mac = sample()
+    let .Some(phone) = Offer.parse(mac.text()) else { assert false; return }
+    let me = someone("Galaxy S25")
+    let line = phone.claim(me)
+    let .Some(heard) = mac.check(std.bytes.of_str(line), filled(2)) else { assert false; return }
+    assert heard == me && heard.label() == "Galaxy S25"
+    let code = mac.code(heard)
+    assert code == phone.code(me) && code.len() == 7 && code.byte(3) == ' '
+    assert phone.answer(me, std.bytes.of_str(PAIR_WAIT)) == .Wait && phone.answer(me, std.bytes.of_str(PAIR_NO)) == .No
+    assert phone.answer(me, std.bytes.of_str(mac.approve(heard, "Home “Mac”"))) == .Yes { name: "Home “Mac”" }
+}
+
+test "a stranger without the secret, or with someone else's certificate, gets nowhere" {
+    let mac = sample()
+    let me = someone("Galaxy S25")
+    let line = mac.claim(me)
+    assert accepted(mac, line, 2)
+    // The certificate TLS saw is not the one the proof covers: a relayed message.
+    assert !accepted(mac, line, 9)
+    // The secret of another code, or another Mac.
+    assert !accepted(Offer.new(filled(1), [8u8; 16], PAIR_PORT, [LAN]), line, 2)
+    assert !accepted(Offer.new(filled(5), [7u8; 16], PAIR_PORT, [LAN]), line, 2)
+    // Any change to the key, the name or the proof.
+    assert !accepted(mac, line.replace("0303", "0403"), 2)
+    assert !accepted(mac, line.replace("S25", "S24"), 2)
+    let proof = std.enc.hex_32(seal(mac, me, "phone", ""))
+    assert !accepted(mac, line.replace(proof, std.enc.hex_32(seal(mac, me, "mac", ""))), 2)
+    assert !accepted(mac, line.replace(proof, ""), 2) && !accepted(mac, line.replace(proof, proof.upper()), 2)
+    for bad in ["", "{}", "[]", "{\"kind\":\"pair\"}", "{\"kind\":\"probe\"}", "{\"kind\":\"pair\",\"discovery\":7,\"name\":\"x\",\"proof\":\"\"}"] { assert !accepted(mac, bad, 2) }
+    assert !accepted(mac, line.replace("Galaxy", "x".repeat(3000)), 2)
+}
+
+test "a key that is not a P-256 point is refused even with a good proof" {
+    let mac = sample()
+    let short = key(3)
+    let _ = short.pop() ?? 0
+    let long = key(3)
+    long.push(0)
+    let odd = key(3)
+    odd[3] = 0x14
+    for k in [short.clone(), long.clone(), odd.clone(), []] {
+        let c = Claim { phone: filled(2), discovery: k.clone(), name: "x" }
+        assert !accepted(mac, mac.claim(c), 2)
+    }
+}
+
+test "the phone believes only this Mac's yes" {
+    let mac = sample()
+    let me = someone("Galaxy S25")
+    let yes = mac.approve(me, "Studio")
+    let other = Offer.new(filled(1), [8u8; 16], PAIR_PORT, [LAN])
+    for bad in [
+        other.approve(me, "Studio"), mac.approve(someone("Other"), "Studio"), yes.replace("Studio", "Attic"), "{\"kind\":\"paired\"}", "", "{\"kind\":\"ping\"}",
+    ] { assert mac.answer(me, std.bytes.of_str(bad)) == .Bad }
+}
+
+test "names cannot dress up the question" {
+    for n in [("Pixel 9", "Pixel 9"), ("Naïnish’s S25", "Naïnish’s S25")] { assert someone(n.0).label() == n.1 }
+    for bad in ["", " padded", "two\nlines", "tab\there", "rev\u{202E}ersed", "zero\u{200B}width", "bom\u{FEFF}", "x".repeat(49)] { assert someone(bad).label() == "Android phone" }
+}
+
+test "the digits are six, spread out and tied to both certificates" {
+    let mac = sample()
+    let me = someone("Galaxy S25")
+    let other = Claim { phone: filled(4), ..me.clone() }
+    assert mac.code(me) != mac.code(other)
+    let seen: Vec<str> = []
+    for i in 0..200u64 {
+        let c = Claim { phone: filled(i.to_u8()), ..me.clone() }
+        let d = mac.code(c)
+        assert d.len() == 7
+        if !seen.contains(d) { seen.push(d) }
+    }
+    assert seen.len() >= 199
+}

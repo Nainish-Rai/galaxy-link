@@ -1,0 +1,151 @@
+/// Hands-free call state from HFP indicators only, never the call list, phone number or caller ID.
+///
+/// Usage from `calls`:
+///
+///     HandsFreeCall.new() -> HandsFreeCall
+///     h.reset()                              // device gone; old menus stay invalid
+///     h.observe(next: Indicators) -> bool    // true: transfer audio back to the phone now
+///     h.actions() -> Vec<CallAction>
+///     h.action_rows() -> Vec<Row>            // IDs 200–299; use 300 and up for other rows
+///     h.resolve(row_action) -> Option<CallChoice>      // on click, before any dialog or prompt
+///     call_confirmation(action) -> Option<Confirm>
+///     h.begin(choice) -> bool                // false: stale, do nothing
+///     h.expire(action) -> bool               // no confirmation after 8 seconds
+///     h.is_current(choice) -> bool
+///     h.indicators() / h.state() / h.pending() / h.mac_requested()
+namespace state
+
+@derive(Copy, Eq, Show)
+pub struct Indicators { pub active: i32 = 0, pub setup: i32 = 0, pub held: i32 = 0, pub sco: bool = false }
+
+/// "idle", "ringing", "active", or "unknown" for dialing, call waiting or conflicting indicators.
+pub fn Indicators.state(i: Indicators) -> str {
+    if i.held != 0 { return "unknown" }
+    if i.active == 0 && i.setup == 0 { return "idle" }
+    if i.active == 0 && i.setup == 1 { return "ringing" }
+    if i.active == 1 && i.setup == 0 { return "active" }
+    "unknown"
+}
+
+@derive(Copy, Eq, Show)
+pub enum CallAction { AnswerMac, Answer, Decline, End, Mac, Phone }
+
+/// A click bound to the call state the menu showed.
+@derive(Copy, Eq, Show)
+pub struct CallChoice { pub action: CallAction, pub revision: u64 }
+
+pub const CALLS_FIRST: u64 = 200
+
+pub struct HandsFreeCall {
+    priv now: Indicators
+    /// Never goes back, so no choice from an earlier call or connection can match again.
+    priv revision: u64
+    priv waiting: Option<CallAction>
+    priv mac: bool
+    priv bound: Vec<CallChoice>
+    priv next_row: u64
+}
+
+pub fn HandsFreeCall.new() -> HandsFreeCall {
+    HandsFreeCall { now: Indicators {}, revision: 1, waiting: .None, mac: false, bound: [], next_row: 0 }
+}
+
+pub fn HandsFreeCall.reset(mut h: HandsFreeCall) {
+    h.now = Indicators {}
+    h.revision += 1
+    h.waiting = .None
+    h.mac = false
+}
+
+pub fn HandsFreeCall.indicators(h: HandsFreeCall) -> Indicators { h.now }
+pub fn HandsFreeCall.state(h: HandsFreeCall) -> str { h.now.state() }
+pub fn HandsFreeCall.revision(h: HandsFreeCall) -> u64 { h.revision }
+pub fn HandsFreeCall.pending(h: HandsFreeCall) -> Option<CallAction> { h.waiting }
+pub fn HandsFreeCall.mac_requested(h: HandsFreeCall) -> bool { h.mac }
+pub fn HandsFreeCall.is_current(h: HandsFreeCall, choice: CallChoice) -> bool { choice.revision == h.revision }
+
+pub fn CallAction.label(a: CallAction) -> str {
+    match a {
+        .AnswerMac => "Answer on Mac"
+        .Answer => "Answer on Phone"
+        .Decline => "Decline Call…"
+        .End => "End Call…"
+        .Mac => "Use Mac Microphone and Speakers"
+        .Phone => "Return Audio to Phone"
+    }
+}
+
+pub fn call_confirmation(a: CallAction) -> Option<Confirm> {
+    match a {
+        .End => .Some(Confirm { message: "End this call?", button: "End Call" })
+        .Decline => .Some(Confirm { message: "Decline this call?", button: "Decline" })
+        _ => .None
+    }
+}
+
+pub fn HandsFreeCall.actions(h: HandsFreeCall) -> Vec<CallAction> {
+    if h.waiting.is_some() { return [] }
+    match h.now.state() {
+        "ringing" => [.AnswerMac, .Answer, .Decline]
+        "active" => if h.now.sco || h.mac { [.Phone, .End] } else { [.Mac, .End] }
+        _ => []
+    }
+}
+
+pub fn HandsFreeCall.begin(mut h: HandsFreeCall, choice: CallChoice) -> bool {
+    if !h.is_current(choice) || !h.actions().contains(choice.action) { return false }
+    h.waiting = .Some(choice.action)
+    if choice.action is .Mac | .AnswerMac { h.mac = true }
+    if choice.action == .Phone { h.mac = false }
+    h.revision += 1
+    true
+}
+
+/// Apple's transfer applies to future calls too. Reset it when the call ends, the audio link is
+/// lost, or an unsolicited link opens.
+pub fn HandsFreeCall.observe(mut h: HandsFreeCall, next: Indicators) -> bool {
+    if next == h.now { return false }
+    let old = h.now
+    h.now = next
+    h.revision += 1
+    // Some gateways signal call=1 before clearing the incoming setup flag.
+    // Only carry the user's audio choice through this particular answer.
+    if h.waiting == .Some(CallAction.AnswerMac) {
+        if next.held == 0 && next.setup == 1 && (next.active == 0 || next.active == 1) { return false }
+        if next.state() == "active" && !next.sco { return false }
+        h.waiting = .None
+    }
+    if old.state() != next.state() || (h.waiting == .Some(CallAction.Mac) && next.sco)
+        || (h.waiting == .Some(CallAction.Phone) && !next.sco) {
+        h.waiting = .None
+    }
+    let lost = h.mac && (next.state() != "active" || (old.sco && !next.sco))
+    if lost { h.mac = false }
+    lost || (!h.mac && next.sco && !old.sco)
+}
+
+pub fn HandsFreeCall.expire(mut h: HandsFreeCall, action: CallAction) -> bool {
+    if h.waiting != .Some(action) { return false }
+    h.waiting = .None
+    h.revision += 1
+    if action is .Mac | .AnswerMac { h.mac = false }
+    true
+}
+
+/// One enabled row per available action. IDs cycle like `Controls.rows`.
+pub fn HandsFreeCall.action_rows(mut h: HandsFreeCall) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for a in h.actions() {
+        let choice = CallChoice { action: a, revision: h.revision }
+        let slot = h.next_row
+        h.next_row = (slot + 1) % 100
+        if slot < h.bound.len() { h.bound[slot] = choice } else { h.bound.push(choice) }
+        out.push(item(a.label(), CALLS_FIRST + slot))
+    }
+    out
+}
+
+pub fn HandsFreeCall.resolve(h: HandsFreeCall, action: u64) -> Option<CallChoice> {
+    if action < CALLS_FIRST { return .None }
+    h.bound.get_cloned(action - CALLS_FIRST)
+}

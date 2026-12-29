@@ -1,0 +1,203 @@
+/// The home and settings screens as data. `GalaxyHome.java` builds native views from `settings`
+/// once, then applies `home` to them by key.
+namespace phone
+
+@derive(Copy, Eq, Show)
+pub enum RowKind { Section, Option, Note, Action }
+
+/// One settings row. `key` names a preference, an action, or a note whose words change.
+@derive(Eq, Show)
+pub struct Row { pub kind: RowKind, pub key: str, pub text: str }
+
+priv fn row_section(key: str, text: str) -> Row { Row { kind: .Section, key: key.clone(), text: text.clone() } }
+priv fn row_option(key: str, text: str) -> Row { Row { kind: .Option, key: key.clone(), text: text.clone() } }
+priv fn row_note(text: str) -> Row { Row { kind: .Note, key: "", text: text.clone() } }
+priv fn row_live(key: str) -> Row { Row { kind: .Note, key: key.clone(), text: "" } }
+priv fn row_action(key: str, text: str) -> Row { Row { kind: .Action, key: key.clone(), text: text.clone() } }
+
+/// The settings page, in order. Bluetooth and mobile fallback need Android 12.
+pub fn settings(sdk: i64) -> Vec<Row> {
+    let rows: Vec<Row> = [row_section("connection", "Connection"), row_option("sync", "Connect automatically"), row_action("PAIR_MAC", "Pair with another Mac")]
+    if sdk >= 31 {
+        rows.push(row_option("bluetooth", "Bluetooth fallback"))
+        rows.push(row_live("radio"))
+        rows.push(row_action("BLUETOOTH", "Allow nearby devices"))
+        rows.push(row_option("mobile", "Mobile data fallback"))
+        rows.push(row_live("cellular"))
+        rows.push(row_note("PeerJS and Google STUN help find your Mac. Data goes directly between devices. Carrier rates may apply."))
+    }
+    for r in [
+        row_option("hotspot", "Hotspot requests from Mac"),
+        row_note("Review requests here. Only you can turn on Mobile Hotspot. Carrier rates may apply."),
+        row_action("REQUEST_NOTICES", "Allow Galaxy Link notifications"),
+        row_section("sharing", "Sharing"),
+        row_option("drop", "Universal Drop"),
+        row_note("Choose Drop to Mac in the share menu. Incoming files go to Downloads/Galaxy Link."),
+        row_option("handoff", "Handoff"),
+        row_note("Choose Continue on Mac in your browser. Documents use Universal Drop."),
+        row_option("openPages", "Open pages automatically"),
+        row_note("Webpages you send from your Mac open in your default browser while this phone is unlocked."),
+        row_action("OVERLAY", "Allow opening in the background"),
+        row_option("photos", "Camera and recent photos"),
+        row_note("Approve each photo request on this phone. Files use Universal Drop."),
+        row_option("webcam", "Galaxy Webcam"),
+        row_note("Video runs only while the webcam screen is open on shared Wi-Fi."),
+        row_section("clipboard", "Clipboard"),
+        row_option("clip", "Clipboard sync"),
+        row_note("Sync text both ways. In Gallery, choose Share → Send to Mac for photos."),
+        row_note("For automatic copies, enable Galaxy Link copy detection in Accessibility → Installed apps. A brief window opens when you copy. You can also use the Copy to Mac tile in Quick Settings."),
+        row_action("COPY_DETECTION", "Set up copy detection"),
+        row_live("detail"),
+        row_section("notifications", "Notifications"),
+        row_option("alerts", "Phone alerts on Mac"),
+        row_option("preview", "Show alert previews"),
+        row_option("replies", "Reply from Mac"),
+        row_option("dismiss", "Dismiss alerts from Mac"),
+        row_note("Replies require alerts, previews and notification access. Turn off previews to send only app names."),
+        row_note("Notification access keeps Galaxy Link running in the background."),
+        row_action("LISTENER", "Allow notification access"),
+        row_action("TEST", "Send a test alert"),
+        row_option("deliveries", "Deliveries and rides on Mac"),
+        row_note("Shows when Zomato, Swiggy, Blinkit, Uber, Ola and similar arrive. Your Mac gets the app, stage and time, never what you ordered or where you go."),
+        row_option("codes", "Login codes on Mac"),
+        row_note("Sends a code from a new message to your Mac, where it disappears after two minutes. Only the code and its sender are sent."),
+        row_live("codeState"),
+        row_section("control", "Control from Mac"),
+        row_option("toggles", "Quick settings"),
+        row_note("Do Not Disturb, sound mode, media volume and flashlight."),
+        row_action("POLICY", "Allow Do Not Disturb control"),
+        row_option("media", "Media controls"),
+        row_note("Turn off alert previews to hide the track and artist."),
+        row_option("find", "Find my phone"),
+        row_note("Ring for up to 30 seconds at your current alarm volume."),
+        row_option("calls", "Call status on Mac"),
+        row_option("callActions", "Allow call controls"),
+        row_note("Call status excludes names and numbers. To stop hands-free controls, disconnect Bluetooth Calls on your Mac separately."),
+        row_action("PAIR", "Pair Mac for Bluetooth calls"),
+    ] { rows.push(r.clone()) }
+    rows
+}
+
+@derive(Copy, Eq, Show)
+pub enum Bond { Hidden, None, Bonding, Bonded }
+
+pub struct HomeFacts {
+    /// The active connection's name, or empty.
+    pub route: str = ""
+    pub offline: str = ""
+    pub radio: str = ""
+    pub cellular: str = ""
+    pub transfer: str = ""
+    pub result: str = ""
+    pub received: i64 = 0
+    pub delivered: i64 = 0
+    pub nearby: bool = false
+    pub continuity: bool = false
+    pub ringing: bool = false
+    pub busy: bool = false
+    /// The last received file is a document. `file` is false when there is none.
+    pub file: bool = false
+    pub document: bool = false
+    pub photo: bool = false
+    pub webcam: bool = false
+    pub hotspot: bool = false
+    /// The Mac accepts a lock request.
+    pub lockable: bool = false
+    /// Android lets the app open a browser from the background.
+    pub can_open: bool = true
+    /// Login codes are on, and Android shows them to this app.
+    pub codes: bool = false
+    pub sees_codes: bool = false
+    pub toggles: bool = true
+    pub policy: bool = true
+    pub open_pages: bool = true
+    pub listening: bool = false
+    pub detecting: bool = false
+    pub nearby_allowed: bool = true
+    pub notices_allowed: bool = true
+    pub bond: Bond = .Hidden
+    /// A Mac was paired at some point.
+    pub paired: bool = true
+    // Preferences.
+    pub sync: bool = true
+    pub drop: bool = true
+    pub handoff: bool = true
+    pub clip: bool = true
+    pub alerts: bool = true
+    pub preview: bool = true
+    pub calls: bool = true
+    pub bluetooth: bool = true
+    pub find: bool = true
+    pub webcams: bool = true
+    pub hotspots: bool = true
+}
+
+/// What the main button does.
+@derive(Copy, Eq, Show)
+pub enum Press { Nothing, Resume, Retry, Sharing, File, Pair }
+/// The status dot: connected, waiting or paused.
+@derive(Copy, Eq, Show)
+pub enum Tone { Good, Waiting, Off }
+
+/// A view's changing parts. An empty `text` leaves a view's own words alone unless `sets` is true.
+@derive(Eq, Show)
+pub struct Slot { pub key: str, pub text: str = "", pub sets: bool = false, pub shown: bool = true, pub enabled: bool = true }
+
+pub struct Home { pub press: Press, pub tone: Tone, pub slots: Vec<Slot> }
+
+priv fn words(key: str, text: str) -> Slot { Slot { key: key.clone(), text: text.clone(), sets: true } }
+priv fn shown(key: str, on: bool) -> Slot { Slot { key: key.clone(), shown: on } }
+priv fn usable(key: str, on: bool) -> Slot { Slot { key: key.clone(), enabled: on } }
+
+pub fn home(f: HomeFacts) -> Home {
+    let connected = !f.route.is_empty()
+    let ready = connected && f.continuity && f.sync
+    let press: Press = if !f.paired { .Pair } else if !f.sync { .Resume } else if !connected { .Retry } else if !f.drop { .Sharing } else if ready && !f.busy { .File } else { .Nothing }
+    let main = if !f.paired { "Pair with your Mac" } else if !f.sync { "Resume connection" } else if !connected { "Retry connection" } else if !f.drop { "Open sharing settings" } else { "Send a file" }
+    let place = if !f.paired { "Open Galaxy Link on your Mac to see its code" } else if connected { "${f.route}${if f.nearby { " · Nearby" } else { "" }}" } else if f.sync { f.offline.clone() } else { "Automatic connection is off" }
+    let request = if connected && !ready && (f.drop || f.handoff) { "Update Galaxy Link on your Mac to share files." } else { f.transfer.clone() }
+    let asks = f.photo || f.webcam || f.hotspot
+    let copies = f.drop && f.handoff
+    let notices = !f.notices_allowed && (f.drop || f.handoff || f.find || f.webcams || f.hotspots)
+    let bond = if f.calls { f.bond } else { Bond.Hidden }
+    let pair = match bond { .Bonded => "Mac paired for Bluetooth", .Bonding => "Check the pairing code", _ => "Pair Mac for Bluetooth calls" }
+    let slots: Vec<Slot> = [
+        words("status", if !f.paired { "Not paired" } else if connected { "Connected" } else if f.sync { "Waiting" } else { "Paused" }),
+        words("route", place),
+        Slot { enabled: !connected || !f.drop || (ready && !f.busy), ..words("primary", main) },
+        shown("STOP", f.ringing),
+        Slot { shown: !request.is_empty(), ..words("transfer", request) },
+        shown("CANCEL", f.busy),
+        shown("CAMERA", f.photo),
+        shown("WEBCAM", f.webcam),
+        shown("HOTSPOT", f.hotspot),
+        Slot { shown: f.file, ..words("RECEIVED", if f.document { "Review document from Mac" } else { "View received file" }) },
+        shown("inbox", asks || f.busy || !request.is_empty() || f.file),
+        Slot { shown: f.clip, ..usable("CLIPBOARD", connected && f.sync) },
+        Slot { shown: f.clip, ..usable("PHOTO", connected && f.sync) },
+        Slot { shown: copies, ..usable("DOCUMENT", ready && !f.busy) },
+        Slot { shown: f.lockable, ..usable("LOCK", connected && f.sync) },
+        Slot { shown: !f.result.is_empty(), ..words("feedback", f.result) },
+        words("clipState", if !f.clip { "Off" } else if f.detecting { "Automatic" } else { "Manual" }),
+        words("alertState", if !f.alerts { "Off" } else if f.listening { "On" } else { "Set up" }),
+        shown("hint", f.paired && f.sync && !f.listening),
+        usable("replies", f.listening && f.alerts && f.preview),
+        usable("openPages", f.handoff),
+        shown("OVERLAY", f.handoff && f.open_pages && !f.can_open),
+        usable("deliveries", f.listening),
+        usable("codes", f.listening),
+        Slot { shown: f.codes, ..words("codeState", if f.sees_codes { "Ready. New codes appear on your Mac." } else { "Android hides codes from this app until you allow it once from your Mac over USB." }) },
+        shown("POLICY", f.toggles && !f.policy),
+        usable("callActions", f.calls),
+        shown("REQUEST_NOTICES", notices),
+        words("radio", f.radio),
+        words("cellular", f.cellular),
+        shown("BLUETOOTH", f.bluetooth && !f.nearby_allowed),
+        Slot { shown: bond != .Hidden, enabled: bond == .None, ..words("PAIR", pair) },
+        words("LISTENER", if f.listening { "Manage notification access" } else { "Allow notification access" }),
+        words("COPY_DETECTION", if f.detecting { "Manage copy detection" } else { "Set up copy detection" }),
+        usable("TEST", connected && f.listening && f.alerts),
+        words("detail", "Text received  ${f.received}   ·   Sent to Mac  ${f.delivered}"),
+    ]
+    Home { press, tone: if !f.paired { .Off } else if connected { .Good } else if f.sync { .Waiting } else { .Off }, slots }
+}

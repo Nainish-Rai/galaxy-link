@@ -1,0 +1,410 @@
+/// One numbered operation per question Java asks. Numbers below 200 belong here, the rest to `ops_share.blood`. `Core.java` has the same numbers.
+namespace phone
+
+/// What the app remembers between calls. Java serializes access.
+pub struct App {
+    priv commands: Commands = Commands {}
+    priv calls: Calls = Calls {}
+    priv media: Media = Media {}
+    priv alerts: Alerts = Alerts {}
+    priv hotspot: Hotspot = Hotspot {}
+    priv share: Share = Share {}
+    priv deliveries: Deliveries = Deliveries {}
+    priv codes: Codes = Codes {}
+    priv toggles: Toggles = Toggles {}
+    priv routes: wire.Routes = wire.Routes.new()
+}
+
+priv fn medium_of(m: i64) -> Option<wire.Medium> {
+    if m == 1 { .Some(.Wifi) } else if m == 2 { .Some(.Bluetooth) } else if m == 3 { .Some(.Mobile) } else { .None }
+}
+
+priv fn read_calls(mut a: Args) -> Vec<CallNote> fails { std.Malformed } {
+    let out: Vec<CallNote> = []
+    for _ in 0..a.int()? {
+        let n = CallNote {
+            key: a.text()?, posted: a.int()?, secret: a.flag()?, style: a.int()?, trusted: a.flag()?,
+            has_actions: a.flag()?, video: a.flag()?,
+        }
+        for _ in 0..a.int()? {
+            n.actions.push(CallAction {
+                intent: a.int()?, label: a.text()?, is_answer: a.flag()?, is_decline: a.flag()?,
+                is_hangup: a.flag()?, allowed: a.flag()?,
+            })
+        }
+        out.push(n)
+    }
+    out
+}
+
+priv fn read_now(mut a: Args) -> Now fails { std.Malformed } {
+    Now {
+        elapsed: a.int()?.to_u64(), route: a.int()?.to_u64(), own: a.text()?, bound: a.flag()?, modern: a.flag()?,
+        sync: a.flag()?, alerts: a.flag()?, preview: a.flag()?, replies: a.flag()?, dismiss: a.flag()?,
+        continuity: a.flag()?, v2: a.flag()?,
+    }
+}
+
+priv fn read_maybe(mut a: Args) -> Option<str> fails { std.Malformed } {
+    let present = a.flag()?
+    let s = a.text()?
+    if present { .Some(s) } else { .None }
+}
+
+priv fn read_post(mut a: Args) -> Post fails { std.Malformed } {
+    let p = Post {
+        key: a.text()?
+        note: Note { pkg: a.text()?, secret: a.flag()?, ongoing: a.flag()?, service: a.flag()?, transport: a.flag()? }
+        ordinary: a.flag()?, direct: a.flag()?, local_only: a.flag()?, clearable: a.flag()?
+        uid: a.int()?, posted: a.int()?, when: a.int()?
+        title: read_maybe(mut a)?, text: read_maybe(mut a)?, oversize: a.flag()?
+    }
+    for _ in 0..a.int()? {
+        p.buttons.push(Button {
+            intent: a.int()?, inputs: a.int()?, key: a.text()?, semantic: a.int()?, label: a.text()?, usable: a.flag()?,
+        })
+    }
+    p
+}
+
+priv fn read_posts(mut a: Args) -> Vec<Post> fails { std.Malformed } {
+    let out: Vec<Post> = []
+    for _ in 0..a.int()? { out.push(read_post(mut a)?) }
+    out
+}
+
+/// The scanned code, then who this phone is.
+priv fn read_claim(mut a: Args) -> Option<(wire.Offer, wire.Claim)> fails { std.Malformed } {
+    let offer = wire.Offer.parse(a.text()?)
+    let hash = a.bytes()?
+    let discovery = a.bytes()?
+    let name = a.text()?
+    let .Some(o) = move offer else { return .None }
+    if hash.len() != 32 { return .None }
+    let phone: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { phone[i] = hash[i] }
+    .Some((move o, wire.Claim { phone, discovery: move discovery, name }))
+}
+
+/// Runs operation `op`. An unknown one answers nothing, which Java reads as "no".
+pub fn run(mut s: App, op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
+    match op {
+        1 => {
+            let id = a.int()?
+            let .Some(m) = medium_of(a.int()?) else { return }
+            s.routes.route(m, id.to_u64(), a.flag()?)
+            r.int(s.routes.active().to_i64())
+        }
+        2 => {
+            let now = a.int()?
+            let elapsed = a.int()?
+            match s.commands.receive(a.text()?, now, elapsed.to_u64()) {
+                .Drop => r.int(0)
+                .Refuse { id, reason } => { r.int(1); r.bytes(result_frame(id, no(reason)).view_of()) }
+                .Run { id, action, target } => {
+                    r.int(match group(action) { .Unknown => 2, .Media => 3, .Finder => 4, .Calls => 5 })
+                    r.text(id)
+                    r.text(action)
+                    r.text(target)
+                }
+            }
+        }
+        3 => s.routes = wire.Routes.new()
+        10 => {
+            let controls = a.flag()?
+            let fresh = a.text()?
+            s.calls.refresh(read_calls(mut a)?, controls, fresh)
+            r.bytes(s.calls.frame(true).view_of())
+        }
+        11 => { s.calls.clear(); r.bytes(s.calls.frame(a.flag()?).view_of()) }
+        12 => r.flag(s.calls.tracks(a.text()?))
+        13 => s.calls.removed(a.text()?)
+        14 => {
+            let action = a.text()?
+            match s.calls.act(action, a.text()?) {
+                .Ok(intent) => { r.int(intent); r.bytes(s.calls.frame(true).view_of()) }
+                .Err(reason) => { r.int(0); r.text(reason) }
+            }
+        }
+        20 => {
+            let fresh = a.text()?
+            let players: Vec<Player> = []
+            for _ in 0..a.int()? { players.push(Player { token: a.int()?, state: a.int()?, actions: a.int()? }) }
+            r.int(match s.media.choose(players, fresh) { .Some(i) => i.to_i64() + 1, .None => 0 })
+        }
+        21 => {
+            let force = a.flag()?
+            let title = a.text()?
+            r.bytes(s.media.frame(title, a.text()?, force).view_of())
+        }
+        22 => s.media.sent(a.text()?)
+        23 => r.bytes(s.media.off(a.flag()?).view_of())
+        24 => {
+            let action = a.text()?
+            r.verdict(s.media.act(action, a.text()?))
+        }
+        30 => {
+            let n = read_now(mut a)?
+            let app = a.text()?
+            let p = read_post(mut a)?
+            let fresh = a.text()?
+            r.bytes(s.alerts.notice(n, app, p, fresh, a.text()?).view_of())
+        }
+        31 => if a.flag()? { s.alerts.queued() } else { s.alerts.unsent() }
+        32 => {
+            let key = a.text()?
+            s.alerts.removed(key, a.int()?)
+        }
+        33 => s.alerts.reset(a.flag()?)
+        34 => r.bytes(s.alerts.withdrawal().view_of())
+        35 => s.alerts.withdrawn()
+        36 => r.flag(s.alerts.changed(read_now(mut a)?))
+        37 => {
+            let n = read_now(mut a)?
+            let dismissal = a.flag()?
+            let fresh = a.text()?
+            r.bytes(s.alerts.renew(n, read_post(mut a)?, dismissal, fresh).view_of())
+        }
+        38 => {
+            let n = read_now(mut a)?
+            let dismissal = a.flag()?
+            let fresh = a.text()?
+            s.alerts.renewed(n, a.text()?, dismissal, fresh)
+        }
+        40 | 42 => {
+            let n = read_now(mut a)?
+            let line = a.text()?
+            let now = a.int()?
+            match (if op == 40 { s.alerts.reply_request(n, line, now) } else { s.alerts.dismiss_request(n, line, now) }) {
+                .Drop => r.int(0)
+                .Answer { id, reason } => {
+                    r.int(1)
+                    r.bytes((if op == 40 { reply_result(id, reason) } else { dismiss_result(id, false) }).view_of())
+                }
+                .Look { id } => { r.int(2); r.text(id) }
+            }
+        }
+        41 => {
+            let n = read_now(mut a)?
+            match s.alerts.reply_target(n, read_posts(mut a)?) {
+                .Ok(t) => { r.int(t.0.to_i64() + 1); r.int(t.1); r.text(t.2) }
+                .Err(reason) => { r.int(0); r.text(reason) }
+            }
+        }
+        43 => {
+            let n = read_now(mut a)?
+            r.int(match s.alerts.dismiss_target(n, read_posts(mut a)?) { .Some(i) => i.to_i64() + 1, .None => 0 })
+        }
+        50 => {
+            let enabled = a.flag()?
+            let now = a.int()?
+            let elapsed = a.int()?.to_u64()
+            let route = a.int()?.to_u64()
+            let answer = s.hotspot.receive(a.text()?, enabled, now, elapsed, route)
+            r.text(answer.0)
+            r.text(answer.1)
+        }
+        51 => {
+            let elapsed = a.int()?.to_u64()
+            r.text(s.hotspot.active(elapsed, a.int()?.to_u64()))
+        }
+        52 => {
+            let elapsed = a.int()?.to_u64()
+            r.flag(s.hotspot.expire(elapsed, a.int()?.to_u64()))
+        }
+        53 => {
+            let elapsed = a.int()?.to_u64()
+            let route = a.int()?.to_u64()
+            r.flag(s.hotspot.consume(a.text()?, elapsed, route))
+        }
+        60 => {
+            let u = Update {
+                key: a.text()?, shop: shop(a.text()?), ride: a.flag()?, ongoing: a.flag()?, text: a.text()?, countdown: a.int()?, now: a.int()?, offset: a.int()?,
+            }
+            r.bytes(s.deliveries.posted(u, a.text()?).view_of())
+        }
+        61 => r.bytes(s.deliveries.removed(a.text()?).view_of())
+        62 => {
+            let fresh = a.text()?
+            let all = s.deliveries.snapshot(fresh, a.flag()?)
+            r.int(all.len().to_i64())
+            for f in all { r.bytes(f.view_of()) }
+        }
+        63 => s.deliveries.clear()
+        64 => {
+            let from = a.text()?
+            let text = a.text()?
+            let now = a.int()?
+            r.bytes(s.codes.heard(from, text, now, a.text()?).view_of())
+        }
+        65 => {
+            let line = a.text()?
+            let on = a.flag()?
+            let now = a.int()?
+            match s.toggles.receive(std.bytes.of_str(line), on, now, a.int()?.to_u64()) {
+                .Ignore => r.int(0)
+                .Refuse { id, reason } => { r.int(1); r.text(id); r.text(reason) }
+                .Set { id, what, value } => { r.int(2); r.text(id); r.text(what); r.int(value) }
+            }
+        }
+        _ => if op >= 200 { run_share(mut s.share, op, mut a, mut r)? }
+    }
+}
+
+/// 0 when absent, 1 for yes and 2 for no.
+priv fn choice(v: Option<bool>) -> i64 { match v { .None => 0, .Some(on) => if on { 1 } else { 2 } } }
+
+/// Operations that keep nothing, so they need no lock.
+pub fn ask(op: i32, mut a: Args, mut r: Reply) fails { std.Malformed } {
+    match op {
+        100 => {
+            match inbound(a.text()?) {
+                .Invalid => r.int(0)
+                .Ignored => r.int(1)
+                .Ping => r.int(2)
+                .Route { active } => { r.int(3); r.flag(active) }
+                .Control => r.int(4)
+                .Probe { address, continuity, v2, image, presence, deliveries, extras } => {
+                    r.int(5)
+                    r.flag(image)
+                    r.int(choice(continuity))
+                    r.int(choice(v2))
+                    r.flag(address.is_some())
+                    r.text(address ?? "")
+                    r.flag(presence)
+                    r.flag(deliveries)
+                    r.flag(extras)
+                }
+                .Feature { kind } => { r.int(8); r.text(kind) }
+                .Ack { job, progress, diagnostic, offset } => { r.int(6); r.text(job); r.flag(progress); r.flag(diagnostic); r.int(offset) }
+                .Clip { text } => { r.int(7); r.text(if wire.allowed(text) { text } else { "" }) }
+            }
+        }
+        140 => {
+            let .Some(o) = wire.Offer.parse(a.text()?) else { return }
+            r.flag(true)
+            r.bytes(o.mac)
+            r.int(o.port.to_i64())
+            r.int(o.hosts.len().to_i64())
+            for h in o.hosts { r.bytes([(h >> 24).to_u8(), ((h >> 16) & 0xFF).to_u8(), ((h >> 8) & 0xFF).to_u8(), (h & 0xFF).to_u8()]) }
+        }
+        141 => if read_claim(mut a)? is .Some(p) { r.bytes(std.bytes.of_str("${p.0.claim(p.1)}\n")) }
+        142 => if read_claim(mut a)? is .Some(p) { r.text(p.0.code(p.1)) }
+        143 => if read_claim(mut a)? is .Some(p) {
+            match p.0.answer(p.1, a.bytes()?) {
+                .Wait => r.int(1)
+                .Yes { name } => { r.int(2); r.text(name) }
+                .No | .Bad => r.int(0)
+            }
+        }
+        101 => r.bytes(status_frame(Health {
+            battery: a.int()?, alerts: a.flag()?, auto: a.flag()?, previews: a.flag()?, clipboard: a.flag()?,
+            continuity: a.flag()?, replies: a.flag()?, drop: a.flag()?, handoff: a.flag()?, v2: a.flag()?,
+            dismiss: a.flag()?, photos: a.flag()?, hotspot: a.flag()?, webcam: a.flag()?, presence: a.flag()?,
+        }).view_of())
+        102 => r.bytes(clip_frame(a.text()?).view_of())
+        103 => {
+            let id = a.text()?
+            r.bytes(image_start(id, a.flag()?).view_of())
+        }
+        104 => r.int(chunk_size(a.flag()?).to_i64())
+        105 => {
+            let id = a.text()?
+            let reason = a.text()?
+            r.bytes(result_frame(id, if a.flag()? { .Ok } else { no(if reason.len() > 0 { reason } else { "Phone control unavailable" }) }).view_of())
+        }
+        106 => {
+            let f = Frame.new("notice")
+            f.text("id", "galaxy-test")
+            f.text("title", "Galaxy Link")
+            f.text("body", "${a.text()?}. ")
+            r.bytes(f.done().view_of())
+        }
+        107 => {
+            let id = a.text()?
+            r.bytes(reply_result(id, a.text()?).view_of())
+        }
+        108 => {
+            let id = a.text()?
+            r.bytes(dismiss_result(id, a.flag()?).view_of())
+        }
+        109 => {
+            let id = a.text()?
+            r.bytes(hotspot_result(id, a.text()?).view_of())
+        }
+        110 => {
+            let action = a.text()?
+            let target = a.text()?
+            let enabled = a.flag()?
+            let in_call = a.flag()?
+            let current = a.text()?
+            r.verdict(find_request(action, target, enabled, in_call, current, a.text()?))
+        }
+        111 => {
+            let mode = a.int()?
+            r.verdict(ring_allowed(mode, a.int()?))
+        }
+        112 => r.bytes(chime().view_of())
+        113 => for p in pulses() { r.int(p) }
+        114 => {
+            let enabled = a.flag()?
+            r.bytes(finder_frame(enabled, a.text()?).view_of())
+        }
+        121 => {
+            let clicked = a.flag()?
+            r.int(copy_event(clicked, a.text()?))
+        }
+        122 => r.int(match clip_choice(Clip {
+            automatic: a.flag()?, image_only: a.flag()?, empty: a.flag()?, sensitive: a.flag()?, from_mac: a.flag()?,
+            image: a.flag()?, uri: a.flag()?, time: a.int()?, since: a.int()?, last: a.int()?, now: a.int()?,
+        }) { .Refuse => 0, .Empty => 1, .Wait => 2, .Sensitive => 3, .Image => 4, .Text => 5 })
+        125 => r.text(presence_question(std.bytes.of_str(a.text()?)))
+        126 => {
+            let id = a.text()?
+            r.bytes(presence_answer(id, a.int()?).view_of())
+        }
+        127 => {
+            let id = a.text()?
+            r.bytes(lock_request(id, a.int()?).view_of())
+        }
+        128 => {
+            let line = a.text()?
+            r.text(lock_answer(std.bytes.of_str(line), a.text()?))
+        }
+        129 => r.flag(!shop(a.text()?).is_empty())
+        134 => {
+            let id = a.text()?
+            r.bytes(toggles_frame(id, PhoneState {
+                dnd: a.flag()?, policy: a.flag()?, ringer: a.int()?, volume: a.int()?, torch: a.flag()?, has_torch: a.flag()?,
+            }).view_of())
+        }
+        135 => {
+            let id = a.text()?
+            r.bytes(toggle_result(id, a.text()?).view_of())
+        }
+        136 => r.flag(is_ride(a.text()?))
+        130 => {
+            let which: Retry = match a.int()? { 1 => .Wifi, 2 => .Bluetooth, _ => .Mobile }
+            r.int(backoff(which, a.int()?))
+        }
+        131 => {
+            let running = a.flag()?
+            let medium = a.int()?
+            r.text(link_status(running, medium, a.text()?))
+        }
+        132 => {
+            let running = a.flag()?
+            let enabled = a.flag()?
+            let nearby = a.flag()?
+            let allowed = a.flag()?
+            r.text(radio_status(running, enabled, nearby, allowed, a.text()?))
+        }
+        133 => {
+            let running = a.flag()?
+            let enabled = a.flag()?
+            let medium = a.int()?
+            r.text(mobile_status(running, enabled, medium, a.text()?))
+        }
+        _ => {}
+    }
+}

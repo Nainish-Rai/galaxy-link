@@ -1,0 +1,106 @@
+/// Finds a login code in a message. Being wrong costs more than being silent: an amount or an account
+/// number offered as a code would end up typed into a form.
+namespace phone
+
+priv const ASKS: [str; 15] = [
+    "otp", "one time password", "one-time password", "one time code", "one-time code", "one time pin", "verification code", "security code",
+    "login code", "sign-in code", "authentication code", "confirmation code", "passcode", "is your code", "code is",
+]
+priv const NOT_CODES: [str; 7] = ["coupon", "promo", "% off", "discount", "cashback", "use code", "voucher"]
+
+priv struct Found { code: str, at: u64 }
+
+priv fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// Whether the text right before `at` makes the number an amount, an account or a phone number.
+priv fn names_something_else(text: str, at: u64) -> bool {
+    let from = if at > 14 { at - 14 } else { 0 }
+    while from > 0 && text.byte(from) >= 0x80 && text.byte(from) < 0xc0 { from -= 1 }
+    let before = std.text.ascii_lower_str(text[from..at].clone()).trim()
+    for w in ["rs", "rs.", "inr", "₹", "$", "€", "£", "+", "a/c", "ac", "acct", "account", "ending", "ending in", "ending with", "card", "ref", "ref no", "ref no.", "order", "order #", "call", "txn"] {
+        if before.ends_with(w) { return true }
+    }
+    false
+}
+
+/// Every group that could be a code: 4 to 8 digits, perhaps in two halves or after a short prefix.
+priv fn candidates(text: str) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if !is_digit(text.byte(i)) { i += 1; continue }
+        let from = i
+        while i < n && is_digit(text.byte(i)) { i += 1 }
+        let code = text[from..i].clone()
+        // "123 456" and "123-456", but not "2-3 days".
+        if code.len() == 3 && i + 4 <= n && (text.byte(i) == ' ' || text.byte(i) == '-') {
+            let second = i + 1
+            let end = second
+            while end < n && is_digit(text.byte(end)) { end += 1 }
+            if end - second == 3 {
+                code.push(text[second..end])
+                i = end
+            }
+        }
+        let before: u8 = if from > 0 { text.byte(from - 1) } else { ' ' }
+        let after: u8 = if i < n { text.byte(i) } else { ' ' }
+        let next: u8 = if i + 1 < n { text.byte(i + 1) } else { ' ' }
+        // "G-482913" is a code with a prefix. "XX1234", "1,482.50" and "12:3045" are not codes.
+        let prefixed = before == '-' && from >= 2 && is_alpha(text.byte(from - 2)) && (from == 2 || !is_alpha(text.byte(from - 3)))
+        if is_alpha(before) || before == ',' || before == '.' && from >= 2 && is_digit(text.byte(from - 2)) || before == ':' && from >= 2 && is_digit(text.byte(from - 2)) || before == '/' || before == '*' { continue }
+        if before == '-' && !prefixed { continue }
+        if is_alpha(after) || ((after == ',' || after == '.' || after == ':' || after == '/' || after == '-') && is_digit(next)) { continue }
+        if code.len() < 4 || code.len() > 8 || names_something_else(text, from) { continue }
+        out.push(Found { code, at: from })
+    }
+    out
+}
+
+/// The code in `text`, or empty.
+pub fn code_in(text: str) -> str {
+    if text.len() > 2000 { return "" }
+    let lower = std.text.ascii_lower_str(text)
+    if any_of(lower, NOT_CODES) { return "" }
+    let asks: Vec<u64> = []
+    for w in ASKS { if lower.contains(w) { asks.push(lower.find(w) ?? 0) } }
+    if asks.is_empty() { return "" }
+    let best = ""
+    let near: u64 = 0
+    for f in candidates(text) {
+        let far: u64 = 100_000
+        for a in asks { far = std.num.min(far, if f.at > a { f.at - a } else { a - f.at }) }
+        if best.is_empty() || far < near { best = f.code.clone(); near = far }
+    }
+    best
+}
+
+/// The last few codes sent, so an updated notification does not send its code again.
+pub struct Codes { priv sent: Vec<(str, i64)> = [] }
+
+priv const REPEAT_MS: i64 = 180_000
+
+/// The frame for a message that just arrived, or empty. `from` is who sent it.
+pub fn Codes.heard(mut c: Codes, from: str, text: str, now: i64, id: str) -> std.bytes.Bytes {
+    c.sent.retain { s => now - s.1 < REPEAT_MS }
+    let code = code_in(text)
+    if code.is_empty() { return std.bytes.Bytes.new() }
+    for s in c.sent { if s.0 == code { return std.bytes.Bytes.new() } }
+    c.sent.push((code.clone(), now))
+    let f = Frame.new("code")
+    f.text("id", id)
+    f.text("from", short_name(from))
+    f.text("code", code)
+    f.int("at", now)
+    f.done()
+}
+
+/// At most 40 bytes, on a character boundary, and never empty.
+priv fn short_name(s: str) -> str {
+    let t = trimmed(s)
+    if t.is_empty() { return "Phone" }
+    if t.len() <= 40 { return t }
+    let end: u64 = 40
+    while end > 0 && t.byte(end) >= 0x80 && t.byte(end) < 0xc0 { end -= 1 }
+    t[0..end].clone()
+}

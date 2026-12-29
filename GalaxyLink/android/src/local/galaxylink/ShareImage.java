@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.*;
@@ -24,47 +23,27 @@ public final class ShareImage extends Activity {
     private ByteBuffer source;
     private Future<?> task;
 
-    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
+    private boolean resumed;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setFinishOnTouchOutside(true);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22),dp(20),dp(22),dp(12));
-        TextView title = new TextView(this);
-        title.setText(R.string.send_mac);
-        title.setTextSize(21);
-        title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        panel.addView(title);
+        Lime ui = new Lime(this);
+        LinearLayout panel = ui.panel(getString(R.string.send_mac));
         preview = new ImageView(this);
         preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
         preview.setContentDescription("Shared photo");
-        preview.setPadding(0,dp(16),0,0);
-        panel.addView(preview, -1, Math.min(dp(212), getResources().getDisplayMetrics().heightPixels / 3));
-        detail = new TextView(this);
-        detail.setTextSize(15);
-        detail.setPadding(0,dp(14),0,dp(12));
-        detail.setText("Preparing photo…");
-        panel.addView(detail);
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setGravity(Gravity.END);
-        cancel = new Button(this);
-        cancel.setText(android.R.string.cancel);
-        cancel.setOnClickListener(v -> finish());
-        buttons.addView(cancel);
-        send = new Button(this);
-        send.setText("Send");
+        preview.setBackground(ui.round(ui.surface, 16));
+        preview.setClipToOutline(true);
+        ui.append(panel,preview,16).getLayoutParams().height =
+                Math.min(ui.dp(240), getResources().getDisplayMetrics().heightPixels / 3);
+        detail = ui.append(panel,ui.text("Preparing photo…",16,ui.fg2,400),16);
+        detail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        send = ui.append(panel,ui.button("Copy to Mac",true,v -> submit()),24);
         send.setEnabled(false);
-        send.setFilterTouchesWhenObscured(true);
-        send.setOnClickListener(v -> submit());
-        buttons.addView(send);
-        panel.addView(buttons, -1, -2);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(panel);
-        setContentView(scroll);
-        getWindow().setLayout(Math.min(dp(380), (int)(getResources().getDisplayMetrics().widthPixels*0.92)), -2);
+        cancel = ui.append(panel,ui.button("Cancel",false,v -> finish()),8);
+        ui.show(getWindow(),panel);
 
         Uri uri = SharedPhoto.from(getIntent());
         if (uri == null || checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
@@ -102,7 +81,7 @@ public final class ShareImage extends Activity {
     private void error(String reason) {
         if (isDestroyed() || isFinishing()) return;
         detail.setText(reason);
-        cancel.setText(android.R.string.ok);
+        cancel.setText("Close");
         send.setVisibility(View.GONE);
         preview.setVisibility(View.GONE);
     }
@@ -110,12 +89,24 @@ public final class ShareImage extends Activity {
     private final Runnable update = this::refresh;
     private void refresh() {
         detail.removeCallbacks(update);
-        if (source == null || isDestroyed() || isFinishing()) return;
+        if (!resumed || source == null || isDestroyed() || isFinishing()) return;
         boolean connected = enabled() && Link.connected();
         send.setEnabled(connected && Bridge.unlocked(this));
-        detail.setText(!enabled() ? "Turn on clipboard sync in Galaxy Link." : connected ?
+        Lime.message(detail,!enabled() ? "Turn on clipboard sync in Galaxy Link." : connected ?
                 "Replace your Mac clipboard with this photo?" : "Waiting for your Mac…");
         detail.postDelayed(update, 650);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        refresh();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        detail.removeCallbacks(update);
+        super.onPause();
     }
 
     private void submit() {

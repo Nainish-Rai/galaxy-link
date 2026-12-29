@@ -1,0 +1,67 @@
+/// Decoding one copied picture into a clean PNG and a thumbnail. Safe off the main thread.
+namespace history
+
+priv const SIDE: i64 = 8192
+priv const PIXELS: i64 = 16_777_216
+priv const THUMBNAIL: i64 = 88
+
+/// `png` and `thumb` are owned by whoever holds this.
+@derive(Copy)
+struct Decoded { png: ns.Obj, thumb: ns.Obj, width: u64, height: u64, cost: u64, digest: [u8; 32] }
+
+fn decode(data: ns.Obj) -> Option<Decoded> needs { Env } {
+    let .Some(source) = Mac.source(data, .None) else { return .None }
+    defer Mac.cf_release(source)
+    let .Some(kind) = Mac.kind(source) else { return .None }
+    if !is_picture(ns.str_of(kind)) || Mac.frames(source) != 1 || Mac.source_status(source) != 0 { return .None }
+    let .Some(props) = Mac.props(source, 0, .None) else { return .None }
+    defer Mac.cf_release(props)
+    let w = side(props, "PixelWidth")
+    let h = side(props, "PixelHeight")
+    if w < 1 || w > SIDE || h < 1 || h > SIDE || w * h > PIXELS { return .None }
+    let .Some(full) = render(source, std.num.max(w, h)) else { return .None }
+    defer Mac.cf_release(full)
+    let .Some(thumb) = render(source, THUMBNAIL) else { return .None }
+    let out = match encode(full, Mac.row_bytes(thumb) * Mac.image_height(thumb), thumb) {
+        .Some(d) => return .Some(d)
+        .None => Option<Decoded>.None
+    }
+    Mac.cf_release(thumb)
+    out
+}
+
+priv fn encode(full: ns.Obj, extra: u64, thumb: ns.Obj) -> Option<Decoded> needs { Env } {
+    let png = ns.Rt.new(Mac.mutable_data_cls())
+    let written = match Mac.writer(png, ns.text("public.png"), 1, .None) {
+        .Some(w) => {
+            Mac.add_image(w, full, .None)
+            let ok = Mac.finalize(w)
+            Mac.cf_release(w)
+            ok
+        }
+        .None => false
+    }
+    if !written || Mac.length(png) > BYTES {
+        ns.Rt.release(png)
+        return .None
+    }
+    let digest: [u8; 32] = [0u8; 32]
+    let _ = Mac.sha256(Mac.bytes(png), Mac.length(png).to_u32(), mut digest)
+    .Some(Decoded {
+        png, thumb, width: Mac.image_width(full), height: Mac.image_height(full), cost: Mac.length(png) + extra, digest
+    })
+}
+
+priv fn side(props: ns.Obj, key: str) -> i64 needs { Env } {
+    match Mac.value(props, ns.text(key)) { .Some(n) => Mac.int(n), .None => 0 }
+}
+
+/// Upright and at most `size` on its longer side.
+priv fn render(source: ns.Obj, size: i64) -> Option<ns.Obj> needs { Env } {
+    let yes = lime.Kit.number_flag(lime.Kit.number_cls(), true)
+    let d = lime.dict_pair(yes, ns.text("kCGImageSourceCreateThumbnailFromImageAlways"),
+        lime.Kit.number(lime.Kit.number_cls(), size), ns.text("kCGImageSourceThumbnailMaxPixelSize"))
+    lime.Kit.dict_put(d, yes, ns.text("kCGImageSourceCreateThumbnailWithTransform"))
+    lime.Kit.dict_put(d, yes, ns.text("kCGImageSourceShouldCacheImmediately"))
+    Mac.thumbnail(source, 0, d)
+}
