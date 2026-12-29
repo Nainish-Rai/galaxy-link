@@ -16,6 +16,7 @@ The protocol is described at the top of [pairing.blood](GalaxyLink/blood/wire/pa
 
 ## Known limits
 
+- Blood, the language Galaxy Link is written in, is an early pre-alpha, and its cryptography has not been audited. Galaxy Link uses Blood's SHA-256, HMAC, HKDF and random numbers for pairing and for finding the other device over mobile data. It does not use Blood's TLS: connections use Apple's Network.framework, Android's TLS and, for mobile data, Mbed TLS.
 - The Mac app is signed with the project's own certificate. It is not notarized by Apple, sandboxed or built with Hardened Runtime.
 - The Mac's private key is a file in `~/Library/Application Support/Galaxy Link` that only your user account can read. Other software running as you could read it.
 - Clipboard filters skip common codes and passwords, but can miss some. Text inside pictures is not checked.

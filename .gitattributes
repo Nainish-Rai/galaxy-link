@@ -1,0 +1,5 @@
+# The Swift, Java and Go version from before the Blood rewrite. It is kept for reference and not shipped.
+GalaxyLink/android/src/** linguist-documentation
+GalaxyLink/mac/*.swift linguist-documentation
+GalaxyLink/transport/** linguist-documentation
+GalaxyLink/direct/** linguist-documentation

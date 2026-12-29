@@ -1,13 +1,15 @@
-<h1 align="center">Galaxy Link: connect a Samsung Galaxy phone to a Mac</h1>
+<h1 align="center">Galaxy Link: Samsung Galaxy and Mac continuity, written in Blood 🩸</h1>
 
 <p align="center">
-  Shared clipboard, notifications, files, calls and Handoff between a Samsung Galaxy and a Mac.<br>
-  Free and open source. No account, and no server that carries your content.
+  <b>Apple's ecosystem, but your phone is a Samsung.</b><br>
+  Copy on your Galaxy and paste on your Mac. Reply to messages, send files and tabs, find your phone.<br>
+  A 3.8 MB Mac app. Free and open source. No account, no tracking.
 </p>
 
 <p align="center">
   <a href="https://github.com/Nainish-Rai/galaxy-link/releases"><img src="https://img.shields.io/github/v/release/Nainish-Rai/galaxy-link?include_prereleases&label=download&color=0072de" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-3a7d44" alt="Apache 2.0 licence"></a>
+  <a href="#written-in-blood"><img src="https://img.shields.io/badge/written%20in-Blood-c8102e" alt="Written in Blood"></a>
   <img src="https://img.shields.io/badge/macOS-15%2B%20Apple%20silicon-444" alt="macOS 15 or newer on Apple silicon">
   <img src="https://img.shields.io/badge/Android-11%2B-444" alt="Android 11 or newer">
 </p>
@@ -15,6 +17,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
+  <a href="#written-in-blood">Written in Blood</a> ·
   <a href="#questions">Questions</a> ·
   <a href="GalaxyLink/README.md">Full guide</a> ·
   <a href="https://github.com/Nainish-Rai/galaxy-link/releases/download/v2.0.0-beta.1/galaxy-link-launch.mp4">Launch film (1 min)</a>
@@ -24,7 +27,7 @@
   <img src="docs/preview.webp" width="720" alt="Animated preview: copy a photo on a Galaxy phone and paste it on a Mac, send a browser tab, send a file">
 </p>
 
-**Galaxy Link is a free, open-source app that links one Samsung Galaxy phone to one Mac.** Copy on one device and paste on the other, answer messages from your Mac, send files and tabs both ways, and ring a lost phone. It works over Wi-Fi, switches to Bluetooth when there is no Wi-Fi, and can use mobile data when the devices are apart. You pair them once by scanning a QR code.
+**Galaxy Link is a free, open-source app that gives a Samsung Galaxy phone and a Mac the kind of continuity an iPhone and a Mac have. It is written mostly in [Blood](https://blood-lang.org), the programming language from Anomaly, the makers of OpenCode.** Copy on one device and paste on the other, answer messages from your Mac, send files and tabs both ways, and ring a lost phone. It works over Wi-Fi, switches to Bluetooth when there is no Wi-Fi, and can use mobile data when the devices are apart. You pair them once by scanning a QR code.
 
 > [!NOTE]
 > This is a **beta**. It is developed on a Galaxy S25 and one Mac. QR pairing is new and has so far been tested on an Android emulator, not on a range of phones. [Tell us how it goes on yours](https://github.com/Nainish-Rai/galaxy-link/issues/new/choose).
@@ -63,6 +66,41 @@ The [full guide](GalaxyLink/README.md) explains every feature, its limits and it
 <p align="center"><img src="docs/panel-and-clipboard.png" width="640" alt="Galaxy Link Mac panel with a delivery countdown, next to the clipboard history window, in light mode"></p>
 
 <sub>Drawn by the real interface with sample data.</sub>
+
+## Written in Blood
+
+Galaxy Link started as Swift, Java and Go. Then it was rewritten in Blood, and it lost weight while gaining features:
+
+| Mac app | Swift and Go | Blood |
+| --- | ---: | ---: |
+| Size on disk | 20 MB | **3.8 MB** |
+| Zipped download | 9.2 MB | **1.7 MB** |
+| Programs inside | 3 | **2** |
+| QR pairing, login codes, deliveries, quick settings | No | **Yes** |
+
+<sub>Measured on 29 December 2026 with both versions built from this repo. Much of the saving comes from no longer shipping two Go programs. We compared size, not speed.</sub>
+
+One Blood codebase runs on both sides. The Mac and the phone share the same pairing protocol file, so they can't disagree about it.
+
+```mermaid
+flowchart LR
+  subgraph phone["Samsung Galaxy"]
+    java["Java<br/>Android screens and services"] <--> core["Blood library<br/>rules, protocol, pairing"]
+  end
+  subgraph mac["Mac"]
+    app["Blood menu bar app<br/>AppKit, clipboard, notifications"]
+  end
+  core <== "TLS 1.3 over Wi-Fi, Bluetooth or mobile data" ==> app
+```
+
+**Is it all Blood? No, about 74%.** The current apps are roughly 24,000 lines of Blood, 7,200 of Java and 1,300 of C, without tests. Android needs Java for its screens and services, and Apple's networking needs a little C. GitHub's language bar doesn't know Blood yet, so it only shows the rest.
+
+Worth reading if you write Blood:
+
+- [`wire/pairing.blood`](GalaxyLink/blood/wire/pairing.blood): a QR pairing protocol in about 200 lines, shared by both apps.
+- [`ns/`](GalaxyLink/blood/ns/) and [`lime/`](GalaxyLink/blood/lime/): a native AppKit interface from Blood, without Swift.
+- [`phone/`](GalaxyLink/blood/phone/): Blood as an Android library behind thin Java.
+- [`DESIGN.md`](GalaxyLink/blood/DESIGN.md): how it fits together, and what we learned.
 
 ## Install
 
@@ -108,11 +146,15 @@ To open it at login, add it in **System Settings → General → Login Items**.
 - **Encrypted.** Every route uses TLS 1.3. Each device accepts only the certificate it saved while pairing.
 - **Pairing is checked by you.** A QR code works once, for two minutes, and nothing is paired until you compare the digits and click.
 - **Mobile data has one exception.** To find each other over the internet, the devices use the public services PeerJS and Google STUN. Those can see that a connection is made and from which addresses, not what you send. Turn off mobile data on both devices to avoid them.
-- **Known limits.** The Mac app is not notarized or sandboxed, and its key is a file only your user account can read. No outside security review has been done yet.
+- **Known limits.** Blood is young, and its cryptography has not been audited. Galaxy Link uses it to check pairing and to set up mobile data; the TLS connections use Apple's, Android's and Mbed TLS's code. The Mac app is not notarized or sandboxed, and its key is a file only your user account can read. No outside security review has been done yet.
 
 [SECURITY.md](SECURITY.md) has the details and how to report a problem.
 
 ## Questions
+
+### Can I get Apple's ecosystem features with a Samsung phone?
+
+Many of them. Galaxy Link brings a shared clipboard, tab Handoff, notifications with replies, calls on the Mac, phone-as-camera and Find My Phone to a Galaxy and a Mac. It can't bring iMessage, FaceTime or iPhone Mirroring.
 
 ### Does Samsung have Phone Link or Link to Windows for Mac?
 
@@ -146,6 +188,14 @@ Android limits apps that don't come from a store. Open **Settings → Apps → G
 
 Apple charges a yearly fee to notarize apps, and this is a free project. The app is signed with the project's own certificate, and the installer refuses a copy signed by anyone else.
 
+### What is Blood?
+
+[Blood](https://blood-lang.org) is a memory-safe programming language without a garbage collector, made by Anomaly and released in December 2026. Its makers call it early pre-alpha. Galaxy Link pins version 0.0.25.
+
+### Can you build Mac and Android apps in Blood?
+
+Yes, and Galaxy Link is a working example of both. On the Mac, Blood calls AppKit directly. On Android, Blood compiles to a native library, and a thin layer of Java connects it to the system.
+
 ### Is it free?
 
 Yes. There is no paid version. The code is under the Apache 2.0 licence.
@@ -160,7 +210,7 @@ curl -fsSL https://raw.githubusercontent.com/Nainish-Rai/galaxy-link/main/instal
 
 ## Build it yourself
 
-Both apps are written in [Blood](https://blood-lang.org), with Java for Android's own interfaces and C for Apple's networking. You need Blood 0.0.25, CMake, Ninja, OpenJDK 17, Android SDK 34 and Android NDK 29.
+You need Blood 0.0.25, CMake, Ninja, OpenJDK 17, Android SDK 34 and Android NDK 29.
 
 ```sh
 cd GalaxyLink
@@ -169,6 +219,10 @@ bash build-phone-blood.sh   # build/blood-phone/GalaxyLink.apk
 ```
 
 [How the code is organized](GalaxyLink/blood/DESIGN.md) · [What has been tested](GalaxyLink/VERIFICATION.md) · [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
+
+## Help it spread
+
+If Galaxy Link saves you a trip to the Apple Store, [star it](https://github.com/Nainish-Rai/galaxy-link) so that other Galaxy and Mac owners find it. Then [tell us which phone you use](https://github.com/Nainish-Rai/galaxy-link/issues/new/choose). A report that it works helps as much as a bug.
 
 ## Licence
 
