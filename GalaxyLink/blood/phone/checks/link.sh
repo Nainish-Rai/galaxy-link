@@ -54,6 +54,13 @@ sed -e "/PRODUCTION/r $d/production" checks/RouteChecks.java > "$d/Link.java"
 javac -encoding UTF-8 -d "$d" "$d/Link.java" "$src/Core.java"
 run "$d" Link
 
+d="$out/discovery"; mkdir "$d"
+sed -n '/private final class Discovery /,/^    @Override public void run()/p' "$src/Link.java" |
+  sed 's/android\.util\.Log/Log/; $d' > "$d/production"
+sed -e "/PRODUCTION/r $d/production" checks/DiscoveryChecks.java > "$d/Link.java"
+javac -encoding UTF-8 -d "$d" "$d/Link.java"
+run "$d" Link
+
 d="$out/reply"; mkdir "$d"
 plain Alerts "$d"; plain AlertActions "$d"
 drop JSONObject Bridge Link < "$tests/replyChecks.java" | sed 's/"redacted"/"password: x"/' > "$d/replyChecks.java"

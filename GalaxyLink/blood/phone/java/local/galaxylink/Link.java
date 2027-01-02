@@ -373,7 +373,7 @@ final class Link implements Runnable {
         return null;
     }
 
-    private final class Discovery implements NsdManager.DiscoveryListener, NsdManager.ResolveListener {
+    private final class Discovery implements NsdManager.DiscoveryListener {
         final Network wifi;
         volatile boolean ended;
         Discovery(Network wifi) { this.wifi = wifi; }
@@ -382,12 +382,22 @@ final class Link implements Runnable {
         public void onStartDiscoveryFailed(String type, int error) { ended = true; }
         public void onStopDiscoveryFailed(String type, int error) { ended = true; }
         public void onServiceLost(NsdServiceInfo service) {}
-        public void onResolveFailed(NsdServiceInfo service, int error) {}
         public void onServiceFound(NsdServiceInfo service) {
             if (active != Link.this || ended || !name.equalsIgnoreCase(service.getServiceName())) return;
-            try { nsd.resolveService(service, this); } catch (RuntimeException ignored) {}
+            // Android refuses a listener that is still in use, as this one is while discovery runs.
+            try {
+                nsd.resolveService(service, new NsdManager.ResolveListener() {
+                    public void onServiceResolved(NsdServiceInfo service) { resolved(service); }
+                    public void onResolveFailed(NsdServiceInfo service, int error) {
+                        android.util.Log.w("GalaxyLink", "Could not look up the Mac on Wi-Fi: error " + error);
+                    }
+                });
+            } catch (RuntimeException e) {
+                // The message could name the Mac, so only the type is logged.
+                android.util.Log.w("GalaxyLink", "Could not look up the Mac on Wi-Fi: " + e.getClass().getSimpleName());
+            }
         }
-        public void onServiceResolved(NsdServiceInfo service) {
+        private void resolved(NsdServiceInfo service) {
             if (active != Link.this || ended || service.getPort() != PORT) return;
             Iterable<InetAddress> addresses = Build.VERSION.SDK_INT >= 34
                     ? service.getHostAddresses() : Arrays.asList(service.getHost());
